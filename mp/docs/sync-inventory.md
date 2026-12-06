@@ -26,6 +26,10 @@ Everything below belongs to one of four classes, and the class decides how it tr
 vehicle its driver's; for anything else (an empty car, a pedestrian, a prop) it's assigned, and can be a player's
 game or a headless instance of the game on the server. The rest of the design doesn't know which.
 
+**Scope**: any State item, and any Event a script sends, is either for everybody or for chosen players. SA-MP's
+gamemodes lean on this everywhere (an object, a label, a checkpoint, the weather, a vehicle's lock for one player
+only), and MTA has it as visibility. It's a property of the class, not a row of its own.
+
 The **Phase** column is the roadmap's phase the item is first needed in (2 first playable, 3 living world,
 4 gamemodes, 5 compatibility, 6 product); `-` means it stays local.
 
@@ -37,6 +41,9 @@ The **Phase** column is the roadmap's phase the item is first needed in (2 first
 | Join: the player list, each player's name and id, leave | Event / State | 2 |
 | Identity and sign-in, bans | Event | 6 |
 | Ping and connection quality of each player | State | 2 |
+| A common clock, so every game agrees on when something happened | State | 2 |
+| Far players, at a low rate: where they are and their health, for the map, the radar and the scoreboard | Stream | 2 |
+| A player renamed; sent to another server; remote administration (kick, ban, mute, console) | Event | 6 |
 | The server's name, rules, player count (for a server list) | State | 6 |
 | What the world holds when a player arrives (every State item below) | State | 2 |
 | Download of a server's scripts and files, with progress | Event | 4 |
@@ -54,6 +61,8 @@ Owner: the player's own game.
 | Aiming: target point, weapon held, firing | Stream | 2 |
 | Health and armour | Stream / State | 2 |
 | Spawn, death (with the killer and the weapon), respawn | Event | 2 |
+| Choosing a character before spawning (SA-MP's class selection) | Event / State | 5 |
+| Arrested (busted) | Event | 3 |
 | Weapons carried, ammunition, the slot in hand, reload | State / Event | 2 |
 | Entering, leaving and being pulled out of a vehicle, with the seat and the door | Event | 2 |
 | Seat in a vehicle; shooting from it (drive-by) | Stream | 2 |
@@ -65,6 +74,11 @@ Owner: the player's own game.
 | Interior, and the separate world a script puts the player in (MTA's dimension, SA-MP's virtual world) | State | 4 |
 | Money, wanted level, score, team, name colour, name tag | State | 4 |
 | On fire, drunk, frozen, invisible, collisions off, gravity | State | 4 |
+| Transparency; headless; night and thermal goggles | State | 4 |
+| Limits of where a player may go (world bounds) | State | 5 |
+| A control pressed for the player by a script | State | 4 |
+| Speech: which line a ped or a player says | Event | 3 |
+| A chat bubble over a player's head | Event | 5 |
 | Watching another player (spectating) | State | 4 |
 | What a player is looking at or has clicked (targeting, map click) | Event | 4 |
 | Voice | Stream | 6 |
@@ -82,6 +96,10 @@ Owner: the player's own game.
 | Flamethrower, spray can, fire extinguisher, camera | Stream | 3 |
 | Vehicle weapons: Hydra, Hunter, Rustler, Sea Sparrow, Rhino, the water cannons, the RC Baron | Event + Stream | 3 |
 | A weapon dropped on death and picked up | Event | 3 |
+| Weapon properties changed by a script: damage, range, accuracy, rate of fire | State | 4 |
+| Weapons a script places in the world and fires, with no ped holding them | State / Event | 5 |
+| Friendly fire between team mates, and between vehicles, on or off | State | 4 |
+| The game's known glitches (quick reload, fast fire, crouch bug and the like) allowed or not | State | 5 |
 
 ## 4. Vehicles
 
@@ -107,6 +125,8 @@ bicycle, boat, helicopter, plane, train, trailer.
 | Trains: track, place on it, speed, direction, carriages, derailed | Stream / State | 3 |
 | Parts knocked off that fly away | Event | 3 |
 | Colours, paint job, upgrades (wheels, spoiler, and the rest), number plate, variant, dirt | State | 4 |
+| Headlight colour, custom sirens, windows up or down, the objective arrow over a vehicle | State | 5 |
+| What a player changes in the game's own garages: mod shops, Pay 'n' Spray, bomb shop | Event | 4 |
 | Handling changed by a script; damage proof; frozen; fuel tank explodable | State | 4 |
 
 ## 5. The living world (NPCs)
@@ -133,6 +153,10 @@ The game's own population stays on. Owner: assigned.
 | Objects a script places: created, moved, rotated, scaled, attached to something, made breakable, destroyed | State / Event | 4 |
 | Map objects removed or restored by a script | State | 4 |
 | Loose props knocked over or broken: lamp posts, fences, barrels, boxes | Event + Stream | 3 |
+| Breakable glass: windows and panes | Event | 3 |
+| Anything attached to anything: an object on a player, a player on a vehicle, with its offsets | State | 4 |
+| A player moving and turning an object by hand (the in-game object editor) | Event | 5 |
+| The game's shops and their interiors: food, clothes, barbers, tattoos, Ammu-Nation, vending machines | Event / State | 4 |
 | Pickups: weapons, health, armour, money, script pickups; taken, respawned | State / Event | 3 |
 | Markers, checkpoints, race checkpoints, and who is in them | State / Event | 4 |
 | Zones a script watches for entry and exit | State / Event | 4 |
@@ -161,6 +185,8 @@ What gamemodes need beyond the world itself.
 |---|---|---|
 | Events between a server script and a client script, with any data | Event | 4 |
 | Data attached to anything, shared with those who should see it | State | 4 |
+| A script moving anything: its position, rotation, velocity, set from the server | State | 2 |
+| The tree every thing belongs to, which a script walks and destroys by branch | State | 4 |
 | Large transfers that mustn't block the rest | Event | 4 |
 | Chat, commands, the kill list, the scoreboard | Event / State | 4 |
 | Keys bound by scripts; controls switched off; the cursor | State / Event | 4 |
@@ -168,7 +194,13 @@ What gamemodes need beyond the world itself.
 | HUD parts shown or hidden; text on screen; dialogs and menus and their answers | State / Event | 4 |
 | Sounds a script plays, at a place or for a player; audio streams | Event | 4 |
 | Custom models, textures, collisions and fonts a server brings | State | 5 |
+| New model ids a server adds beside the game's own | State | 5 |
+| World special properties: hover cars, flying cars, extra jumps and the like | State | 5 |
+| The frame rate limit a server asks for | State | 4 |
 | Screenshots asked for by the server | Event | 6 |
+
+What a gamemode needs that isn't synchronisation (files, databases, HTTP, timers) belongs to the scripting API's
+own inventory, not here.
 
 ## 9. Local: never sent
 
@@ -191,7 +223,19 @@ Not synchronisation, but each has to be decided, because the game assumes one pl
 | The two-player mode | off (player slot 1 is its switch) |
 | Progression: stats, girlfriends, schools, properties | off by default; a script can drive them |
 | One wanted level for the one player | one for each player |
+| Death sends the player to hospital, arrest to the police station, and both take weapons and money | off by default; the gamemode decides where and how a player comes back |
+| Collectibles, stunt jumps and their bonuses, spray tags | off by default; a server setting |
 | The world loaded around the one player | around the local player only; other players' surroundings aren't loaded |
+
+## How complete this is
+
+Checked name by name against MTA's 98 packet types and 224 property calls: every one has a row here or falls under
+Scope. SA-MP 0.3.7's remote calls were checked the same way where their names are known; about 80 of them are still
+unnamed in the reference at hand, and SA-MP's script functions haven't been gone through one by one, which is
+phase 5's first job. The game's side was taken from `src/Game/`'s folders and file names,
+not from reading each system, so a system with no file of its own can be missing. Each phase starts by reading its
+systems in the source and adding what this page lacks: the ped tasks and events before phase 3 above all, as they
+are what "every reaction the game gives them" stands for.
 
 ## What the first playable needs
 
