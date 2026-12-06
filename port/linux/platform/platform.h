@@ -59,6 +59,11 @@ void PortDescribeAddress(const void *address, char *text, unsigned size);
 // A test pad file's "screenshot <file>" (window_sdl2.cpp): the next swapped frame's back buffer as a PPM. The
 // renderer takes the request on its thread: true with the file's name if there is one (#4681)
 bool PortTakeScreenshotRequest(char *path, unsigned size);
+#if defined(GTA_MP)
+// Asks for it from the game (a test script's "shot <name>", mp/client/src/game_bridge.cpp). The window layer's:
+// the headless one has none.
+void PortRequestScreenshot(const char *path);
+#endif
 // A test pad file's "mode <n>" (window_sdl2.cpp): the video mode to change to, as the menu's resolution does, on the
 // main thread's next turn; -1 for none (#4719)
 int PortTakeTestModeRequest();

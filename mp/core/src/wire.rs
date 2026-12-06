@@ -18,7 +18,9 @@ pub struct Writer {
 
 impl Writer {
     pub fn new() -> Self {
-        Self { buffer: Vec::with_capacity(256) }
+        Self {
+            buffer: Vec::with_capacity(256),
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -79,7 +81,10 @@ pub struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     pub fn new(buffer: &'a [u8]) -> Self {
-        Self { buffer, position: 0 }
+        Self {
+            buffer,
+            position: 0,
+        }
     }
 
     pub fn remaining(&self) -> usize {

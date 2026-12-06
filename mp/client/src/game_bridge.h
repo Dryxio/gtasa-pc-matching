@@ -36,7 +36,9 @@ void MpGameSkipCutscene(void);
 // Does one line of a script and returns 1, or returns 0 if it isn't a command or can't be done now:
 //   pad <CControllerState's field> <value>   holds the local pad's field at the value, over the keyboard's
 //   pad release                              lets every field go
-//   warp <x> <y> <z> <heading>               puts the player, or the vehicle it's in, there
+//   warp <x> <y> <z> <heading>               puts the player, or the vehicle it's in, there, the camera behind it
+//   shot <name>                              the next frame drawn, to <run's folder>/<player>-<name>.ppm (nothing
+//                                            with no window)
 //   car <model>                              makes the vehicle in front of the player and sits the player in it
 //   quit                                     ends the game as its window's close button does
 int MpGameTestCommand(const char *line);

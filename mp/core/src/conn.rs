@@ -107,7 +107,10 @@ impl Connection {
             id,
             cipher: Cipher::new(keys, sending),
             send_sequence: 1,
-            replay: ReplayWindow { highest: 0, seen: 1 },
+            replay: ReplayWindow {
+                highest: 0,
+                seen: 1,
+            },
             next_reliable_id: 1,
             unacked: VecDeque::new(),
             delivered: 0,
@@ -171,7 +174,9 @@ impl Connection {
             if length > space {
                 break;
             }
-            let due = pending.last_sent.map_or(true, |sent| now.duration_since(sent) >= resend_after);
+            let due = pending
+                .last_sent
+                .map_or(true, |sent| now.duration_since(sent) >= resend_after);
             if !due {
                 continue;
             }
@@ -202,14 +207,21 @@ impl Connection {
         datagram.u8(packet::DATA);
         datagram.u32(self.id);
         datagram.u64(sequence);
-        let sealed = self.cipher.seal(sequence, datagram.as_slice(), plain.as_slice());
+        let sealed = self
+            .cipher
+            .seal(sequence, datagram.as_slice(), plain.as_slice());
         datagram.bytes(&sealed);
         datagram.into_vec()
     }
 
     /// Checks and opens a datagram, and returns its messages: every unreliable one, and the reliable ones that are
     /// now in order. Nothing of the connection changes unless the datagram is authentic and new.
-    pub fn open_datagram(&mut self, now: Instant, clock_ms: u32, datagram: &[u8]) -> Result<Vec<Message>, OpenError> {
+    pub fn open_datagram(
+        &mut self,
+        now: Instant,
+        clock_ms: u32,
+        datagram: &[u8],
+    ) -> Result<Vec<Message>, OpenError> {
         let (id, sequence) = peek_data_header(datagram).ok_or(OpenError::NotOurs)?;
         if id != self.id {
             return Err(OpenError::NotOurs);
@@ -218,22 +230,36 @@ impl Connection {
             return Err(OpenError::Replayed);
         }
         let (header, sealed) = datagram.split_at(DATA_HEADER_LENGTH);
-        let plain = self.cipher.open(sequence, header, sealed).ok_or(OpenError::Forged)?;
+        let plain = self
+            .cipher
+            .open(sequence, header, sealed)
+            .ok_or(OpenError::Forged)?;
         self.replay.record(sequence);
         self.last_received = now;
 
         let mut reader = Reader::new(&plain);
-        self.read_inner_header(&mut reader, now, clock_ms).map_err(OpenError::Malformed)?;
-        self.read_messages(&mut reader).map_err(OpenError::Malformed)
+        self.read_inner_header(&mut reader, now, clock_ms)
+            .map_err(OpenError::Malformed)?;
+        self.read_messages(&mut reader)
+            .map_err(OpenError::Malformed)
     }
 
-    fn read_inner_header(&mut self, reader: &mut Reader, now: Instant, clock_ms: u32) -> Result<(), WireError> {
+    fn read_inner_header(
+        &mut self,
+        reader: &mut Reader,
+        now: Instant,
+        clock_ms: u32,
+    ) -> Result<(), WireError> {
         let acknowledged = reader.u32()?;
         let their_clock = reader.u32()?;
         let echoed = reader.u32()?;
         let held_ms = reader.u16()?;
 
-        while self.unacked.front().map_or(false, |pending| at_or_before(pending.id, acknowledged)) {
+        while self
+            .unacked
+            .front()
+            .map_or(false, |pending| at_or_before(pending.id, acknowledged))
+        {
             self.unacked.pop_front();
         }
         self.their_clock = Some((their_clock, now));
@@ -248,7 +274,9 @@ impl Connection {
                 // their clock now is what they stamped plus half the trip back to us
                 let offset = their_clock as f64 + round_trip as f64 / 2.0 - clock_ms as f64;
                 self.clock_offset_ms = Some(match self.clock_offset_ms {
-                    Some(previous) if (previous - offset).abs() < 1000.0 => previous * 0.9 + offset * 0.1,
+                    Some(previous) if (previous - offset).abs() < 1000.0 => {
+                        previous * 0.9 + offset * 0.1
+                    }
                     _ => offset,
                 });
             }
@@ -273,8 +301,12 @@ impl Connection {
             if ahead == 0 || ahead > MAX_EARLY {
                 continue; // received before, or too far ahead to keep
             }
-            self.early.entry(id).or_insert_with(|| (message_type, body.rest().to_vec()));
-            while let Some((early_type, early_body)) = self.early.remove(&self.delivered.wrapping_add(1)) {
+            self.early
+                .entry(id)
+                .or_insert_with(|| (message_type, body.rest().to_vec()));
+            while let Some((early_type, early_body)) =
+                self.early.remove(&self.delivered.wrapping_add(1))
+            {
                 self.delivered = self.delivered.wrapping_add(1);
                 if let Some(message) = Message::decode_body(early_type, &early_body)? {
                     messages.push(message);
@@ -299,7 +331,8 @@ mod tests {
     fn pair() -> (Connection, Connection, Instant) {
         let client = KeyPair::generate();
         let server = KeyPair::generate();
-        let keys = derive_session_keys(&client, &server.public, &client.public, &server.public).unwrap();
+        let keys =
+            derive_session_keys(&client, &server.public, &client.public, &server.public).unwrap();
         let now = Instant::now();
         (
             Connection::new(5, &keys, Direction::ClientToServer, now),
@@ -309,12 +342,18 @@ mod tests {
     }
 
     fn state(x: f32) -> Message {
-        Message::State(PlayerState { position: [x, 0.0, 0.0], ..Default::default() })
+        Message::State(PlayerState {
+            position: [x, 0.0, 0.0],
+            ..Default::default()
+        })
     }
 
     #[test]
     fn replay_window() {
-        let mut window = ReplayWindow { highest: 0, seen: 1 };
+        let mut window = ReplayWindow {
+            highest: 0,
+            seen: 1,
+        };
         assert!(!window.is_new(0));
         for sequence in [1, 2, 5] {
             assert!(window.is_new(sequence));
@@ -332,8 +371,14 @@ mod tests {
         let (mut client, mut server, now) = pair();
         let datagram = client.build_datagram(now, 10, |_| vec![state(1.0)]);
         assert!(datagram.len() <= MAX_DATAGRAM);
-        assert_eq!(server.open_datagram(now, 10, &datagram), Ok(vec![state(1.0)]));
-        assert_eq!(server.open_datagram(now, 10, &datagram), Err(OpenError::Replayed));
+        assert_eq!(
+            server.open_datagram(now, 10, &datagram),
+            Ok(vec![state(1.0)])
+        );
+        assert_eq!(
+            server.open_datagram(now, 10, &datagram),
+            Err(OpenError::Replayed)
+        );
     }
 
     #[test]
@@ -342,14 +387,26 @@ mod tests {
         let mut datagram = client.build_datagram(now, 10, |_| vec![state(1.0)]);
         let last = datagram.len() - 1;
         datagram[last] ^= 1;
-        assert_eq!(server.open_datagram(now, 10, &datagram), Err(OpenError::Forged));
+        assert_eq!(
+            server.open_datagram(now, 10, &datagram),
+            Err(OpenError::Forged)
+        );
         datagram[last] ^= 1;
         let mut other_id = datagram.clone();
         other_id[1] ^= 1;
-        assert_eq!(server.open_datagram(now, 10, &other_id), Err(OpenError::NotOurs));
-        assert_eq!(server.open_datagram(now, 10, &[packet::DATA, 1, 2]), Err(OpenError::NotOurs));
+        assert_eq!(
+            server.open_datagram(now, 10, &other_id),
+            Err(OpenError::NotOurs)
+        );
+        assert_eq!(
+            server.open_datagram(now, 10, &[packet::DATA, 1, 2]),
+            Err(OpenError::NotOurs)
+        );
         // the forgery didn't use up the number
-        assert_eq!(server.open_datagram(now, 10, &datagram), Ok(vec![state(1.0)]));
+        assert_eq!(
+            server.open_datagram(now, 10, &datagram),
+            Ok(vec![state(1.0)])
+        );
     }
 
     #[test]
@@ -368,7 +425,9 @@ mod tests {
         // then they are sent again
         let later = start + Duration::from_millis(500);
         let resent = server.build_datagram(later, 501, |_| vec![]);
-        let expected: Vec<Message> = (1..=3).map(|player_id| Message::Left { player_id }).collect();
+        let expected: Vec<Message> = (1..=3)
+            .map(|player_id| Message::Left { player_id })
+            .collect();
         assert_eq!(client.open_datagram(later, 501, &resent), Ok(expected));
         // the client's acknowledgement empties the server's queue
         let reply = client.build_datagram(later, 501, |_| vec![]);
@@ -388,7 +447,10 @@ mod tests {
         let both = server.build_datagram(later, 501, |_| vec![]);
         assert_eq!(
             client.open_datagram(later, 501, &both),
-            Ok(vec![Message::Left { player_id: 1 }, Message::Left { player_id: 2 }])
+            Ok(vec![
+                Message::Left { player_id: 1 },
+                Message::Left { player_id: 2 }
+            ])
         );
         // the old datagram with 1 alone arrives late: nothing is delivered twice
         assert_eq!(client.open_datagram(later, 501, &first), Ok(vec![]));
@@ -420,6 +482,9 @@ mod tests {
         assert_eq!(told, MAX_PAYLOAD);
         assert!(datagram.len() <= MAX_DATAGRAM);
         let received = server.open_datagram(now, 1, &datagram).unwrap();
-        assert_eq!(received.len(), MAX_PAYLOAD / (MESSAGE_HEADER_LENGTH + PlayerState::WIRE_LENGTH));
+        assert_eq!(
+            received.len(),
+            MAX_PAYLOAD / (MESSAGE_HEADER_LENGTH + PlayerState::WIRE_LENGTH)
+        );
     }
 }

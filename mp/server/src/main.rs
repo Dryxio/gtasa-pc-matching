@@ -10,7 +10,9 @@ const DEFAULT_ADDRESS: &str = "0.0.0.0:7777";
 const REPORT_EVERY: Duration = Duration::from_secs(5);
 
 fn main() -> ExitCode {
-    let address = std::env::args().nth(1).unwrap_or_else(|| DEFAULT_ADDRESS.to_string());
+    let address = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| DEFAULT_ADDRESS.to_string());
     let mut server = match Server::bind(&address, Config::default()) {
         Ok(server) => server,
         Err(error) => {
@@ -19,7 +21,10 @@ fn main() -> ExitCode {
         }
     };
     server.verbose = true;
-    println!("server: listening on {address} (udp), protocol {}", sao_core::proto::PROTOCOL_VERSION);
+    println!(
+        "server: listening on {address} (udp), protocol {}",
+        sao_core::proto::PROTOCOL_VERSION
+    );
 
     let stop = AtomicBool::new(false);
     let mut last_report = Instant::now();

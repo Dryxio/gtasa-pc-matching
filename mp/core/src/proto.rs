@@ -35,10 +35,11 @@ pub mod state_flags {
     pub const SPRINT: u16 = 1 << 0;
     pub const DUCK: u16 = 1 << 1;
     pub const JUMP: u16 = 1 << 2;
-    /// in a vehicle, driving or not
+    /// driving a vehicle: the state's vehicle fields hold it, and position and velocity are the vehicle's
     pub const VEHICLE: u16 = 1 << 3;
+    pub const HANDBRAKE: u16 = 1 << 4;
     /// every bit that means something: a sample with another set is refused
-    pub const ALL: u16 = SPRINT | DUCK | JUMP | VEHICLE;
+    pub const ALL: u16 = SPRINT | DUCK | JUMP | VEHICLE | HANDBRAKE;
 }
 
 /// `PlayerState::move_amount` at a stick pushed all the way.
@@ -62,10 +63,36 @@ pub struct PlayerState {
     pub flags: u16,
     /// how far the stick is pushed, 0 to `MOVE_AMOUNT_FULL`
     pub move_amount: u16,
+    // The vehicle the player drives, when `flags` has VEHICLE; not on the wire otherwise. For now a vehicle is
+    // its driver's: vehicles as things of their own, with an owner, come with the world's (architecture.md, 2).
+    /// the vehicle's orientation, a unit quaternion (x, y, z, w)
+    pub rotation: [f32; 4],
+    /// radians a second about the world's axes
+    pub turn_speed: [f32; 3],
+    /// the game's model number
+    pub vehicle_model: u16,
+    /// the driver's commands: steering -128 (left) to 127, the two pedals 0 to 255
+    pub steer: i8,
+    pub gas: u8,
+    pub brake: u8,
 }
 
+/// The game's vehicle models.
+pub const VEHICLE_MODELS: std::ops::RangeInclusive<u16> = 400..=611;
+
 impl PlayerState {
+    /// on foot
     pub const WIRE_LENGTH: usize = 36;
+    /// what driving a vehicle adds
+    pub const VEHICLE_WIRE_LENGTH: usize = 16 + 12 + 2 + 3;
+
+    pub fn wire_length(&self) -> usize {
+        if self.flags & state_flags::VEHICLE != 0 {
+            Self::WIRE_LENGTH + Self::VEHICLE_WIRE_LENGTH
+        } else {
+            Self::WIRE_LENGTH
+        }
+    }
 
     pub fn write(&self, writer: &mut Writer) {
         for value in self.position.iter().chain(self.velocity.iter()) {
@@ -75,6 +102,15 @@ impl PlayerState {
         writer.f32(self.move_heading);
         writer.u16(self.flags);
         writer.u16(self.move_amount);
+        if self.flags & state_flags::VEHICLE != 0 {
+            for value in self.rotation.iter().chain(self.turn_speed.iter()) {
+                writer.f32(*value);
+            }
+            writer.u16(self.vehicle_model);
+            writer.u8(self.steer as u8);
+            writer.u8(self.gas);
+            writer.u8(self.brake);
+        }
     }
 
     pub fn read(reader: &mut Reader) -> WireResult<Self> {
@@ -86,18 +122,44 @@ impl PlayerState {
         state.move_heading = reader.f32()?;
         state.flags = reader.u16()?;
         state.move_amount = reader.u16()?;
+        if state.flags & state_flags::VEHICLE != 0 {
+            for value in state.rotation.iter_mut().chain(state.turn_speed.iter_mut()) {
+                *value = reader.f32()?;
+            }
+            state.vehicle_model = reader.u16()?;
+            state.steer = reader.u8()? as i8;
+            state.gas = reader.u8()?;
+            state.brake = reader.u8()?;
+        }
         Ok(state)
     }
 
     pub fn is_finite(&self) -> bool {
-        self.position.iter().chain(self.velocity.iter()).all(|value| value.is_finite())
+        self.position
+            .iter()
+            .chain(self.velocity.iter())
+            .all(|value| value.is_finite())
             && self.heading.is_finite()
             && self.move_heading.is_finite()
+            && self
+                .rotation
+                .iter()
+                .chain(self.turn_speed.iter())
+                .all(|value| value.is_finite())
     }
 
     /// Whether the commands are ones a game can send: no unknown flag, a stick no further than all the way.
     pub fn commands_are_valid(&self) -> bool {
         self.flags & !state_flags::ALL == 0 && self.move_amount <= MOVE_AMOUNT_FULL
+    }
+
+    /// Whether the vehicle fields are ones a game can send: a vehicle's model, an orientation that is one.
+    pub fn vehicle_is_valid(&self) -> bool {
+        if self.flags & state_flags::VEHICLE == 0 {
+            return true;
+        }
+        let length: f32 = self.rotation.iter().map(|value| value * value).sum();
+        VEHICLE_MODELS.contains(&self.vehicle_model) && (0.9..=1.1).contains(&length)
     }
 }
 
@@ -110,7 +172,12 @@ pub struct SnapshotEntry {
 }
 
 impl SnapshotEntry {
+    /// with a player on foot: the shortest
     pub const WIRE_LENGTH: usize = 2 + 4 + PlayerState::WIRE_LENGTH;
+
+    pub fn wire_length(&self) -> usize {
+        2 + 4 + self.state.wire_length()
+    }
 }
 
 /// Everything that travels inside an encrypted datagram. On the wire a message is its type, its length and its
@@ -178,7 +245,10 @@ impl Message {
                     entry.state.write(&mut writer);
                 }
             }
-            Message::Welcome { player_id, tick_rate } => {
+            Message::Welcome {
+                player_id,
+                tick_rate,
+            } => {
                 writer.u16(*player_id);
                 writer.u8(*tick_rate);
             }
@@ -208,9 +278,17 @@ impl Message {
                 }
                 Message::Snapshot(entries)
             }
-            TYPE_WELCOME => Message::Welcome { player_id: reader.u16()?, tick_rate: reader.u8()? },
-            TYPE_JOINED => Message::Joined { player_id: reader.u16()?, name: reader.short_string()? },
-            TYPE_LEFT => Message::Left { player_id: reader.u16()? },
+            TYPE_WELCOME => Message::Welcome {
+                player_id: reader.u16()?,
+                tick_rate: reader.u8()?,
+            },
+            TYPE_JOINED => Message::Joined {
+                player_id: reader.u16()?,
+                name: reader.short_string()?,
+            },
+            TYPE_LEFT => Message::Left {
+                player_id: reader.u16()?,
+            },
             _ => return Ok(None),
         };
         if !reader.is_empty() {
@@ -222,7 +300,11 @@ impl Message {
 
 /// A name as the server keeps it: no control characters, at most `MAX_NAME_CHARS`, never empty.
 pub fn clean_name(name: &str) -> String {
-    let cleaned: String = name.chars().filter(|character| !character.is_control()).take(MAX_NAME_CHARS).collect();
+    let cleaned: String = name
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(MAX_NAME_CHARS)
+        .collect();
     let trimmed = cleaned.trim();
     if trimmed.is_empty() {
         "Player".to_string()
@@ -237,19 +319,59 @@ mod tests {
 
     fn round_trip(message: Message) {
         let body = message.encode_body();
-        assert_eq!(Message::decode_body(message.message_type(), &body), Ok(Some(message)));
+        assert_eq!(
+            Message::decode_body(message.message_type(), &body),
+            Ok(Some(message))
+        );
     }
 
     #[test]
     fn every_message_round_trips() {
-        let state = PlayerState { position: [1.0, -2.0, 3.5], velocity: [0.1, 0.2, 0.3], heading: 1.5, move_heading: -0.5, flags: 5, move_amount: 128 };
+        let state = PlayerState {
+            position: [1.0, -2.0, 3.5],
+            velocity: [0.1, 0.2, 0.3],
+            heading: 1.5,
+            move_heading: -0.5,
+            flags: 5,
+            move_amount: 128,
+            ..Default::default()
+        };
+        let driving = PlayerState {
+            flags: state_flags::VEHICLE | state_flags::HANDBRAKE,
+            rotation: [0.0, 0.0, 0.6, 0.8],
+            turn_speed: [0.0, 0.0, 1.5],
+            vehicle_model: 411,
+            steer: -128,
+            gas: 255,
+            brake: 3,
+            ..state
+        };
+        round_trip(Message::State(driving));
+        assert_eq!(
+            Message::State(driving).encode_body().len(),
+            driving.wire_length()
+        );
         round_trip(Message::State(state));
         round_trip(Message::Snapshot(vec![
-            SnapshotEntry { player_id: 3, time_ms: 1234, state },
-            SnapshotEntry { player_id: 900, time_ms: 99, state: PlayerState::default() },
+            SnapshotEntry {
+                player_id: 3,
+                time_ms: 1234,
+                state,
+            },
+            SnapshotEntry {
+                player_id: 900,
+                time_ms: 99,
+                state: PlayerState::default(),
+            },
         ]));
-        round_trip(Message::Welcome { player_id: 7, tick_rate: 30 });
-        round_trip(Message::Joined { player_id: 7, name: "Sweet".into() });
+        round_trip(Message::Welcome {
+            player_id: 7,
+            tick_rate: 30,
+        });
+        round_trip(Message::Joined {
+            player_id: 7,
+            name: "Sweet".into(),
+        });
         round_trip(Message::Left { player_id: 7 });
     }
 
@@ -257,15 +379,31 @@ mod tests {
     fn lengths_are_what_the_constants_say() {
         let state = Message::State(PlayerState::default());
         assert_eq!(state.encode_body().len(), PlayerState::WIRE_LENGTH);
-        let entry = SnapshotEntry { player_id: 1, time_ms: 1, state: PlayerState::default() };
-        assert_eq!(Message::Snapshot(vec![entry]).encode_body().len(), 1 + SnapshotEntry::WIRE_LENGTH);
+        let entry = SnapshotEntry {
+            player_id: 1,
+            time_ms: 1,
+            state: PlayerState::default(),
+        };
+        assert_eq!(
+            Message::Snapshot(vec![entry]).encode_body().len(),
+            1 + SnapshotEntry::WIRE_LENGTH
+        );
     }
 
     #[test]
     fn bad_bodies_are_errors_and_unknown_types_are_skipped() {
-        assert_eq!(Message::decode_body(TYPE_STATE, &[0; 5]), Err(WireError::Truncated));
-        assert_eq!(Message::decode_body(TYPE_LEFT, &[0; 3]), Err(WireError::Invalid));
-        assert_eq!(Message::decode_body(TYPE_SNAPSHOT, &[200]), Err(WireError::Truncated));
+        assert_eq!(
+            Message::decode_body(TYPE_STATE, &[0; 5]),
+            Err(WireError::Truncated)
+        );
+        assert_eq!(
+            Message::decode_body(TYPE_LEFT, &[0; 3]),
+            Err(WireError::Invalid)
+        );
+        assert_eq!(
+            Message::decode_body(TYPE_SNAPSHOT, &[200]),
+            Err(WireError::Truncated)
+        );
         assert_eq!(Message::decode_body(200, &[1, 2, 3]), Ok(None));
     }
 

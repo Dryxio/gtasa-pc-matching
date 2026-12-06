@@ -255,7 +255,11 @@ bool CQuadBike::ProcessAI(uint32 &nProcContFlags)
 
             if (pDriver && pDriver->IsPlayer())
             {
+#if defined(GTA_MP)
+                ProcessControlInputs(((CPlayerPed *)pDriver)->GetPadNumber());
+#else
                 ProcessControlInputs(((CPlayerPed *)pDriver)->m_nPedType);
+#endif
                 pPad = ((CPlayerPed *)pDriver)->GetPadFromPlayer();
             }
 

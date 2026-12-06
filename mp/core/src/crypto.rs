@@ -52,9 +52,14 @@ pub fn derive_session_keys(
     salt[..PUBLIC_KEY_LENGTH].copy_from_slice(client_public);
     salt[PUBLIC_KEY_LENGTH..].copy_from_slice(server_public);
     let hkdf = Hkdf::<Sha256>::new(Some(&salt), shared.as_bytes());
-    let mut keys = SessionKeys { client_to_server: [0; 32], server_to_client: [0; 32] };
-    hkdf.expand(b"sao client to server", &mut keys.client_to_server).ok()?;
-    hkdf.expand(b"sao server to client", &mut keys.server_to_client).ok()?;
+    let mut keys = SessionKeys {
+        client_to_server: [0; 32],
+        server_to_client: [0; 32],
+    };
+    hkdf.expand(b"sao client to server", &mut keys.client_to_server)
+        .ok()?;
+    hkdf.expand(b"sao server to client", &mut keys.server_to_client)
+        .ok()?;
     Some(keys)
 }
 
@@ -76,21 +81,41 @@ impl Cipher {
         let client = ChaCha20Poly1305::new(Key::from_slice(&keys.client_to_server));
         let server = ChaCha20Poly1305::new(Key::from_slice(&keys.server_to_client));
         match sending {
-            Direction::ClientToServer => Self { send: client, receive: server },
-            Direction::ServerToClient => Self { send: server, receive: client },
+            Direction::ClientToServer => Self {
+                send: client,
+                receive: server,
+            },
+            Direction::ServerToClient => Self {
+                send: server,
+                receive: client,
+            },
         }
     }
 
     /// `sequence` must never repeat for one key: it's the datagram's number
     pub fn seal(&self, sequence: u64, header: &[u8], plain: &[u8]) -> Vec<u8> {
         self.send
-            .encrypt(&nonce(sequence), Payload { msg: plain, aad: header })
+            .encrypt(
+                &nonce(sequence),
+                Payload {
+                    msg: plain,
+                    aad: header,
+                },
+            )
             .expect("ChaCha20-Poly1305 encrypts any message of a datagram's size")
     }
 
     /// `None` if the datagram wasn't made with this connection's key, or was changed on the way
     pub fn open(&self, sequence: u64, header: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
-        self.receive.decrypt(&nonce(sequence), Payload { msg: sealed, aad: header }).ok()
+        self.receive
+            .decrypt(
+                &nonce(sequence),
+                Payload {
+                    msg: sealed,
+                    aad: header,
+                },
+            )
+            .ok()
     }
 }
 
@@ -113,8 +138,14 @@ impl CookieSecret {
         Self { key }
     }
 
-    fn mac(&self, address: &[u8], client_public: &[u8; PUBLIC_KEY_LENGTH], time: u32) -> Hmac<Sha256> {
-        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&self.key).expect("HMAC takes a key of any length");
+    fn mac(
+        &self,
+        address: &[u8],
+        client_public: &[u8; PUBLIC_KEY_LENGTH],
+        time: u32,
+    ) -> Hmac<Sha256> {
+        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&self.key)
+            .expect("HMAC takes a key of any length");
         mac.update(&(address.len() as u32).to_le_bytes());
         mac.update(address);
         mac.update(client_public);
@@ -122,8 +153,16 @@ impl CookieSecret {
         mac
     }
 
-    pub fn make(&self, address: &[u8], client_public: &[u8; PUBLIC_KEY_LENGTH], time: u32) -> [u8; COOKIE_LENGTH] {
-        self.mac(address, client_public, time).finalize().into_bytes().into()
+    pub fn make(
+        &self,
+        address: &[u8],
+        client_public: &[u8; PUBLIC_KEY_LENGTH],
+        time: u32,
+    ) -> [u8; COOKIE_LENGTH] {
+        self.mac(address, client_public, time)
+            .finalize()
+            .into_bytes()
+            .into()
     }
 
     /// compared in constant time
@@ -134,7 +173,9 @@ impl CookieSecret {
         time: u32,
         cookie: &[u8; COOKIE_LENGTH],
     ) -> bool {
-        self.mac(address, client_public, time).verify_slice(cookie).is_ok()
+        self.mac(address, client_public, time)
+            .verify_slice(cookie)
+            .is_ok()
     }
 }
 
@@ -149,28 +190,48 @@ mod tests {
     fn pair() -> (Cipher, Cipher) {
         let client = KeyPair::generate();
         let server = KeyPair::generate();
-        let client_keys = derive_session_keys(&client, &server.public, &client.public, &server.public).unwrap();
-        let server_keys = derive_session_keys(&server, &client.public, &client.public, &server.public).unwrap();
-        (Cipher::new(&client_keys, Direction::ClientToServer), Cipher::new(&server_keys, Direction::ServerToClient))
+        let client_keys =
+            derive_session_keys(&client, &server.public, &client.public, &server.public).unwrap();
+        let server_keys =
+            derive_session_keys(&server, &client.public, &client.public, &server.public).unwrap();
+        (
+            Cipher::new(&client_keys, Direction::ClientToServer),
+            Cipher::new(&server_keys, Direction::ServerToClient),
+        )
     }
 
     #[test]
     fn both_sides_derive_the_same_keys() {
         let (client, server) = pair();
         let sealed = client.seal(1, b"header", b"hello");
-        assert_eq!(server.open(1, b"header", &sealed).as_deref(), Some(&b"hello"[..]));
+        assert_eq!(
+            server.open(1, b"header", &sealed).as_deref(),
+            Some(&b"hello"[..])
+        );
         let sealed = server.seal(9, b"h", b"welcome");
-        assert_eq!(client.open(9, b"h", &sealed).as_deref(), Some(&b"welcome"[..]));
+        assert_eq!(
+            client.open(9, b"h", &sealed).as_deref(),
+            Some(&b"welcome"[..])
+        );
     }
 
     #[test]
     fn a_changed_datagram_is_refused() {
         let (client, server) = pair();
         let mut sealed = client.seal(1, b"header", b"hello");
-        assert!(server.open(2, b"header", &sealed).is_none(), "another number");
-        assert!(server.open(1, b"other", &sealed).is_none(), "another header");
+        assert!(
+            server.open(2, b"header", &sealed).is_none(),
+            "another number"
+        );
+        assert!(
+            server.open(1, b"other", &sealed).is_none(),
+            "another header"
+        );
         sealed[0] ^= 1;
-        assert!(server.open(1, b"header", &sealed).is_none(), "a changed byte");
+        assert!(
+            server.open(1, b"header", &sealed).is_none(),
+            "a changed byte"
+        );
     }
 
     #[test]

@@ -72,11 +72,14 @@ pub struct Client {
 impl Client {
     /// Opens a socket to `address` ("host:port"). Nothing is sent until `update`.
     pub fn connect(address: &str, name: &str) -> io::Result<Self> {
-        let target = address
-            .to_socket_addrs()?
-            .next()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "the address resolves to nothing"))?;
-        let local = if target.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
+        let target = address.to_socket_addrs()?.next().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, "the address resolves to nothing")
+        })?;
+        let local = if target.is_ipv4() {
+            "0.0.0.0:0"
+        } else {
+            "[::]:0"
+        };
         let socket = UdpSocket::bind(local)?;
         socket.connect(target)?;
         socket.set_nonblocking(true)?;
@@ -125,9 +128,9 @@ impl Client {
     /// the server's clock now, once measured
     pub fn server_time_ms(&self) -> Option<u32> {
         match &self.stage {
-            Stage::Connected(connection) => {
-                connection.clock_offset_ms.map(|offset| (self.clock_ms() as f64 + offset) as i64 as u32)
-            }
+            Stage::Connected(connection) => connection
+                .clock_offset_ms
+                .map(|offset| (self.clock_ms() as f64 + offset) as i64 as u32),
             _ => None,
         }
     }
@@ -183,8 +186,12 @@ impl Client {
         match &mut self.stage {
             Stage::Hello => {
                 if let Some(cookie) = handshake::parse_cookie(datagram) {
-                    let derived =
-                        derive_session_keys(&self.keys, &cookie.server_public, &self.keys.public, &cookie.server_public);
+                    let derived = derive_session_keys(
+                        &self.keys,
+                        &cookie.server_public,
+                        &self.keys.public,
+                        &cookie.server_public,
+                    );
                     match derived {
                         Some(keys) => {
                             self.stage = Stage::Connect { cookie, keys };
@@ -199,7 +206,8 @@ impl Client {
             Stage::Connect { keys, .. } => {
                 let cipher = Cipher::new(keys, Direction::ClientToServer);
                 if let Some(connection_id) = handshake::parse_accept(datagram, &cipher) {
-                    let connection = Connection::new(connection_id, keys, Direction::ClientToServer, now);
+                    let connection =
+                        Connection::new(connection_id, keys, Direction::ClientToServer, now);
                     self.stage = Stage::Connected(connection);
                     self.status = Status::Connected;
                 } else if let Some(reason) = handshake::parse_reject(datagram) {
@@ -227,7 +235,14 @@ impl Client {
         match message {
             Message::Welcome { player_id, .. } => self.player_id = Some(player_id),
             Message::Joined { player_id, name } => {
-                self.remotes.insert(player_id, Remote { id: player_id, name, sample: None });
+                self.remotes.insert(
+                    player_id,
+                    Remote {
+                        id: player_id,
+                        name,
+                        sample: None,
+                    },
+                );
             }
             Message::Left { player_id } => {
                 self.remotes.remove(&player_id);
@@ -237,9 +252,9 @@ impl Client {
                 for entry in entries {
                     if let Some(remote) = self.remotes.get_mut(&entry.player_id) {
                         // samples can arrive out of order: keep the newest
-                        let newer = remote
-                            .sample
-                            .map_or(true, |(_, time)| entry.time_ms.wrapping_sub(time) < u32::MAX / 2);
+                        let newer = remote.sample.map_or(true, |(_, time)| {
+                            entry.time_ms.wrapping_sub(time) < u32::MAX / 2
+                        });
                         if newer {
                             remote.sample = Some((entry.state, entry.time_ms));
                         }
@@ -252,7 +267,9 @@ impl Client {
     }
 
     fn send_due(&mut self, now: Instant) {
-        let handshake_due = self.last_handshake_send.map_or(true, |sent| now.duration_since(sent) >= HANDSHAKE_RESEND);
+        let handshake_due = self
+            .last_handshake_send
+            .map_or(true, |sent| now.duration_since(sent) >= HANDSHAKE_RESEND);
         let timed_out = Duration::from_millis(TIMEOUT_MS);
         let started = *self.started.get_or_insert(now);
         match &mut self.stage {
@@ -269,8 +286,13 @@ impl Client {
             Stage::Connect { cookie, keys } => {
                 if handshake_due {
                     let cipher = Cipher::new(keys, Direction::ClientToServer);
-                    let datagram =
-                        handshake::build_connect(&self.keys.public, cookie.time, &cookie.cookie, &cipher, &self.name);
+                    let datagram = handshake::build_connect(
+                        &self.keys.public,
+                        cookie.time,
+                        &cookie.cookie,
+                        &cipher,
+                        &self.name,
+                    );
                     self.last_handshake_send = Some(now);
                     self.send(&datagram);
                 }
@@ -282,12 +304,15 @@ impl Client {
                 }
                 let interval = Duration::from_secs(1) / TICK_RATE;
                 // a little early rather than a frame late: frames don't fall on the interval
-                let due = self.last_data_send.map_or(true, |sent| now.duration_since(sent) + interval / 8 >= interval);
+                let due = self.last_data_send.map_or(true, |sent| {
+                    now.duration_since(sent) + interval / 8 >= interval
+                });
                 if due {
                     let clock = (self.epoch.elapsed().as_millis() as u32).wrapping_add(1);
                     let state = self.own_state;
-                    let datagram =
-                        connection.build_datagram(now, clock, |_| state.map(Message::State).into_iter().collect());
+                    let datagram = connection.build_datagram(now, clock, |_| {
+                        state.map(Message::State).into_iter().collect()
+                    });
                     self.last_data_send = Some(now);
                     self.send(&datagram);
                 }

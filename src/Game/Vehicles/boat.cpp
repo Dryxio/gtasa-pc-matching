@@ -410,8 +410,13 @@ void CBoat::ProcessControl()
         m_nBoatFlags.bLockedToXY = false;
         fLockedHeading = BOAT_NO_LOCKED_HEADING;
 
+#if defined(GTA_MP)
+        if (pDriver && pDriver->IsPlayer())
+            ProcessControlInputs(((CPlayerPed *)pDriver)->GetPadNumber());
+#else
         if (pDriver)
             ProcessControlInputs(pDriver->GetPedType());
+#endif
 
         if (GetModelIndex() == MODEL_PREDATOR)
             DoFixedMachineGuns();

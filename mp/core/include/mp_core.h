@@ -24,7 +24,8 @@ enum {
     MP_STATE_SPRINT = 1 << 0,
     MP_STATE_DUCK = 1 << 1,
     MP_STATE_JUMP = 1 << 2,
-    MP_STATE_VEHICLE = 1 << 3,
+    MP_STATE_VEHICLE = 1 << 3,    // driving a vehicle: the vehicle fields hold it
+    MP_STATE_HANDBRAKE = 1 << 4,
 };
 #define MP_MOVE_AMOUNT_FULL 128
 
@@ -38,6 +39,13 @@ typedef struct MpPlayerState {
     float move_heading;
     uint16_t flags;
     uint16_t move_amount;
+    // the vehicle the player drives, with MP_STATE_VEHICLE (position and velocity are then the vehicle's)
+    float rotation[4];    // a unit quaternion (x, y, z, w)
+    float turn_speed[3];  // radians a second about the world's axes
+    uint16_t vehicle_model;
+    int8_t steer;         // -128 (left) to 127
+    uint8_t gas;          // 0 to 255
+    uint8_t brake;
 } MpPlayerState;
 
 typedef struct MpRemotePlayer {

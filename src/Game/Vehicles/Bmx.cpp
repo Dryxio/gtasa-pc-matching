@@ -191,7 +191,11 @@ bool CBmx::ProcessAI(uint32 &nProcContFlags)
 
         if (pDriver && pDriver->IsPlayer())
         {
+#if defined(GTA_MP)
+            ProcessControlInputs(((CPlayerPed *)pDriver)->GetPadNumber());
+#else
             ProcessControlInputs(pDriver->GetPedType());
+#endif
 
             CPad *pPad = ((CPlayerPed *)pDriver)->GetPadFromPlayer();
             CPlayerPed *pPlayerPed = (CPlayerPed *)pDriver;

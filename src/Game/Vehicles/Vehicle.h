@@ -566,6 +566,11 @@ public:
     bool ClutchDisengaged() const;
     void SetSteerAngle(float fAngle) { m_fSteerAngle = fAngle; }
     float GetSteerAngle() const { return m_fSteerAngle; }
+#if defined(GTA_MP)
+    // the steering ProcessControlInputs smooths from the stick, -1 to 1: what a remote driver's vehicle is given
+    float GetSteer() const { return fSteer; }
+    void SetSteer(float fNewSteer) { fSteer = fNewSteer; }
+#endif
     void Set2ndSteerAngle(float fAngle) { m_f2ndSteerAngle = fAngle; }
     float Get2ndSteerAngle() const { return m_f2ndSteerAngle; }
     void SetGasPedal(float fPedal) { m_fGasPedal = fPedal; }

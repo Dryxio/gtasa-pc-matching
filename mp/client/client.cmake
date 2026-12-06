@@ -22,6 +22,10 @@ target_compile_options(gtasa_mp_client PRIVATE -Wall -Wextra)
 add_library(gtasa_mp_bridge OBJECT ${ROOT}/mp/client/src/game_bridge.cpp)
 target_link_libraries(gtasa_mp_bridge PRIVATE gtasa_port_flags)
 target_include_directories(gtasa_mp_bridge PRIVATE ${ROOT}/mp/core/include ${ROOT}/src/Game ${ROOT}/src/RenderWare)
+# a test script's "shot" needs the window layer's screenshots (platform/window_sdl2.cpp)
+if(SDL2_FOUND)
+  target_compile_definitions(gtasa_mp_bridge PRIVATE MP_SCREENSHOTS)
+endif()
 # as the platform layer's game sources: a source property, so the game's precompiled header comes after the port's
 # compatibility header
 set_property(SOURCE ${ROOT}/mp/client/src/game_bridge.cpp APPEND PROPERTY COMPILE_OPTIONS ${GAME_CXX_OPTIONS})

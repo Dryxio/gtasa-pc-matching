@@ -30,7 +30,12 @@ fn main() -> ExitCode {
         eprintln!("usage: sao-bot <address> <count> <seconds> [radius] [x y z]");
         return ExitCode::FAILURE;
     };
-    let number = |index: usize, default: f32| arguments.get(index).and_then(|text| text.parse::<f32>().ok()).unwrap_or(default);
+    let number = |index: usize, default: f32| {
+        arguments
+            .get(index)
+            .and_then(|text| text.parse::<f32>().ok())
+            .unwrap_or(default)
+    };
     let radius = number(4, 300.0);
     let middle = [number(5, 0.0), number(6, 0.0), number(7, 13.0)];
 
@@ -46,8 +51,15 @@ fn main() -> ExitCode {
         // spread over the disc on a spiral, the same every run
         let fraction = (index as f32 + 0.5) / count as f32;
         let (distance, angle) = (radius * fraction.sqrt(), index as f32 * 2.399_963);
-        let centre = [middle[0] + distance * angle.cos(), middle[1] + distance * angle.sin()];
-        bots.push(Bot { client, centre, phase: angle });
+        let centre = [
+            middle[0] + distance * angle.cos(),
+            middle[1] + distance * angle.sin(),
+        ];
+        bots.push(Bot {
+            client,
+            centre,
+            phase: angle,
+        });
     }
 
     let started = Instant::now();
@@ -60,26 +72,52 @@ fn main() -> ExitCode {
         for bot in bots.iter_mut() {
             let angle = bot.phase + time * WALK_SPEED / WALK_RADIUS;
             bot.client.set_state(PlayerState {
-                position: [bot.centre[0] + WALK_RADIUS * angle.cos(), bot.centre[1] + WALK_RADIUS * angle.sin(), middle[2]],
+                position: [
+                    bot.centre[0] + WALK_RADIUS * angle.cos(),
+                    bot.centre[1] + WALK_RADIUS * angle.sin(),
+                    middle[2],
+                ],
                 velocity: [-WALK_SPEED * angle.sin(), WALK_SPEED * angle.cos(), 0.0],
                 heading: (angle + TAU / 4.0) % TAU,
                 // what a game sends for a player running that circle: the stick full, steering along it
                 move_heading: (angle + TAU / 4.0) % TAU,
                 flags: 0,
                 move_amount: MOVE_AMOUNT_FULL,
+                ..Default::default()
             });
             bot.client.update();
         }
         if frame >= next_report {
             next_report += Duration::from_secs(1);
-            let connected = bots.iter().filter(|bot| bot.client.status() == Status::Connected).count();
-            let failed = bots.iter().filter(|bot| !matches!(bot.client.status(), Status::Connected | Status::Connecting)).count();
+            let connected = bots
+                .iter()
+                .filter(|bot| bot.client.status() == Status::Connected)
+                .count();
+            let failed = bots
+                .iter()
+                .filter(|bot| {
+                    !matches!(bot.client.status(), Status::Connected | Status::Connecting)
+                })
+                .count();
             let known: usize = bots.iter().map(|bot| bot.client.remote_count()).sum();
-            let with_sample: usize =
-                bots.iter().map(|bot| bot.client.remotes().filter(|remote| remote.sample.is_some()).count()).sum();
-            let received: u64 = bots.iter().map(|bot| bot.client.stats.snapshots_received).sum();
+            let with_sample: usize = bots
+                .iter()
+                .map(|bot| {
+                    bot.client
+                        .remotes()
+                        .filter(|remote| remote.sample.is_some())
+                        .count()
+                })
+                .sum();
+            let received: u64 = bots
+                .iter()
+                .map(|bot| bot.client.stats.snapshots_received)
+                .sum();
             let bytes: u64 = bots.iter().map(|bot| bot.client.stats.bytes_received).sum();
-            let round_trips: Vec<f32> = bots.iter().filter_map(|bot| bot.client.round_trip_ms()).collect();
+            let round_trips: Vec<f32> = bots
+                .iter()
+                .filter_map(|bot| bot.client.round_trip_ms())
+                .collect();
             let per_bot = connected.max(1) as f64;
             println!(
                 "bot: {connected}/{count} connected, {failed} failed; each knows {:.1} players, has a position for {:.1}; \
@@ -96,7 +134,10 @@ fn main() -> ExitCode {
             sleep(rest);
         }
     }
-    let connected = bots.iter().filter(|bot| bot.client.status() == Status::Connected).count();
+    let connected = bots
+        .iter()
+        .filter(|bot| bot.client.status() == Status::Connected)
+        .count();
     if connected == count {
         ExitCode::SUCCESS
     } else {

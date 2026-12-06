@@ -1395,6 +1395,11 @@ int PortTakeTestModeRequest()
     return mode;
 }
 
+#if defined(GTA_MP)
+// a test script's "shot <name>" (mp/client/src/game_bridge.cpp): as the test pad file's "screenshot <file>"
+void PortRequestScreenshot(const char *path) { RequestScreenshot(path); }
+#endif
+
 bool PortTakeScreenshotRequest(char *path, unsigned size)
 {
     pthread_mutex_lock(&screenshotLock);

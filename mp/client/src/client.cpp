@@ -148,6 +148,18 @@ MpPlayerState StateAt(std::deque<Sample> &samples, uint32_t time)
         state.heading = LerpAngle(first.state.heading, second.state.heading, t);
         // the commands are the newer sample's, but for the heading steered to, which turns smoothly
         state.move_heading = LerpAngle(first.state.move_heading, second.state.move_heading, t);
+        // the same vehicle in both: its orientation and how it turns go from one to the other as its place does
+        if ((first.state.flags & second.state.flags & MP_STATE_VEHICLE) &&
+            first.state.vehicle_model == second.state.vehicle_model) {
+            float along = 0.0f;
+            for (int i = 0; i < 4; i++)
+                along += first.state.rotation[i] * second.state.rotation[i];
+            float side = along < 0.0f ? -1.0f : 1.0f;  // the same orientation has two signs: the nearer one
+            for (int i = 0; i < 4; i++)
+                state.rotation[i] = Lerp(first.state.rotation[i], side * second.state.rotation[i], t);
+            for (int axis = 0; axis < 3; axis++)
+                state.turn_speed[axis] = Lerp(first.state.turn_speed[axis], second.state.turn_speed[axis], t);
+        }
         return state;
     }
     // past the newest sample
@@ -159,6 +171,7 @@ MpPlayerState StateAt(std::deque<Sample> &samples, uint32_t time)
         // nothing has come for too long: it stops there, and so do its commands
         state.move_amount = 0;
         state.flags &= ~MP_STATE_SPRINT;
+        state.gas = 0;
     }
     for (int axis = 0; axis < 3; axis++)
         state.position[axis] += newest.state.velocity[axis] * ((float)ahead / 1000.0f);

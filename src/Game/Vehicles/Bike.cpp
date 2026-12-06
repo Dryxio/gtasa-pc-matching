@@ -2107,6 +2107,13 @@ bool CBike::ProcessAI(uint32 &nProcContFlags)
         nProcContFlags += BIKE_PROCCONT_HELD_UPRIGHT;
         m_nBikeFlags.bGettingPickedUp = false;
 
+#if defined(GTA_MP)
+        // the player that rides it, and its slot's pad: not the local player's
+        if (pDriver && pDriver->IsPlayer() && pDriver->GetPedState() != PED_EXIT_CAR &&
+            pDriver->GetPedState() != PED_DRAGGED_FROM_CAR)
+        {
+            ProcessControlInputs(((CPlayerPed *)pDriver)->GetPadNumber());
+#else
         if (FindPlayerPed()->GetPedState() != PED_EXIT_CAR &&
             FindPlayerPed()->GetPedState() != PED_DRAGGED_FROM_CAR)
         {
@@ -2117,6 +2124,7 @@ bool CBike::ProcessAI(uint32 &nProcContFlags)
                 else if (CWorld::Players[1].pPed == pDriver)
                     ProcessControlInputs(1);
             }
+#endif
 
             float fLeanForce = 0.0f;
             if (RideAnimData.m_fLeanFwd < 0.0f)

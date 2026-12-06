@@ -17,8 +17,10 @@ import shutil
 import socket
 import subprocess
 import sys
+import struct
 import tempfile
 import time
+import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -27,6 +29,26 @@ def free_port():
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
         probe.bind(("127.0.0.1", 0))
         return probe.getsockname()[1]
+
+
+def ppm_to_png(path):
+    """A script's "shot" is a binary PPM: written again as a PNG beside it, which everything opens."""
+    with open(path, "rb") as file:
+        fields = file.read().split(None, 4)
+    if len(fields) < 5 or fields[0] != b"P6":
+        return None
+    width, height, pixels = int(fields[1]), int(fields[2]), fields[4]
+    rows = b"".join(b"\0" + pixels[y * width * 3 : (y + 1) * width * 3] for y in range(height))
+
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+    png = path[:-4] + ".png"
+    with open(png, "wb") as file:
+        file.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)))
+        file.write(chunk(b"IDAT", zlib.compress(rows, 6)) + chunk(b"IEND", b""))
+    os.remove(path)
+    return png
 
 
 def main():
@@ -107,6 +129,10 @@ def main():
     if timed_out:
         print("bench: still running after %d s, stopped: %s" % (seconds, ", ".join(timed_out)))
         status = 1
+    shots = [ppm_to_png(os.path.join(run, name)) for name in sorted(os.listdir(run)) if name.endswith(".ppm")]
+    for shot in shots:
+        if shot:
+            print("bench: shot %s" % shot)
     print("bench: logs in %s" % run)
     if "--keep" not in arguments and status == 0 and not windowed:
         shutil.rmtree(run, ignore_errors=True)

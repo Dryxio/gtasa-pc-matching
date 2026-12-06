@@ -128,6 +128,14 @@ there in one go beyond 3 m). Two games on one Mac: 4 to 5 cm of gap on average w
 the cost: the first place that assumed one player, the shadow manager, crashed the game on shutdown; each such
 place is found and decided as it shows up or by going through them.
 
+**As built (2026-12-07), driving:** the vehicle a player drives travels in that player's state, which is longer
+then (33 bytes more: the orientation as a quaternion, the turn speed, the model, steering, accelerator, brake).
+The receiving game makes the vehicle, sits the remote player in it and puts the driving commands on the player's
+pad; each vehicle type reads its driver's pad, where the engine took the ped type for the pad's number. The gap in
+place, orientation and both speeds is closed at the same rate as on foot (put there in one go beyond 8 m). An
+Infernus at 180 km/h: 3 cm of gap on average. This is a stopgap in one respect: a vehicle is part of its driver
+and not an entity, so it's gone when nobody drives it. Entities with owners (decision 4) replace that.
+
 ### 6. The server decides what matters
 
 | Thing | Who decides |

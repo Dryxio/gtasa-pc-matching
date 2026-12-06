@@ -29,14 +29,21 @@ pub struct MpRemotePlayer {
 /// # Safety
 /// `address` and `name` are null or point to 0-ended strings.
 #[no_mangle]
-pub unsafe extern "C" fn mp_core_client_new(address: *const c_char, name: *const c_char) -> *mut Client {
+pub unsafe extern "C" fn mp_core_client_new(
+    address: *const c_char,
+    name: *const c_char,
+) -> *mut Client {
     if address.is_null() {
         return std::ptr::null_mut();
     }
     let Ok(address) = CStr::from_ptr(address).to_str() else {
         return std::ptr::null_mut();
     };
-    let name = if name.is_null() { "" } else { CStr::from_ptr(name).to_str().unwrap_or("") };
+    let name = if name.is_null() {
+        ""
+    } else {
+        CStr::from_ptr(name).to_str().unwrap_or("")
+    };
     match Client::connect(address, name) {
         Ok(client) => Box::into_raw(Box::new(client)),
         Err(_) => std::ptr::null_mut(),
@@ -80,7 +87,10 @@ pub unsafe extern "C" fn mp_core_client_status(client: *const Client) -> i32 {
 /// As `mp_core_client_free`.
 #[no_mangle]
 pub unsafe extern "C" fn mp_core_client_player_id(client: *const Client) -> i32 {
-    client.as_ref().and_then(Client::player_id).map_or(-1, i32::from)
+    client
+        .as_ref()
+        .and_then(Client::player_id)
+        .map_or(-1, i32::from)
 }
 
 /// The round trip to the server in milliseconds, or -1 before it's measured.
@@ -89,7 +99,10 @@ pub unsafe extern "C" fn mp_core_client_player_id(client: *const Client) -> i32 
 /// As `mp_core_client_free`.
 #[no_mangle]
 pub unsafe extern "C" fn mp_core_client_round_trip_ms(client: *const Client) -> f32 {
-    client.as_ref().and_then(Client::round_trip_ms).unwrap_or(-1.0)
+    client
+        .as_ref()
+        .and_then(Client::round_trip_ms)
+        .unwrap_or(-1.0)
 }
 
 /// The server's clock now in milliseconds, or -1 before it's measured. Samples are stamped with it.
@@ -98,7 +111,10 @@ pub unsafe extern "C" fn mp_core_client_round_trip_ms(client: *const Client) -> 
 /// As `mp_core_client_free`.
 #[no_mangle]
 pub unsafe extern "C" fn mp_core_client_server_time_ms(client: *const Client) -> i64 {
-    client.as_ref().and_then(Client::server_time_ms).map_or(-1, i64::from)
+    client
+        .as_ref()
+        .and_then(Client::server_time_ms)
+        .map_or(-1, i64::from)
 }
 
 /// # Safety
@@ -115,7 +131,11 @@ pub unsafe extern "C" fn mp_core_client_set_state(client: *mut Client, state: *c
 /// # Safety
 /// As `mp_core_client_free`; `out` is null or points to `capacity` `MpRemotePlayer`s.
 #[no_mangle]
-pub unsafe extern "C" fn mp_core_client_remotes(client: *const Client, out: *mut MpRemotePlayer, capacity: usize) -> usize {
+pub unsafe extern "C" fn mp_core_client_remotes(
+    client: *const Client,
+    out: *mut MpRemotePlayer,
+    capacity: usize,
+) -> usize {
     let Some(client) = client.as_ref() else {
         return 0;
     };

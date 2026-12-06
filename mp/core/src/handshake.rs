@@ -40,7 +40,10 @@ pub fn parse_hello(datagram: &[u8]) -> Option<Hello> {
         return None;
     }
     let mut reader = Reader::new(&datagram[1..]);
-    Some(Hello { version: reader.u32().ok()?, client_public: reader.array().ok()? })
+    Some(Hello {
+        version: reader.u32().ok()?,
+        client_public: reader.array().ok()?,
+    })
 }
 
 pub struct Cookie {
@@ -63,7 +66,11 @@ pub fn parse_cookie(datagram: &[u8]) -> Option<Cookie> {
         return None;
     }
     let mut reader = Reader::new(&datagram[1..]);
-    let cookie = Cookie { server_public: reader.array().ok()?, time: reader.u32().ok()?, cookie: reader.array().ok()? };
+    let cookie = Cookie {
+        server_public: reader.array().ok()?,
+        time: reader.u32().ok()?,
+        cookie: reader.array().ok()?,
+    };
     reader.is_empty().then_some(cookie)
 }
 
@@ -97,7 +104,10 @@ pub struct Connect<'a> {
 }
 
 pub fn parse_connect(datagram: &[u8]) -> Option<Connect<'_>> {
-    if datagram.len() < CONNECT_HEADER_LENGTH || datagram.len() > MAX_DATAGRAM || datagram[0] != packet::CONNECT {
+    if datagram.len() < CONNECT_HEADER_LENGTH
+        || datagram.len() > MAX_DATAGRAM
+        || datagram[0] != packet::CONNECT
+    {
         return None;
     }
     let (header, sealed) = datagram.split_at(CONNECT_HEADER_LENGTH);
@@ -159,39 +169,61 @@ mod tests {
         let hello = parse_hello(&datagram).unwrap();
         assert_eq!(hello.version, PROTOCOL_VERSION);
         assert_eq!(hello.client_public, [9; 32]);
-        assert!(parse_hello(&datagram[..100]).is_none(), "a short hello is never answered");
+        assert!(
+            parse_hello(&datagram[..100]).is_none(),
+            "a short hello is never answered"
+        );
     }
 
     #[test]
     fn no_reply_is_bigger_than_a_hello() {
-        let cookie = build_cookie(&Cookie { server_public: [1; 32], time: 5, cookie: [2; 32] });
+        let cookie = build_cookie(&Cookie {
+            server_public: [1; 32],
+            time: 5,
+            cookie: [2; 32],
+        });
         assert!(cookie.len() < HELLO_LENGTH);
         assert!(build_reject(1).len() < HELLO_LENGTH);
         let parsed = parse_cookie(&cookie).unwrap();
-        assert_eq!((parsed.server_public, parsed.time, parsed.cookie), ([1; 32], 5, [2; 32]));
+        assert_eq!(
+            (parsed.server_public, parsed.time, parsed.cookie),
+            ([1; 32], 5, [2; 32])
+        );
     }
 
     #[test]
     fn connect_and_accept_need_the_exchanged_keys() {
         let client = KeyPair::generate();
         let server = KeyPair::generate();
-        let keys = derive_session_keys(&client, &server.public, &client.public, &server.public).unwrap();
+        let keys =
+            derive_session_keys(&client, &server.public, &client.public, &server.public).unwrap();
         let client_cipher = Cipher::new(&keys, Direction::ClientToServer);
         let server_cipher = Cipher::new(&keys, Direction::ServerToClient);
 
         let datagram = build_connect(&client.public, 77, &[3; 32], &client_cipher, "Ryder");
         let connect = parse_connect(&datagram).unwrap();
-        assert_eq!((connect.client_public, connect.time, connect.cookie), (client.public, 77, [3; 32]));
+        assert_eq!(
+            (connect.client_public, connect.time, connect.cookie),
+            (client.public, 77, [3; 32])
+        );
         assert_eq!(connect.open(&server_cipher).as_deref(), Some("Ryder"));
 
         let mut changed = datagram.clone();
         changed[40] ^= 1; // the time, which is authenticated though in clear
-        assert!(parse_connect(&changed).unwrap().open(&server_cipher).is_none());
+        assert!(parse_connect(&changed)
+            .unwrap()
+            .open(&server_cipher)
+            .is_none());
 
         let accept = build_accept(0xabcd, &server_cipher);
         assert_eq!(parse_accept(&accept, &client_cipher), Some(0xabcd));
         let stranger = KeyPair::generate();
-        let other = derive_session_keys(&stranger, &server.public, &stranger.public, &server.public).unwrap();
-        assert_eq!(parse_accept(&accept, &Cipher::new(&other, Direction::ClientToServer)), None);
+        let other =
+            derive_session_keys(&stranger, &server.public, &stranger.public, &server.public)
+                .unwrap();
+        assert_eq!(
+            parse_accept(&accept, &Cipher::new(&other, Direction::ClientToServer)),
+            None
+        );
     }
 }

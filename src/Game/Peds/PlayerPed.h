@@ -110,6 +110,8 @@ public:
     // What the stick is turned by to steer the player: the camera's orientation for the local player. A remote
     // player's commands come in the world's frame already, so it's 0.
     float GetViewOrientation() const;
+    // the pad that plays it, as the vehicle it drives takes it (CVehicle::ProcessControlInputs' CtrlNum)
+    uint8 GetPadNumber() const { return (uint8)m_pPlayerData->m_nMpSlot; }
 #endif
     Bool8 CanPlayerStartMission();
     void SetWantedLevel(Int32 NewLevel);

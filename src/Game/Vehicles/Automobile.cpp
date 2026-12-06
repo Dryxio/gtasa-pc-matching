@@ -4203,10 +4203,18 @@ bool CAutomobile::ProcessAI(uint32 &nProcContFlags)
             if (IndexOfRemotePlayer >= 0)
                 ProcessControlInputs(IndexOfRemotePlayer);
         }
+#if defined(GTA_MP)
+        // the pad of the driver's slot: a remote player's ped type is the local player's (mp/README.md)
+        else if (pDriver->IsPlayer())
+        {
+            ProcessControlInputs(((CPlayerPed *)pDriver)->GetPadNumber());
+        }
+#else
         else if (pDriver->GetPedType() == PEDTYPE_PLAYER1 || pDriver->GetPedType() == PEDTYPE_PLAYER2)
         {
             ProcessControlInputs(pDriver->GetPedType());
         }
+#endif
 
         if (GetStatus() == STATUS_PLAYER && GetVehicleType() != VEHICLE_TYPE_HELI &&
             (GetModelIndex() == MODEL_VORTEX || GetVehicleType() != VEHICLE_TYPE_PLANE) && GetModelIndex() != MODEL_SWATVAN &&

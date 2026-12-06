@@ -13,8 +13,8 @@ use sao_core::conn::{peek_data_header, Connection, OpenError, MAX_UNACKED};
 use sao_core::crypto::{derive_session_keys, Cipher, CookieSecret, Direction, KeyPair};
 use sao_core::handshake::{self, Cookie, COOKIE_LIFETIME};
 use sao_core::proto::{
-    clean_name, packet, reject, Message, PlayerState, SnapshotEntry, MAX_DATAGRAM, MAX_SNAPSHOT_ENTRIES,
-    PROTOCOL_VERSION, SNAPSHOT_HEADER_LENGTH, TICK_RATE, TIMEOUT_MS,
+    clean_name, packet, reject, Message, PlayerState, SnapshotEntry, MAX_DATAGRAM,
+    MAX_SNAPSHOT_ENTRIES, PROTOCOL_VERSION, SNAPSHOT_HEADER_LENGTH, TICK_RATE, TIMEOUT_MS,
 };
 
 #[derive(Clone, Debug)]
@@ -94,7 +94,12 @@ pub struct Stats {
 
 impl Stats {
     pub fn violations(&self) -> u64 {
-        self.not_finite + self.bad_commands + self.out_of_world + self.too_fast + self.too_many_messages + self.not_a_client_message
+        self.not_finite
+            + self.bad_commands
+            + self.out_of_world
+            + self.too_fast
+            + self.too_many_messages
+            + self.not_a_client_message
     }
 
     fn count(&mut self, violation: Violation) {
@@ -150,11 +155,14 @@ pub fn check_state(
     if !state.is_finite() {
         return Err(Violation::NotFinite);
     }
-    if !state.commands_are_valid() {
+    if !state.commands_are_valid() || !state.vehicle_is_valid() {
         return Err(Violation::BadCommands);
     }
     let [x, y, z] = state.position;
-    if x.abs() > WORLD_LIMIT_XY || y.abs() > WORLD_LIMIT_XY || !(WORLD_MIN_Z..=WORLD_MAX_Z).contains(&z) {
+    if x.abs() > WORLD_LIMIT_XY
+        || y.abs() > WORLD_LIMIT_XY
+        || !(WORLD_MIN_Z..=WORLD_MAX_Z).contains(&z)
+    {
         return Err(Violation::OutOfWorld);
     }
     if let Some((before, _, when)) = previous {
@@ -235,7 +243,11 @@ impl Server {
                         self.receive(Instant::now(), from, &buffer[..length]);
                     }
                 }
-                Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) => {}
                 Err(_) => {} // an ICMP error from a client that has gone: its timeout handles it
             }
         }
@@ -281,8 +293,14 @@ impl Server {
             return;
         }
         let time = self.cookie_time();
-        let cookie = self.cookie_secret.make(from.to_string().as_bytes(), &hello.client_public, time);
-        let reply = handshake::build_cookie(&Cookie { server_public: self.keys.public, time, cookie });
+        let cookie =
+            self.cookie_secret
+                .make(from.to_string().as_bytes(), &hello.client_public, time);
+        let reply = handshake::build_cookie(&Cookie {
+            server_public: self.keys.public,
+            time,
+            cookie,
+        });
         self.send(from, &reply);
     }
 
@@ -294,12 +312,22 @@ impl Server {
         // the cookie first: it costs one hash, and proves the sender receives at this address
         let age = self.cookie_time().wrapping_sub(connect.time);
         let cookie_holds = age <= COOKIE_LIFETIME
-            && self.cookie_secret.check(from.to_string().as_bytes(), &connect.client_public, connect.time, &connect.cookie);
+            && self.cookie_secret.check(
+                from.to_string().as_bytes(),
+                &connect.client_public,
+                connect.time,
+                &connect.cookie,
+            );
         if !cookie_holds {
             self.stats.handshakes_ignored += 1;
             return;
         }
-        let keys = derive_session_keys(&self.keys, &connect.client_public, &connect.client_public, &self.keys.public);
+        let keys = derive_session_keys(
+            &self.keys,
+            &connect.client_public,
+            &connect.client_public,
+            &self.keys.public,
+        );
         let Some(keys) = keys else {
             self.stats.handshakes_ignored += 1;
             return;
@@ -328,13 +356,25 @@ impl Server {
         let id = self.free_player_id();
         let name = clean_name(&name);
         let mut connection = Connection::new(connection_id, &keys, Direction::ServerToClient, now);
-        connection.queue_reliable(&Message::Welcome { player_id: id, tick_rate: TICK_RATE as u8 });
+        connection.queue_reliable(&Message::Welcome {
+            player_id: id,
+            tick_rate: TICK_RATE as u8,
+        });
         for other in self.players.values_mut() {
-            connection.queue_reliable(&Message::Joined { player_id: other.id, name: other.name.clone() });
-            other.connection.queue_reliable(&Message::Joined { player_id: id, name: name.clone() });
+            connection.queue_reliable(&Message::Joined {
+                player_id: other.id,
+                name: other.name.clone(),
+            });
+            other.connection.queue_reliable(&Message::Joined {
+                player_id: id,
+                name: name.clone(),
+            });
         }
         if self.verbose {
-            println!("server: {name} joined as player {id} from {from} ({} on)", self.players.len() + 1);
+            println!(
+                "server: {name} joined as player {id} from {from} ({} on)",
+                self.players.len() + 1
+            );
         }
         self.players.insert(
             connection_id,
@@ -424,7 +464,10 @@ impl Server {
                 self.stats.count(violation);
                 player.violations += 1;
                 if self.verbose && (player.violations <= 3 || player.violations % 100 == 0) {
-                    println!("server: player {} ({}): {violation:?}, {} so far", player.id, player.name, player.violations);
+                    println!(
+                        "server: player {} ({}): {violation:?}, {} so far",
+                        player.id, player.name, player.violations
+                    );
                 }
             }
         }
@@ -436,10 +479,17 @@ impl Server {
         };
         self.by_key.remove(&player.public_key);
         if self.verbose {
-            println!("server: player {} ({}) left: {why} ({} on)", player.id, player.name, self.players.len());
+            println!(
+                "server: player {} ({}) left: {why} ({} on)",
+                player.id,
+                player.name,
+                self.players.len()
+            );
         }
         for other in self.players.values_mut() {
-            other.connection.queue_reliable(&Message::Left { player_id: player.id });
+            other.connection.queue_reliable(&Message::Left {
+                player_id: player.id,
+            });
             if let Some(sent) = other.last_sent.get_mut(player.id as usize) {
                 *sent = 0;
             }
@@ -470,7 +520,11 @@ impl Server {
             .players
             .values()
             .filter_map(|player| {
-                player.sample.map(|(state, time_ms, _)| SnapshotEntry { player_id: player.id, time_ms, state })
+                player.sample.map(|(state, time_ms, _)| SnapshotEntry {
+                    player_id: player.id,
+                    time_ms,
+                    state,
+                })
             })
             .collect();
 
@@ -488,22 +542,37 @@ impl Server {
                     continue;
                 }
                 // priority grows with the ticks since this one was last sent, and shrinks with distance
-                let waited = tick - player.last_sent.get(entry.player_id as usize).copied().unwrap_or(0);
-                let far = own_position.map_or(0.0, |position| distance(&position, &entry.state.position));
+                let waited = tick
+                    - player
+                        .last_sent
+                        .get(entry.player_id as usize)
+                        .copied()
+                        .unwrap_or(0);
+                let far =
+                    own_position.map_or(0.0, |position| distance(&position, &entry.state.position));
                 ranked.push((waited as f32 / (1.0 + far / priority_distance), index));
             }
             let last_sent = &mut player.last_sent;
             let datagram = player.connection.build_datagram(now, clock, |space| {
                 let room = space.min(budget).saturating_sub(SNAPSHOT_HEADER_LENGTH);
-                let count = (room / SnapshotEntry::WIRE_LENGTH).min(ranked.len()).min(MAX_SNAPSHOT_ENTRIES);
-                if count == 0 {
+                // as many as could fit if all were the shortest, the most urgent first; then those that do fit
+                let most = (room / SnapshotEntry::WIRE_LENGTH)
+                    .min(ranked.len())
+                    .min(MAX_SNAPSHOT_ENTRIES);
+                if most == 0 {
                     return Vec::new();
                 }
-                if count < ranked.len() {
-                    ranked.select_nth_unstable_by(count - 1, |a, b| b.0.total_cmp(&a.0));
+                if most < ranked.len() {
+                    ranked.select_nth_unstable_by(most - 1, |a, b| b.0.total_cmp(&a.0));
                 }
-                let entries: Vec<SnapshotEntry> = ranked[..count]
+                ranked[..most].sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+                let mut used = 0;
+                let entries: Vec<SnapshotEntry> = ranked[..most]
                     .iter()
+                    .take_while(|&&(_, index)| {
+                        used += samples[index].wire_length();
+                        used <= room
+                    })
                     .map(|&(_, index)| {
                         let id = samples[index].player_id as usize;
                         if last_sent.len() <= id {
