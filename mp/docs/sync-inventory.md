@@ -7,7 +7,7 @@ Where it comes from:
 
 - **The game's own source** (`src/Game/`): the entities and systems that exist, which is what a player can see or
   cause.
-- **MTA's and SA-MP's feature lists**, read only as lists (mp/README.md, rule 5): the names of MTA's 98 packet types
+- **MTA's and SA-MP's feature lists**, read only as lists (mp/README.md, rule 6): the names of MTA's 98 packet types
   and 224 server-to-client property calls (`Shared/sdk/net/Packets.h`, `rpc_enums.h`), and SA-MP 0.3.7's remote
   calls and entity pools. They show what gamemodes rely on. No packet layout or synchronisation logic was read.
 
