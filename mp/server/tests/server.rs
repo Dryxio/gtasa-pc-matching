@@ -1,0 +1,293 @@
+//! The server and real clients over the loopback: what honest clients get, and what hostile ones don't
+//! (mp/docs/security.md).
+
+use std::net::{SocketAddr, UdpSocket};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread::{sleep, spawn, JoinHandle};
+use std::time::{Duration, Instant};
+
+use sao_core::client::{Client, Status};
+use sao_core::conn::Connection;
+use sao_core::crypto::{derive_session_keys, Cipher, Direction, KeyPair};
+use sao_core::handshake;
+use sao_core::proto::{packet, reject, Message, PlayerState, MAX_DATAGRAM};
+use sao_server::{Config, Server, Stats};
+
+struct Running {
+    address: SocketAddr,
+    stop: Arc<AtomicBool>,
+    thread: JoinHandle<Stats>,
+}
+
+impl Running {
+    fn start(config: Config) -> Self {
+        let mut server = Server::bind("127.0.0.1:0", config).unwrap();
+        let address = server.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let thread = spawn(move || {
+            server.run(&flag);
+            server.stats
+        });
+        Self { address, stop, thread }
+    }
+
+    fn client(&self, name: &str) -> Client {
+        Client::connect(&self.address.to_string(), name).unwrap()
+    }
+
+    fn stop(self) -> Stats {
+        self.stop.store(true, Ordering::Relaxed);
+        self.thread.join().unwrap()
+    }
+}
+
+fn at(x: f32, y: f32) -> PlayerState {
+    PlayerState { position: [x, y, 13.0], ..Default::default() }
+}
+
+/// Updates the clients at 100 a second until `done` holds or `limit` passes; says whether it held.
+fn pump(clients: &mut [&mut Client], limit: Duration, mut done: impl FnMut(&[&mut Client]) -> bool) -> bool {
+    let started = Instant::now();
+    while started.elapsed() < limit {
+        for client in clients.iter_mut() {
+            client.update();
+        }
+        if done(clients) {
+            return true;
+        }
+        sleep(Duration::from_millis(10));
+    }
+    false
+}
+
+fn position_of(client: &Client, name: &str) -> Option<[f32; 3]> {
+    client.remotes().find(|remote| remote.name == name).and_then(|remote| remote.sample).map(|(state, _)| state.position)
+}
+
+#[test]
+fn three_clients_see_each_other() {
+    let server = Running::start(Config::default());
+    let (mut a, mut b, mut c) = (server.client("a"), server.client("b"), server.client("c"));
+    a.set_state(at(10.0, 0.0));
+    b.set_state(at(20.0, 0.0));
+    c.set_state(at(30.0, 0.0));
+    let seen = pump(&mut [&mut a, &mut b, &mut c], Duration::from_secs(5), |clients| {
+        clients.iter().all(|client| {
+            client.status() == Status::Connected
+                && client.remote_count() == 2
+                && client.remotes().all(|remote| remote.sample.is_some())
+        })
+    });
+    assert!(seen, "every client has a position for the two others");
+    assert_eq!(position_of(&a, "b"), Some([20.0, 0.0, 13.0]));
+    assert_eq!(position_of(&a, "c"), Some([30.0, 0.0, 13.0]));
+    assert_eq!(position_of(&c, "a"), Some([10.0, 0.0, 13.0]));
+    let ids: Vec<Option<u16>> = vec![a.player_id(), b.player_id(), c.player_id()];
+    assert!(ids.iter().all(Option::is_some) && ids[0] != ids[1] && ids[1] != ids[2] && ids[0] != ids[2]);
+    assert!(a.round_trip_ms().is_some() && a.server_time_ms().is_some());
+    let stats = server.stop();
+    assert_eq!(stats.connections_accepted, 3);
+    assert_eq!(stats.violations(), 0);
+}
+
+#[test]
+fn a_client_that_goes_silent_is_announced_as_gone() {
+    let server = Running::start(Config { timeout: Duration::from_millis(300), ..Config::default() });
+    let (mut a, mut b) = (server.client("a"), server.client("b"));
+    assert!(pump(&mut [&mut a, &mut b], Duration::from_secs(5), |clients| clients[0].remote_count() == 1));
+    drop(b);
+    assert!(pump(&mut [&mut a], Duration::from_secs(5), |clients| clients[0].remote_count() == 0));
+    server.stop();
+}
+
+#[test]
+fn a_teleport_is_refused_and_a_run_is_not() {
+    let server = Running::start(Config::default());
+    let (mut cheat, mut watcher) = (server.client("cheat"), server.client("watcher"));
+    cheat.set_state(at(0.0, 0.0));
+    watcher.set_state(at(5.0, 0.0));
+    assert!(pump(&mut [&mut cheat, &mut watcher], Duration::from_secs(5), |clients| {
+        position_of(clients[1], "cheat") == Some([0.0, 0.0, 13.0])
+    }));
+
+    // a run: 6 units a second for half a second
+    for step in 1..=15 {
+        cheat.set_state(at(step as f32 * 0.2, 0.0));
+        pump(&mut [&mut cheat, &mut watcher], Duration::from_millis(33), |_| false);
+    }
+    assert!(pump(&mut [&mut cheat, &mut watcher], Duration::from_secs(5), |clients| {
+        position_of(clients[1], "cheat") == Some([3.0, 0.0, 13.0])
+    }), "an honest run reaches the watcher");
+
+    // a teleport across the map, then holding there
+    cheat.set_state(at(2000.0, 2000.0));
+    pump(&mut [&mut cheat, &mut watcher], Duration::from_millis(500), |_| false);
+    assert_eq!(position_of(&watcher, "cheat"), Some([3.0, 0.0, 13.0]), "the watcher never sees the teleport");
+
+    // numbers that aren't numbers, and a place outside the world
+    cheat.set_state(PlayerState { position: [f32::NAN, 0.0, 13.0], ..Default::default() });
+    pump(&mut [&mut cheat, &mut watcher], Duration::from_millis(200), |_| false);
+    cheat.set_state(at(1.0e9, 0.0));
+    pump(&mut [&mut cheat, &mut watcher], Duration::from_millis(200), |_| false);
+    assert_eq!(position_of(&watcher, "cheat"), Some([3.0, 0.0, 13.0]));
+
+    let stats = server.stop();
+    assert!(stats.too_fast > 0, "the teleport was counted");
+    assert!(stats.not_finite > 0, "the NaN was counted");
+    assert!(stats.out_of_world > 0, "the place outside the world was counted");
+}
+
+/// A raw socket that speaks the handshake by hand, to send what a real client never would.
+struct Raw {
+    socket: UdpSocket,
+    keys: KeyPair,
+}
+
+impl Raw {
+    fn new(server: SocketAddr) -> Self {
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket.connect(server).unwrap();
+        socket.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+        Self { socket, keys: KeyPair::generate() }
+    }
+
+    fn send(&self, datagram: &[u8]) {
+        self.socket.send(datagram).unwrap();
+    }
+
+    fn receive(&self) -> Option<Vec<u8>> {
+        let mut buffer = [0u8; MAX_DATAGRAM + 1];
+        self.socket.recv(&mut buffer).ok().map(|length| buffer[..length].to_vec())
+    }
+
+    /// drops what's waiting, snapshots included
+    fn drain(&self) {
+        self.socket.set_nonblocking(true).unwrap();
+        let mut buffer = [0u8; MAX_DATAGRAM + 1];
+        while self.socket.recv(&mut buffer).is_ok() {}
+        self.socket.set_nonblocking(false).unwrap();
+    }
+
+    fn cookie(&self) -> handshake::Cookie {
+        self.send(&handshake::build_hello(&self.keys.public));
+        handshake::parse_cookie(&self.receive().expect("a cookie")).expect("a cookie")
+    }
+
+    /// the whole handshake, by hand
+    fn connect(&self, name: &str) -> Connection {
+        let cookie = self.cookie();
+        let keys = derive_session_keys(&self.keys, &cookie.server_public, &self.keys.public, &cookie.server_public).unwrap();
+        let cipher = Cipher::new(&keys, Direction::ClientToServer);
+        self.send(&handshake::build_connect(&self.keys.public, cookie.time, &cookie.cookie, &cipher, name));
+        let id = handshake::parse_accept(&self.receive().expect("an accept"), &cipher).expect("an accept");
+        Connection::new(id, &keys, Direction::ClientToServer, Instant::now())
+    }
+}
+
+#[test]
+fn hostile_datagrams_get_nothing() {
+    let server = Running::start(Config::default());
+    let raw = Raw::new(server.address);
+
+    // junk, an empty datagram, a short hello: no answer at all
+    raw.send(&[0xff; 40]);
+    raw.send(&[]);
+    raw.send(&handshake::build_hello(&raw.keys.public)[..200]);
+    assert_eq!(raw.receive(), None, "nothing is answered");
+
+    // another protocol version is told so
+    let mut old = handshake::build_hello(&raw.keys.public);
+    old[1] = 99;
+    raw.send(&old);
+    assert_eq!(handshake::parse_reject(&raw.receive().unwrap()), Some(reject::VERSION));
+
+    // a cookie is good only from the address it was made for
+    let cookie = raw.cookie();
+    let keys = derive_session_keys(&raw.keys, &cookie.server_public, &raw.keys.public, &cookie.server_public).unwrap();
+    let cipher = Cipher::new(&keys, Direction::ClientToServer);
+    let connect = handshake::build_connect(&raw.keys.public, cookie.time, &cookie.cookie, &cipher, "thief");
+    let elsewhere = Raw::new(server.address);
+    elsewhere.send(&connect);
+    assert_eq!(elsewhere.receive(), None, "a stolen cookie opens nothing");
+
+    // a made-up cookie
+    raw.send(&handshake::build_connect(&raw.keys.public, cookie.time, &[7; 32], &cipher, "forger"));
+    assert_eq!(raw.receive(), None);
+
+    // data for a connection that doesn't exist
+    let mut data = vec![packet::DATA];
+    data.extend_from_slice(&[1; 60]);
+    raw.send(&data);
+    assert_eq!(raw.receive(), None);
+
+    let stats = server.stop();
+    assert_eq!(stats.connections_accepted, 0);
+    assert!(stats.handshakes_ignored >= 5);
+    assert_eq!(stats.unknown_connection, 1);
+}
+
+#[test]
+fn replayed_and_changed_datagrams_are_dropped() {
+    let server = Running::start(Config::default());
+    let raw = Raw::new(server.address);
+    let mut connection = raw.connect("raw");
+    let datagram = connection.build_datagram(Instant::now(), 1, |_| vec![Message::State(at(1.0, 1.0))]);
+    raw.send(&datagram);
+    raw.send(&datagram);
+    raw.send(&datagram);
+    let mut changed = connection.build_datagram(Instant::now(), 2, |_| vec![Message::State(at(1.0, 1.0))]);
+    let last = changed.len() - 1;
+    changed[last] ^= 0x40;
+    raw.send(&changed);
+    // a message only the server sends
+    raw.send(&connection.build_datagram(Instant::now(), 3, |_| vec![Message::Snapshot(vec![])]));
+    sleep(Duration::from_millis(200));
+    let stats = server.stop();
+    assert_eq!(stats.connections_accepted, 1);
+    assert_eq!(stats.replayed, 2);
+    assert_eq!(stats.forged, 1);
+    assert_eq!(stats.not_a_client_message, 1);
+}
+
+#[test]
+fn a_full_server_says_so_and_asking_twice_makes_one_player() {
+    let server = Running::start(Config { max_players: 1, ..Config::default() });
+    let first = Raw::new(server.address);
+    let cookie = first.cookie();
+    let keys = derive_session_keys(&first.keys, &cookie.server_public, &first.keys.public, &cookie.server_public).unwrap();
+    let cipher = Cipher::new(&keys, Direction::ClientToServer);
+    let connect = handshake::build_connect(&first.keys.public, cookie.time, &cookie.cookie, &cipher, "one");
+    first.send(&connect);
+    let id = handshake::parse_accept(&first.receive().unwrap(), &cipher).unwrap();
+    // the accept was "lost": the same connect again gives the same connection
+    first.drain();
+    first.send(&connect);
+    let again = loop {
+        let datagram = first.receive().expect("a second accept");
+        if let Some(id) = handshake::parse_accept(&datagram, &cipher) {
+            break id;
+        }
+    };
+    assert_eq!(again, id);
+
+    let mut second = server.client("two");
+    assert!(pump(&mut [&mut second], Duration::from_secs(5), |clients| clients[0].status() != Status::Connecting));
+    assert_eq!(second.status(), Status::Rejected(reject::FULL));
+    let stats = server.stop();
+    assert_eq!(stats.connections_accepted, 1);
+}
+
+#[test]
+fn a_flood_of_states_is_cut_at_the_limit() {
+    let server = Running::start(Config::default());
+    let raw = Raw::new(server.address);
+    let mut connection = raw.connect("flood");
+    for index in 0..500u32 {
+        raw.send(&connection.build_datagram(Instant::now(), index + 1, |_| vec![Message::State(at(0.0, 0.0))]));
+    }
+    sleep(Duration::from_millis(300));
+    let stats = server.stop();
+    assert!(stats.too_many_messages >= 400, "{} were refused", stats.too_many_messages);
+}

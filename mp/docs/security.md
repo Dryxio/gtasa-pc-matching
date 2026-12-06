@@ -1,0 +1,87 @@
+# Security: what the client isn't trusted with
+
+The client is open source and runs on the player's machine. Anybody can change it, read its memory or write
+another one that speaks the protocol. So the rule the whole design follows:
+
+> **The server never believes a client. It believes what it can check, and decides the rest itself.**
+
+Anti-cheat that watches the player's machine (scanning memory, checking files) can be added later and helps, but it
+can always be defeated by whoever owns the machine. It is never what a rule depends on.
+
+## Who decides what
+
+| Thing | Decided by | The client's part |
+|---|---|---|
+| Health, armour, death, respawn | the server | none: it is told |
+| Damage | the server | claims a hit; the claim is checked |
+| Weapons carried and ammunition | the server | none: a shot with a weapon or a bullet it doesn't have is refused |
+| Money, score, team, anything a script sets | the server | none |
+| Who gets a seat, a pickup, a kill | the server | asks |
+| Which things a client simulates | the server | none: it is lent ownership and loses it when told |
+| Where the client's own player and vehicle are | the client, **within limits the server checks** | streams them |
+| What the client is told about others | the server | none: it gets only what's near it |
+
+## What the server checks on what it can't decide
+
+A client has to be the one that says where its player is, or movement would feel delayed. So that stream is
+checked, sample by sample:
+
+- **Numbers:** finite, inside the world.
+- **Movement:** the distance since the last sample against the fastest thing the player could be in; acceleration;
+  height gained with nothing to climb. A teleport is something only the server does, so a jump the server didn't
+  order is refused and the player is put back.
+- **Rate:** more messages than the protocol allows are dropped, per kind.
+- **State it depends on:** shooting needs the weapon, the ammunition, the reload time, being alive; entering needs
+  being next to the door.
+- **Hits:** the target was where the shooter says, at the instant the shooter says, within the weapon's range, and
+  the instant is recent. The server keeps a second of everybody's positions for this.
+- **Ownership:** an update for a thing is accepted only from its current owner, with the current grant's number.
+
+A refused message costs the sender: violations are counted, logged with their evidence, and passed to the gamemode
+and to the server's own limits (correct, warn, kick).
+
+**What these checks can't see,** and how it's closed later: the server has no map, so it can't tell a shot through
+a wall or a player inside one. A simulation host has the map; hits and positions that matter can be replayed there
+(docs/architecture.md, decision 2). Aim assistance that stays within human limits can't be proven from the stream
+by any server; statistics over time and client-side measures are what reduce it.
+
+## Knowing less is the best protection
+
+A client can't reveal what it was never sent. The server sends each client only what's near enough to matter
+(decision 3), so a map hack shows what the player could nearly see anyway. Far players are sent coarsely, and only
+because the map and the scoreboard show them; a gamemode can turn that off.
+
+Scripts follow the same rule: a server script's source, and data a script marks as private, never go to clients.
+
+## The connection
+
+- **No amplification:** the first message a client sends is as large as the largest reply, and the server keeps
+  nothing about a client and sends nothing more until the client has proved it receives at the address it claims.
+- **Encrypted and authenticated:** every datagram after the handshake, with X25519 for the key exchange and
+  ChaCha20-Poly1305 for the data, from audited libraries. Nobody on the path can read, change or forge one.
+- **No replays:** every datagram is numbered; one seen before, or too old, is dropped.
+- **Limits before work:** datagram size, message rate and connection attempts are bounded before anything is
+  decrypted or allocated.
+- **Malformed input never crashes the server:** every field read from the network is bounds-checked, in a language
+  (Rust) where a mistake there is an error and not memory corruption.
+
+Not done yet, and needed before a public server: proving the server is the one the player chose (its key pinned
+through the server list), accounts, bans that survive a new address, and limits on connection attempts per address.
+
+## What reaches the client's machine
+
+A server sends scripts and files to the player. A hostile server is as real a threat as a hostile player.
+
+- Client scripts run in a sandbox: no files outside the server's own folder, no processes, no network except through
+  the API's calls, with limits on memory and time.
+- Files a server sends are data (models, textures, sounds), never native code.
+- What a client script may do is listed by the API, and anything sensitive (screenshots, the clipboard, opening a
+  link) asks the player.
+
+## How it's kept honest
+
+- The load bots have a hostile mode: they send what a cheat would (teleports, speed, impossible hits, floods,
+  malformed and replayed datagrams) and the test fails if the server accepts any of it or slows down.
+- The decoding code is fuzzed.
+- Every refusal is logged with what was claimed and what was allowed, so a rule that's too strict or too loose shows
+  in the numbers.

@@ -1,0 +1,9 @@
+[package]
+name = "sao-bot"
+description = "Clients with no game, for load and for hostile tests (mp/docs/architecture.md, How we know it works)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+sao-core = { path = "../core" }

@@ -1,45 +1,55 @@
-//! The multiplayer's dedicated server.
-//!
-//! Phase 0: it binds a UDP port and answers the client module's probe datagram, which only shows both sides build,
-//! start and reach each other. The probe is plain text and isn't the protocol (mp/README.md).
+//! The dedicated server's program: `sao-server [address]`, by default 0.0.0.0:7777.
 
-use std::collections::HashSet;
-use std::net::{SocketAddr, UdpSocket};
 use std::process::ExitCode;
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
 
-const PROBE: &[u8] = b"SAO0 probe";
-const PROBE_ANSWER: &[u8] = b"SAO0 probe-ack";
+use sao_server::{Config, Server};
+
 const DEFAULT_ADDRESS: &str = "0.0.0.0:7777";
+const REPORT_EVERY: Duration = Duration::from_secs(5);
 
 fn main() -> ExitCode {
     let address = std::env::args().nth(1).unwrap_or_else(|| DEFAULT_ADDRESS.to_string());
-    let socket = match UdpSocket::bind(&address) {
-        Ok(socket) => socket,
+    let mut server = match Server::bind(&address, Config::default()) {
+        Ok(server) => server,
         Err(error) => {
             eprintln!("server: can't bind {address}: {error}");
             return ExitCode::FAILURE;
         }
     };
-    println!("server: listening on {address} (udp)");
+    server.verbose = true;
+    println!("server: listening on {address} (udp), protocol {}", sao_core::proto::PROTOCOL_VERSION);
 
-    let mut seen: HashSet<SocketAddr> = HashSet::new();
-    let mut buffer = [0u8; 1500];
+    let stop = AtomicBool::new(false);
+    let mut last_report = Instant::now();
+    let mut before = server.stats.clone();
     loop {
-        let (length, from) = match socket.recv_from(&mut buffer) {
-            Ok(received) => received,
-            Err(error) => {
-                eprintln!("server: receive failed: {error}");
-                continue;
+        server.step();
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            break;
+        }
+        let elapsed = last_report.elapsed();
+        if elapsed >= REPORT_EVERY {
+            let stats = server.stats.clone();
+            if server.player_count() > 0 {
+                let ticks = (stats.ticks - before.ticks).max(1);
+                let seconds = elapsed.as_secs_f64();
+                println!(
+                    "server: {} players; tick {:.2} ms mean, {:.2} ms longest ever; in {:.0} kB/s, out {:.0} kB/s; \
+                     refused {} datagrams, {} violations",
+                    server.player_count(),
+                    (stats.tick_total - before.tick_total).as_secs_f64() * 1000.0 / ticks as f64,
+                    stats.tick_max.as_secs_f64() * 1000.0,
+                    (stats.bytes_in - before.bytes_in) as f64 / 1000.0 / seconds,
+                    (stats.bytes_out - before.bytes_out) as f64 / 1000.0 / seconds,
+                    stats.replayed + stats.forged + stats.malformed + stats.unknown_connection + stats.handshakes_ignored,
+                    stats.violations(),
+                );
             }
-        };
-        if &buffer[..length] != PROBE {
-            continue;
-        }
-        if seen.insert(from) {
-            println!("server: first probe from {from}");
-        }
-        if let Err(error) = socket.send_to(PROBE_ANSWER, from) {
-            eprintln!("server: answer to {from} failed: {error}");
+            before = stats;
+            last_report = Instant::now();
         }
     }
+    ExitCode::SUCCESS
 }
