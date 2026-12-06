@@ -1,0 +1,8 @@
+[package]
+name = "sao-server"
+version = "0.0.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "The multiplayer's dedicated server (mp/README.md)"
+
+[dependencies]

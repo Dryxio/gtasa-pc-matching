@@ -9,6 +9,9 @@
 // states, their pause on focus) on movie/dshow_ffmpeg.cpp's DirectShow (FFmpeg). DirectInput's mouse and pads are
 // osw.cpp's own code, on platform/dinput_port.cpp's DirectInput (the window layer's mouse and pads).
 #include "platform.h"
+#if defined(GTA_MP)
+#include "mp_client.h"
+#endif
 
 #include <windows.h>
 #include <d3d9.h>
@@ -1783,6 +1786,9 @@ int main(int argc, char **argv)
         return 1;
     }
     PortRendererStarted();
+#if defined(GTA_MP)
+    MpClientStart();
+#endif
 
     for (int i = 1; i < argc; i++)
         RsEventHandler(rsCOMMANDLINE, argv[i]);
@@ -1963,6 +1969,9 @@ int main(int argc, char **argv)
                     FrontEndMenuManager.m_PrefsFrameLimiter = atoi(limiter) != 0;
                 break;
             case GS_PLAYING_GAME: {
+#if defined(GTA_MP)
+                MpClientFrame();
+#endif
 #if defined(GTA_FIXES)
                 if (bRWInitialised) {  // the frame limit (#4932)
                     WaitForFrameLimit();
@@ -2030,6 +2039,9 @@ int main(int argc, char **argv)
     // (CGame::InitialiseCoreDataAfterRW). Quitting during the start-up movies would reach Shutdown's
     // ReportFrontendAudioEvent, which reads CAEAudioEntity::m_pAudioEventVolumes while it is still NULL: a crash
     // in the original too (AddAudioEvent at 0x4dd5a3). The port skips it until the engine has been set up (#4563).
+#if defined(GTA_MP)
+    MpClientStop();
+#endif
     if (gGameState > GS_INIT_ONCE)
         AudioEngine.Shutdown();
     FreeVideoModeList();

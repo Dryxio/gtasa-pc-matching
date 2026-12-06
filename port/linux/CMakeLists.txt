@@ -634,3 +634,9 @@ if(TARGET gtasa_renderer AND GLESV2_FOUND)
   target_include_directories(skin_reinstance_test PRIVATE ${RENDERER_DIR} ${ROOT}/src/Game ${ROOT}/src/RenderWare)
   add_test(NAME skin_reinstance COMMAND skin_reinstance_test)
 endif()
+
+# The multiplayer client module (mp/README.md, a hook): off by default, so every build above is unchanged without it
+option(GTASA_MP "Build the multiplayer client module (mp/client) into the game" OFF)
+if(GTASA_MP)
+  include(${ROOT}/mp/client/client.cmake)
+endif()
