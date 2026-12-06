@@ -18,7 +18,7 @@ Read from `src/Game/Core/`:
 | Fact | Where | What follows |
 |---|---|---|
 | 140 peds, 110 vehicles, 350 objects can exist at once | `Pools.h` | a client can show only that many, players and NPCs together, however many are near: the server chooses which |
-| 2 player slots | `World.h`, `WORLD_MAX_PLAYERS` | a remote player can't be one of the game's "players": it has to be a ped the network drives (decision 5) |
+| 2 player slots | `World.h`, `WORLD_MAX_PLAYERS` | what a remote player is in the game has to be chosen (decision 5): the limit can be raised, at a cost |
 | The map is 6000 by 6000 units; interiors sit above z 950 | `World.h` | one flat grid covers the world; interiors and script worlds are separate spaces |
 | The world is loaded around one player | the streaming | a client simulates only its surroundings; nobody simulates the whole map |
 
@@ -89,15 +89,31 @@ collides with it as it does its own. Its position comes from the samples receive
 is doing (running, aiming, steering) comes with them, so the game plays the right animation rather than us
 reproducing it.
 
-A remote player is an ordinary ped under the network's control, not one of the game's two "players": that's the only
-way to have hundreds of them. What the game gives only to a "player" (CJ's clothes, aiming through a camera) is
-carried over case by case.
+**Is a remote player one of the game's "players"?** The game has two slots, and being a "player" is more than a
+slot. It gives:
+
+- **the player's own code**: movement, aiming, firing, melee, sprint energy and breath all run from a pad
+  (`CPlayerPed`, `CPlayerData`), so fed the remote player's controls the game produces exactly what it does locally;
+- **the world's reactions**: 482 tests of `IsPlayer()` in 58 files decide how pedestrians, gangs and the police
+  treat somebody; a wanted level belongs to a player;
+- **CJ's clothes and body**, which only a player ped has.
+
+And it costs: 1,798 calls in 111 files ask for "the player" (`FindPlayerPed` and the like) and 517 places read the
+slots. Most mean "the one at this screen": the camera, the HUD, the sound, what's loaded, where pedestrians and
+traffic appear. With more slots, each of those has to be told which player it means.
+
+The number of slots needed is never 1000. A client can show at most what the ped pool holds, so it needs a slot only
+for each player in view.
+
+**Starting position:** a remote player is a real player ped, so it moves, fights and is reacted to as one, in slots
+added for the players in view; "the player" keeps meaning the local one everywhere it's asked for. The alternative,
+an ordinary ped the network drives, avoids the slots but has to rebuild what the list above gives for free.
 
 *Why:* replaying another player's raw inputs drifts apart within seconds, and drawing them ourselves would mean
 rewriting the game's animation. This keeps the game's own behaviour and the network's truth.
 
-**Open, for phase 2:** exactly how a puppet ped is driven is the first thing to settle, by reading the ped's
-intelligence and tasks in the source and measuring on the bench. Collisions between two vehicles with different
+**Open, for phase 2:** this choice, and exactly how the puppet is driven, are the first things to settle, by reading
+the player's code and the uses above in the source and measuring on the bench. Collisions between two vehicles with different
 owners are the hard case: the starting rule is that each owner simulates its own and treats the other as moving on
 its given path.
 
@@ -184,7 +200,8 @@ Built with phase 2, not after:
 
 ## What isn't decided
 
-- How a puppet ped is driven (decision 5), and vehicles colliding across owners.
+- Whether a remote player is a player ped in an added slot or an ordinary ped, how it is driven (decision 5), and
+  vehicles colliding across owners.
 - Whether the pools are raised, and to what.
 - How much a simulation host costs, hence how many NPCs the server can own.
 - The cell size, the budget and the rates: all *(start)*.
