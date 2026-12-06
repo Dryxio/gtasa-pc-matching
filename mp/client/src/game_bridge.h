@@ -24,9 +24,22 @@ void MpGameRemoteRemove(int handle);
 // How far it is, on the ground, from state's position: what the correction has left to close. Returns 0 if the
 // game no longer has it.
 int MpGameRemoteGap(int handle, const MpPlayerState *state, float *gap);
-// Where the game has it and whether the game draws it, for the module's report. Returns 0 if the game no longer
-// has it.
-int MpGameRemoteWhere(int handle, float position[3], int *visible);
+
+// ---- test scripts ($GTASA_MP_SCRIPT, client.cpp) ----
+
+// Whether the local player is being played: it exists, no cutscene runs, its controls aren't taken away and the
+// screen isn't fading.
+int MpGameInPlay(void);
+int MpGameCutsceneRunning(void);
+// Presses the cutscene's skip button for a frame.
+void MpGameSkipCutscene(void);
+// Does one line of a script and returns 1, or returns 0 if it isn't a command or can't be done now:
+//   pad <CControllerState's field> <value>   holds the local pad's field at the value, over the keyboard's
+//   pad release                              lets every field go
+//   warp <x> <y> <z> <heading>               puts the player, or the vehicle it's in, there
+//   car <model>                              makes the vehicle in front of the player and sits the player in it
+//   quit                                     ends the game as its window's close button does
+int MpGameTestCommand(const char *line);
 
 #ifdef __cplusplus
 }

@@ -35,8 +35,10 @@ pub mod state_flags {
     pub const SPRINT: u16 = 1 << 0;
     pub const DUCK: u16 = 1 << 1;
     pub const JUMP: u16 = 1 << 2;
+    /// in a vehicle, driving or not
+    pub const VEHICLE: u16 = 1 << 3;
     /// every bit that means something: a sample with another set is refused
-    pub const ALL: u16 = SPRINT | DUCK | JUMP;
+    pub const ALL: u16 = SPRINT | DUCK | JUMP | VEHICLE;
 }
 
 /// `PlayerState::move_amount` at a stick pushed all the way.

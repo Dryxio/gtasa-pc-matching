@@ -24,6 +24,7 @@ enum {
     MP_STATE_SPRINT = 1 << 0,
     MP_STATE_DUCK = 1 << 1,
     MP_STATE_JUMP = 1 << 2,
+    MP_STATE_VEHICLE = 1 << 3,
 };
 #define MP_MOVE_AMOUNT_FULL 128
 

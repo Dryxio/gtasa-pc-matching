@@ -1,0 +1,56 @@
+# On foot: runs up the alley the game starts in, sprints, stops, ducks, walks ducked, stands, runs back, jumps.
+# The stick's forward is LeftStickY -128; the camera looks up the alley (east).
+1.0  mark run
+1.0  pad LeftStickY -128
+4.0  mark sprint
+# the sprint is the cross button tapped (CPlayerPed::ControlButtonSprint)
+4.00 pad ButtonCross 255
+4.06 pad ButtonCross 0
+4.12 pad ButtonCross 255
+4.18 pad ButtonCross 0
+4.24 pad ButtonCross 255
+4.30 pad ButtonCross 0
+4.36 pad ButtonCross 255
+4.42 pad ButtonCross 0
+4.48 pad ButtonCross 255
+4.54 pad ButtonCross 0
+4.60 pad ButtonCross 255
+4.66 pad ButtonCross 0
+4.72 pad ButtonCross 255
+4.78 pad ButtonCross 0
+4.84 pad ButtonCross 255
+4.90 pad ButtonCross 0
+4.96 pad ButtonCross 255
+5.02 pad ButtonCross 0
+5.08 pad ButtonCross 255
+5.14 pad ButtonCross 0
+5.20 pad ButtonCross 255
+5.26 pad ButtonCross 0
+5.32 pad ButtonCross 255
+5.38 pad ButtonCross 0
+5.44 pad ButtonCross 255
+5.50 pad ButtonCross 0
+5.56 pad ButtonCross 255
+5.62 pad ButtonCross 0
+5.68 pad ButtonCross 255
+5.74 pad ButtonCross 0
+5.80 pad ButtonCross 255
+5.86 pad ButtonCross 0
+5.92 pad ButtonCross 255
+5.98 pad ButtonCross 0
+6.0  pad LeftStickY 0
+6.0  mark stop
+8.0  mark duck
+8.0  pad ShockButtonL 255
+8.2  pad ShockButtonL 0
+9.5  pad LeftStickX 128
+11.5 pad LeftStickX 0
+12.0 pad ShockButtonL 255
+12.2 pad ShockButtonL 0
+13.5 mark run back
+13.5 pad LeftStickY 128
+15.0 mark jump
+15.0 pad ButtonSquare 255
+15.2 pad ButtonSquare 0
+17.0 pad LeftStickY 0
+19.0 quit

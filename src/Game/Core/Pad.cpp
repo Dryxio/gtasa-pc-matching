@@ -20,6 +20,7 @@
 // a pad a player slot (Core/World.h): a remote player's holds the commands its own game sent
 #include "World.h"
 #define MAX_PADS WORLD_MAX_PLAYERS
+extern "C" void MpGamePadHook(CControllerState *state);
 #else
 // Android's (Pad.cpp:55)
 #define MAX_PADS 2
@@ -2026,6 +2027,10 @@ void CPad::UpdatePads()
 
     Pads[0].Update(0);
     Pads[1].Update(1);
+#if defined(GTA_MP)
+    // a test script's hold on the local player's pad (mp/client/src/game_bridge.cpp): nothing without a script
+    MpGamePadHook(&Pads[0].NewState);
+#endif
 
 #if !defined(GTA_FIXES)
     OldKeyState = NewKeyState;

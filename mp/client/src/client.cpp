@@ -4,6 +4,12 @@
 // With $GTASA_MP_SERVER=host:port it connects, sends the local player's state every frame, and shows the other
 // players near enough as players of the game, which animates them from the commands in their state and is drawn
 // to the positions the server sends. $GTASA_MP_NAME is the player's name.
+// $GTASA_MP_REPORT_MS is how often the module reports to stderr (5000 by default).
+//
+// $GTASA_MP_SCRIPT names a test script, which plays the local player with no keyboard, window or person: lines of
+// "<seconds since the player could first be played> <command>", in order, '#' starting a comment. Until then the
+// module skips the cutscenes. The commands are game_bridge.h's (MpGameTestCommand), and two of the module's own:
+// "report" reports now, "mark <text>" writes the text to stderr. A script runs with or without a server.
 #include "mp_client.h"
 
 #include <chrono>
@@ -11,6 +17,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
+#include <fstream>
+#include <sstream>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -43,6 +52,8 @@ struct RemoteView {
     std::deque<Sample> samples;  // oldest first
     int shown = -1;  // its handle in the game, or -1
     bool listed = false;
+    // how far the game had it, the last frame, from where its own game had it at the instant shown; -1 before
+    float gap = -1.0f;
 };
 
 MpCoreClient *client = nullptr;
@@ -58,6 +69,28 @@ float gapMax = 0.0f;
 Clock::time_point lastReport;
 std::vector<MpRemotePlayer> remotes(1024);
 std::unordered_map<uint16_t, RemoteView> views;
+std::chrono::milliseconds reportInterval(5000);
+bool reportNow = false;
+
+struct ScriptLine {
+    double at;  // seconds since the player could first be played
+    std::string command;
+};
+std::vector<ScriptLine> script;
+size_t scriptNext = 0;
+bool scriptPlaying = false;
+bool scriptWaiting = false;  // the player can be played, and has been since scriptSince
+bool scriptSawCutscene = false;
+bool scriptSawPlayer = false;
+Clock::time_point scriptFirstPlayable;
+Clock::time_point scriptSince;
+Clock::time_point scriptLastSkip;
+// the player has to be playable for this long before the script starts: between two cutscenes it is for a moment
+const std::chrono::milliseconds kScriptSettle(1500);
+const std::chrono::milliseconds kScriptSkipEvery(500);
+// A new game lets the player be played for some seconds before its opening cutscene starts: the script waits for a
+// cutscene to have run, or this long for a game that has none (a loaded save).
+const std::chrono::seconds kScriptNoCutscene(25);
 
 const char *StatusName(int status)
 {
@@ -151,6 +184,7 @@ void HideRemote(RemoteView &view)
     if (view.shown >= 0) {
         MpGameRemoteRemove(view.shown);
         view.shown = -1;
+        view.gap = -1.0f;
     }
 }
 
@@ -197,6 +231,7 @@ void UpdateRemotes(size_t count, bool haveOwn, const MpPlayerState &own)
                 // what the frame before left between where the game has it and where its own game had it
                 float gap = 0.0f;
                 if (MpGameRemoteGap(view.shown, &state, &gap)) {
+                    view.gap = gap;
                     gapSum += gap;
                     gapCount++;
                     if (gap > gapMax)
@@ -214,10 +249,81 @@ void UpdateRemotes(size_t count, bool haveOwn, const MpPlayerState &own)
     }
 }
 
+void LoadScript(const char *path)
+{
+    std::ifstream file(path);
+    if (!file) {
+        fprintf(stderr, "mp: script: can't read %s\n", path);
+        return;
+    }
+    std::string line;
+    while (std::getline(file, line)) {
+        size_t comment = line.find('#');
+        if (comment != std::string::npos)
+            line.erase(comment);
+        std::istringstream fields(line);
+        ScriptLine entry;
+        if (!(fields >> entry.at))
+            continue;
+        std::getline(fields >> std::ws, entry.command);
+        while (!entry.command.empty() && isspace((unsigned char)entry.command.back()))
+            entry.command.pop_back();
+        if (!entry.command.empty())
+            script.push_back(entry);
+    }
+    fprintf(stderr, "mp: script: %zu commands from %s\n", script.size(), path);
+}
+
+// Skips the cutscenes until the player can be played, then does each line when its time has come.
+void RunScript()
+{
+    if (script.empty())
+        return;
+    Clock::time_point now = Clock::now();
+    if (!scriptPlaying) {
+        if (MpGameCutsceneRunning())
+            scriptSawCutscene = true;
+        if (!MpGameInPlay()) {
+            scriptWaiting = false;
+            if (now - scriptLastSkip >= kScriptSkipEvery) {
+                scriptLastSkip = now;
+                MpGameSkipCutscene();
+            }
+        } else if (!scriptWaiting) {
+            scriptWaiting = true;
+            scriptSince = now;
+            if (!scriptSawPlayer) {
+                scriptSawPlayer = true;
+                scriptFirstPlayable = now;
+            }
+        } else if (now - scriptSince >= kScriptSettle &&
+                   (scriptSawCutscene || now - scriptFirstPlayable >= kScriptNoCutscene)) {
+            scriptPlaying = true;
+            scriptSince = now;
+            fprintf(stderr, "mp: script: the player is in play\n");
+        }
+        return;
+    }
+    double seconds = std::chrono::duration<double>(now - scriptSince).count();
+    while (scriptNext < script.size() && script[scriptNext].at <= seconds) {
+        const std::string &command = script[scriptNext++].command;
+        if (command == "report")
+            reportNow = true;
+        else if (command.compare(0, 5, "mark ") == 0)
+            fprintf(stderr, "mp: mark %s\n", command.c_str() + 5);
+        else if (!MpGameTestCommand(command.c_str()))
+            fprintf(stderr, "mp: script: not done: %s\n", command.c_str());
+    }
+}
+
 }  // namespace
 
 void MpClientStart(void)
 {
+    if (const char *path = getenv("GTASA_MP_SCRIPT"))
+        LoadScript(path);
+    if (const char *every = getenv("GTASA_MP_REPORT_MS"))
+        reportInterval = std::chrono::milliseconds(atoi(every) > 0 ? atoi(every) : 5000);
     const char *server = getenv("GTASA_MP_SERVER");
     if (server == nullptr || server[0] == '\0') {
         fprintf(stderr, "mp: no server ($GTASA_MP_SERVER): single player\n");
@@ -235,6 +341,7 @@ void MpClientStart(void)
 
 void MpClientFrame(void)
 {
+    RunScript();
     if (client == nullptr)
         return;
 
@@ -265,8 +372,9 @@ void MpClientFrame(void)
     }
 
     Clock::time_point now = Clock::now();
-    if (status == MP_STATUS_CONNECTED && haveOwn && now - lastReport >= std::chrono::seconds(5)) {
+    if (status == MP_STATUS_CONNECTED && haveOwn && (reportNow || now - lastReport >= reportInterval)) {
         lastReport = now;
+        reportNow = false;
         fprintf(stderr,
                 "mp: own (%.1f, %.1f, %.1f) stick %u flags %x; %zu others, %zu shown; round trip %.0f ms; gap mean "
                 "%.2f max %.2f\n",
@@ -276,14 +384,18 @@ void MpClientFrame(void)
         gapSum = 0.0;
         gapCount = 0;
         gapMax = 0.0f;
+        // each shown player's gap now, and what its own game says it's doing: what the bench groups by
         for (auto &entry : views) {
-            float where[3];
-            int visible = 0;
-            if (entry.second.shown >= 0 && MpGameRemoteWhere(entry.second.shown, where, &visible)) {
-                fprintf(stderr, "mp: player %u shown at (%.1f, %.1f, %.1f)%s\n", (unsigned)entry.first, where[0],
-                        where[1], where[2], visible ? "" : ", not drawn");
-                break;  // one is enough to follow a run by
-            }
+            RemoteView &view = entry.second;
+            float gap = 0.0f;
+            if (view.shown < 0 || view.samples.empty() || view.gap < 0.0f)
+                continue;
+            const MpPlayerState &theirs = view.samples.back().state;
+            gap = view.gap;
+            fprintf(stderr, "mp: gap %u %.2f %s%s%s%s%s\n", (unsigned)entry.first, gap,
+                    theirs.flags & MP_STATE_VEHICLE ? "in a vehicle" : theirs.move_amount > 0 ? "moving" : "still",
+                    theirs.flags & MP_STATE_SPRINT ? ", sprinting" : "", theirs.flags & MP_STATE_DUCK ? ", ducked" : "",
+                    theirs.flags & MP_STATE_JUMP ? ", jumping" : "", "");
         }
     }
 }

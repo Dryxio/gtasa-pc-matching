@@ -1,0 +1,3 @@
+# Stands a little aside of where the game starts, so that it isn't in the other player's way, and watches.
+0.2  warp 2239.7 -1259.5 23.9 4.7
+40.0 quit

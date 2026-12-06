@@ -2,6 +2,8 @@
 // options, as it includes the game's headers; everything else of the module is plain C++17 that never sees them.
 #include "game_bridge.h"
 
+#include "Animation/CutsceneMgr.h"
+#include "Control/cheat.h"
 #include "Core/Camera.h"
 #include "Core/General.h"
 #include "Core/Pad.h"
@@ -14,8 +16,14 @@
 #include "Peds/PedIntelligence.h"
 #include "Peds/PlayerPed.h"
 #include "Peds/copped.h"
+#include "Task/TaskCarAccessories.h"
 #include "Task/TaskPlayer.h"
 #include "Task/TaskTypes.h"
+#include "Vehicles/Vehicle.h"
+#include "skeleton/skeleton.h"
+
+#include <stdio.h>
+#include <string.h>
 
 // the game moves things by m_vecMoveSpeed each step of 1/50 s (CTimer's unit): a second's is 50 of them
 static const float kStepsPerSecond = 50.0f;
@@ -87,6 +95,8 @@ int MpGameLocalPlayer(MpPlayerState *state)
         if (IsJumping(ped))
             state->flags |= MP_STATE_JUMP;
     }
+    if (ped->m_nPedFlags.bInVehicle)
+        state->flags |= MP_STATE_VEHICLE;
     return 1;
 }
 
@@ -230,14 +240,109 @@ int MpGameRemoteGap(int slot, const MpPlayerState *state, float *gap)
     return 1;
 }
 
-int MpGameRemoteWhere(int slot, float position[3], int *visible)
+// ---- test scripts ($GTASA_MP_SCRIPT, client.cpp): what a script does to the game ----
+
+struct PadField {
+    const char *name;
+    int16 CControllerState::*field;
+};
+static const PadField padFields[] = {
+    {"LeftStickX", &CControllerState::LeftStickX},       {"LeftStickY", &CControllerState::LeftStickY},
+    {"RightStickX", &CControllerState::RightStickX},     {"RightStickY", &CControllerState::RightStickY},
+    {"LeftShoulder1", &CControllerState::LeftShoulder1}, {"LeftShoulder2", &CControllerState::LeftShoulder2},
+    {"RightShoulder1", &CControllerState::RightShoulder1}, {"RightShoulder2", &CControllerState::RightShoulder2},
+    {"ButtonSquare", &CControllerState::ButtonSquare},   {"ButtonTriangle", &CControllerState::ButtonTriangle},
+    {"ButtonCross", &CControllerState::ButtonCross},     {"ButtonCircle", &CControllerState::ButtonCircle},
+    {"ShockButtonL", &CControllerState::ShockButtonL},   {"ShockButtonR", &CControllerState::ShockButtonR},
+};
+static const int kPadFields = sizeof(padFields) / sizeof(padFields[0]);
+static bool padHeld[kPadFields];
+static int16 padValue[kPadFields];
+static bool padPressCross;
+
+extern "C" void MpGamePadHook(CControllerState *state);
+
+// Called by CPad::UpdatePads once the local pad has its frame's state: a script's held values take the place of the
+// keyboard's and the controller's.
+void MpGamePadHook(CControllerState *state)
 {
-    CPlayerPed *ped = RemotePed(slot);
+    for (int i = 0; i < kPadFields; i++)
+        if (padHeld[i])
+            state->*(padFields[i].field) = padValue[i];
+    if (padPressCross) {
+        state->ButtonCross = kButtonDown;
+        padPressCross = false;
+    }
+}
+
+int MpGameInPlay(void)
+{
+    return FindPlayerPed() != NULL && !CCutsceneMgr::IsCutsceneRunning() &&
+           CPad::GetPad(0)->DisablePlayerControls == 0 && !TheCamera.GetFading();
+}
+
+int MpGameCutsceneRunning(void)
+{
+    return CCutsceneMgr::IsCutsceneRunning() ? 1 : 0;
+}
+
+void MpGameSkipCutscene(void)
+{
+    padPressCross = true;  // the cutscene's skip button, for one frame (CCutsceneMgr::IsCutsceneSkipButtonBeingPressed)
+}
+
+int MpGameTestCommand(const char *line)
+{
+    char name[32];
+    int value;
+    float x, y, z, heading;
+    CPlayerPed *ped = FindPlayerPed();
+
+    if (sscanf(line, "pad %31s %d", name, &value) == 2) {
+        for (int i = 0; i < kPadFields; i++) {
+            if (strcmp(name, padFields[i].name) == 0) {
+                padHeld[i] = true;
+                padValue[i] = (int16)value;
+                return 1;
+            }
+        }
+        return 0;
+    }
+    if (strncmp(line, "pad release", 11) == 0) {  // back to the keyboard's and the controller's
+        for (int i = 0; i < kPadFields; i++)
+            padHeld[i] = false;
+        return 1;
+    }
+    if (strncmp(line, "quit", 4) == 0) {
+        RsGlobal.quit = TRUE;
+        return 1;
+    }
     if (ped == NULL)
         return 0;
-    position[0] = ped->GetPosition().x;
-    position[1] = ped->GetPosition().y;
-    position[2] = ped->GetPosition().z;
-    *visible = ped->GetIsVisible() ? 1 : 0;
-    return 1;
+    if (sscanf(line, "warp %f %f %f %f", &x, &y, &z, &heading) == 4) {
+        CVehicle *vehicle = ped->m_nPedFlags.bInVehicle ? ped->m_pMyVehicle : NULL;
+        if (vehicle != NULL) {
+            vehicle->Teleport(CVector(x, y, z), false);
+            vehicle->SetHeading(heading);
+        } else {
+            ped->Teleport(CVector(x, y, z), false);
+            ped->SetHeading(heading);
+            ped->SetCurrentHeading(heading);
+            ped->SetDesiredHeading(heading);
+        }
+        return 1;
+    }
+    if (sscanf(line, "car %d", &value) == 1) {
+        // a vehicle in front of the player, as the vehicle cheats make one, and the player sat in it as the script's
+        // WARP_CHAR_INTO_CAR does (Control/script4.cpp)
+        CVehicle *vehicle = CCheat::VehicleCheat(value);
+        if (vehicle == NULL)
+            return 0;
+        ped->GetPedIntelligence()->FlushImmediately(false);
+        CTaskSimpleCarSetPedInAsDriver task(vehicle, NULL);
+        task.SetIsWarpingPedIntoCar();
+        task.ProcessPed(ped);
+        return 1;
+    }
+    return 0;
 }
