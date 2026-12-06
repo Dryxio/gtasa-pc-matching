@@ -92,6 +92,15 @@ pub unsafe extern "C" fn mp_core_client_round_trip_ms(client: *const Client) -> 
     client.as_ref().and_then(Client::round_trip_ms).unwrap_or(-1.0)
 }
 
+/// The server's clock now in milliseconds, or -1 before it's measured. Samples are stamped with it.
+///
+/// # Safety
+/// As `mp_core_client_free`.
+#[no_mangle]
+pub unsafe extern "C" fn mp_core_client_server_time_ms(client: *const Client) -> i64 {
+    client.as_ref().and_then(Client::server_time_ms).map_or(-1, i64::from)
+}
+
 /// # Safety
 /// As `mp_core_client_free`; `state` is null or points to a `PlayerState`.
 #[no_mangle]

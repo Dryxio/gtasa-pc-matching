@@ -68,12 +68,16 @@ Phase 2, first step. What works:
   and the server's clock.
 - **The server**: players join and leave, each sample a client sends is checked (docs/security.md), and each client
   is sent the players nearest to it within a byte budget.
-- **The game**: it connects, sends the local player's position every frame and receives the others'. It only logs
-  them: **nobody is shown in the game yet.**
+- **The game**: it connects, sends the local player's position every frame and receives the others'. Players
+  within 150 units are shown as puppets: a ped made as the game's scripts make one, put each frame where its
+  player was 100 ms ago, between the two samples around that instant. They don't animate: a puppet is a standing
+  ped that slides, all with one model. Seen in the game with bots (2026-12-06); how smooth the movement is hasn't
+  been measured.
 
 Measured on one Mac over the loopback, bots and server together (2026-12-06): 1000 bots, 9.8 ms mean tick of the
 33 ms a tick has, 18 kB/s sent to each. Not measured: a real network, delay and loss, several machines.
 
-Known gaps, next: showing remote players (docs/architecture.md, decision 5); the client is only updated while a game
+Known gaps, next: puppets that are real player peds and animate (docs/architecture.md, decision 5), and the
+two-client bench to measure them; the client is only updated while a game
 is being played, so a long load would time it out; no grid yet (the server looks at every pair of players each
 tick); the server's key isn't pinned, so a client can't yet tell the server it reached is the one it meant.

@@ -46,6 +46,9 @@ int32_t mp_core_client_status(const MpCoreClient *client);
 int32_t mp_core_client_player_id(const MpCoreClient *client);
 // The round trip to the server in milliseconds, or -1 before it's measured.
 float mp_core_client_round_trip_ms(const MpCoreClient *client);
+// The server's clock now in milliseconds, or -1 before it's measured. Samples are stamped with it; it wraps as
+// a uint32_t does.
+int64_t mp_core_client_server_time_ms(const MpCoreClient *client);
 // The local player's state, sent with the next datagram.
 void mp_core_client_set_state(MpCoreClient *client, const MpPlayerState *state);
 // Copies up to capacity remote players into out and returns how many there are in all.

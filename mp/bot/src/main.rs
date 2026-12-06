@@ -1,6 +1,6 @@
-//! Clients with no game: `sao-bot <address> <count> <seconds> [radius]`. Each walks a circle of its own inside a
-//! disc of `radius` units (300 by default; a small radius puts everybody in one place, which is the hard case),
-//! and the program prints what they receive once a second.
+//! Clients with no game: `sao-bot <address> <count> <seconds> [radius] [x y z]`. Each walks a circle of its own
+//! inside a disc of `radius` units (300 by default; a small radius puts everybody in one place, which is the hard
+//! case) around `x y z` (the map's centre by default), and the program prints what they receive once a second.
 
 use std::f32::consts::TAU;
 use std::process::ExitCode;
@@ -27,10 +27,12 @@ fn main() -> ExitCode {
         arguments.get(2).and_then(|text| text.parse::<usize>().ok()),
         arguments.get(3).and_then(|text| text.parse::<u64>().ok()),
     ) else {
-        eprintln!("usage: sao-bot <address> <count> <seconds> [radius]");
+        eprintln!("usage: sao-bot <address> <count> <seconds> [radius] [x y z]");
         return ExitCode::FAILURE;
     };
-    let radius = arguments.get(4).and_then(|text| text.parse::<f32>().ok()).unwrap_or(300.0);
+    let number = |index: usize, default: f32| arguments.get(index).and_then(|text| text.parse::<f32>().ok()).unwrap_or(default);
+    let radius = number(4, 300.0);
+    let middle = [number(5, 0.0), number(6, 0.0), number(7, 13.0)];
 
     let mut bots = Vec::with_capacity(count);
     for index in 0..count {
@@ -44,7 +46,8 @@ fn main() -> ExitCode {
         // spread over the disc on a spiral, the same every run
         let fraction = (index as f32 + 0.5) / count as f32;
         let (distance, angle) = (radius * fraction.sqrt(), index as f32 * 2.399_963);
-        bots.push(Bot { client, centre: [distance * angle.cos(), distance * angle.sin()], phase: angle });
+        let centre = [middle[0] + distance * angle.cos(), middle[1] + distance * angle.sin()];
+        bots.push(Bot { client, centre, phase: angle });
     }
 
     let started = Instant::now();
@@ -57,7 +60,7 @@ fn main() -> ExitCode {
         for bot in bots.iter_mut() {
             let angle = bot.phase + time * WALK_SPEED / WALK_RADIUS;
             bot.client.set_state(PlayerState {
-                position: [bot.centre[0] + WALK_RADIUS * angle.cos(), bot.centre[1] + WALK_RADIUS * angle.sin(), 13.0],
+                position: [bot.centre[0] + WALK_RADIUS * angle.cos(), bot.centre[1] + WALK_RADIUS * angle.sin(), middle[2]],
                 velocity: [-WALK_SPEED * angle.sin(), WALK_SPEED * angle.cos(), 0.0],
                 heading: (angle + TAU / 4.0) % TAU,
                 flags: 0,
