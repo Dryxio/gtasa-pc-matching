@@ -1,0 +1,191 @@
+# Architecture
+
+The decisions the multiplayer is built on, and why. [sync-inventory.md](sync-inventory.md) says what has to travel;
+this page says how the pieces that carry it are arranged. Numbers marked *(start)* are first values, to be replaced
+by what the test bench measures; nothing here has been measured yet.
+
+## The target
+
+- 1000 players on one server, in one world.
+- Native clients on Windows, macOS, Linux, Android and iOS, built from this repository's game.
+- Existing MTA and SA-MP gamemodes run on it, through compatibility layers.
+- The client is open source, so it can't be trusted: whatever matters is decided or checked by the server.
+
+## What the game imposes
+
+Read from `src/Game/Core/`:
+
+| Fact | Where | What follows |
+|---|---|---|
+| 140 peds, 110 vehicles, 350 objects can exist at once | `Pools.h` | a client can show only that many, players and NPCs together, however many are near: the server chooses which |
+| 2 player slots | `World.h`, `WORLD_MAX_PLAYERS` | a remote player can't be one of the game's "players": it has to be a ped the network drives (decision 5) |
+| The map is 6000 by 6000 units; interiors sit above z 950 | `World.h` | one flat grid covers the world; interiors and script worlds are separate spaces |
+| The world is loaded around one player | the streaming | a client simulates only its surroundings; nobody simulates the whole map |
+
+The pools can be raised, since we build the game. It's left for when a measure asks for it: bigger pools cost every
+client memory and frame time.
+
+## Decisions
+
+### 1. A dedicated server every client talks to
+
+Clients never talk to each other. The server holds the world's State, puts Events in order, and passes Streams on
+to those who should get them, checking each on the way. It doesn't run the game: it knows positions, health and
+properties as numbers, not as a simulated world.
+
+*Why:* one place decides, so a modified client can lie only about itself and gets checked on that. Peer-to-peer
+would expose every player's address and has no referee.
+
+### 2. One simulator for each thing, and the simulator can be on the server
+
+Every streamed thing has one owner at a time (the inventory's "Owner"). An owner is a connection with the right to
+stream that thing, and there are two kinds:
+
+- a **player's game**: owns its player, the vehicle it drives, and whatever else the server lends it nearby;
+- a **simulation host**: the game built with no window and no sound, run next to the server, connected through the
+  same protocol with a privileged role. It can own NPCs and empty vehicles like any client does.
+
+The server hands ownership out and takes it back. Each grant has a number that goes up (an epoch); updates carrying
+an old number are dropped, so two owners can never both be believed.
+
+*Why:* the code that streams, receives and hands over a pedestrian is the same whether a player or the server
+simulates it. We start with players as owners, which costs the server nothing, and move what matters to simulation
+hosts once their CPU cost is known.
+
+### 3. Each client gets what's nearest, within a budget
+
+The world is cut into a grid of 100-unit cells *(start)*, one grid for each space (the outside, each interior, each
+script world). The server knows which cell every thing is in, and for each client looks only at the cells around it.
+
+Among those, it doesn't send everything every time. Each client has a byte budget for each server tick. Every thing
+the client can see has a priority that grows with the time since it was last sent and shrinks with distance; each
+tick the server fills the budget from the top of the list.
+
+- A player alone gets everything near at the full rate.
+- 300 players in one square still fits: the near ones update often, the far ones less, and the client is never sent
+  more than its line or its pools can take.
+- Far players are still sent a few times a second for the map and the scoreboard.
+
+*Why:* a fixed "send everything within N metres" breaks exactly when a server is most alive, at an event where
+everybody stands together. A budget degrades smoothly and makes the server's outgoing traffic predictable: 1000
+clients at 20 kB/s *(start)* is 20 MB/s whatever the players do.
+
+### 4. Rates
+
+| What | Rate *(start)* |
+|---|---|
+| Server tick | 30 a second |
+| An owner sending its own things | up to 30 a second |
+| What a client receives for one thing | from 30 a second (near) down to 2 (far), by the budget |
+| The picture a client shows of others | about 100 ms behind, so there are always two samples to move between |
+
+Everything is stamped with the server's clock, which each client follows (an offset worked out from round trips), so
+a shot or a sample means the same instant to everybody.
+
+### 5. Others are puppets of real game entities
+
+A remote player or vehicle is a real entity of the game (a ped, a car), so the game draws it, animates it and
+collides with it as it does its own. Its position comes from the samples received, moved between smoothly; what it
+is doing (running, aiming, steering) comes with them, so the game plays the right animation rather than us
+reproducing it.
+
+A remote player is an ordinary ped under the network's control, not one of the game's two "players": that's the only
+way to have hundreds of them. What the game gives only to a "player" (CJ's clothes, aiming through a camera) is
+carried over case by case.
+
+*Why:* replaying another player's raw inputs drifts apart within seconds, and drawing them ourselves would mean
+rewriting the game's animation. This keeps the game's own behaviour and the network's truth.
+
+**Open, for phase 2:** exactly how a puppet ped is driven is the first thing to settle, by reading the ped's
+intelligence and tasks in the source and measuring on the bench. Collisions between two vehicles with different
+owners are the hard case: the starting rule is that each owner simulates its own and treats the other as moving on
+its given path.
+
+### 6. The server decides what matters
+
+| Thing | Who decides |
+|---|---|
+| Where I am, what I'm doing | my game, checked by the server (speed, acceleration, jumps in position) |
+| Health, armour, death | the server |
+| A hit | the shooter's game claims it; the server checks it against where the target was at that instant (it keeps one second of everybody's positions), the weapon's range, rate and ammunition, then applies the damage |
+| Who gets a seat, a pickup, ownership of something | the server: first valid request wins |
+| Any State (money, weapons carried, a car's colour, the weather) | the server, usually a script |
+
+Claiming hits on the shooter's side is what makes aiming feel right with latency: you hit what you saw. The server's
+check keeps it honest within what it knows. It has no map geometry, so it can't see walls; a simulation host can,
+and that's a later, stronger check.
+
+### 7. One network core, in Rust, used by the server and inside the game
+
+The connection, the lanes, encryption, the message types and their encoding live in one Rust library, `mp/core`.
+The server is built on it. The game links the same library (Rust builds for every target we have) behind a small C
+interface, and the client's C++ shrinks to the bridge: reading the game's entities to send, and applying what's
+received to them.
+
+*Why:* the protocol then exists once. There's no second implementation to keep in step and no generator between
+them: the Rust types are the protocol, and their version is checked at connection. The test bots are that same
+library with no game attached, so a thousand fake clients are cheap to run.
+
+*This replaces* the first plan of a C++ network module beside a Rust server with generated code for both.
+`mp/schema` keeps the scripting API, which does need one description for several languages.
+
+*Cost:* the game's build needs Rust when `GTASA_MP` is on. Off, nothing changes.
+
+### 8. The wire: UDP, three lanes, encrypted
+
+One UDP socket, our own thin protocol over it, datagrams of at most 1200 bytes.
+
+| Lane | For | Guarantee |
+|---|---|---|
+| Stream | positions and the like | none: newest wins, late ones are dropped |
+| Event | shots, entries, script events, State changes | arrives, in order, per channel so one slow thing doesn't hold the rest |
+| Bulk | files, large script data | arrives, paced so it never starves the other two |
+
+- A handshake that makes the client prove its address before the server keeps anything about it or sends much back,
+  so the server can't be used to flood somebody else.
+- Every datagram encrypted and authenticated with standard primitives (X25519, ChaCha20-Poly1305) from audited
+  libraries. We write the framing, not the cryptography.
+- Encoding: fields packed to the bits they need (a heading doesn't need 32). Changes-only encoding against what the
+  client last confirmed comes when the bench shows the budget needs it, not before.
+
+*Why not QUIC or an existing game library:* QUIC brings a large dependency to every platform for guarantees we don't
+want on the Stream lane, and the existing libraries each fix choices (their own reliability, their own encryption
+or none) we'd then work around. The part we write is small, and it's the part a 1000-player budget depends on.
+
+### 9. The server's shape
+
+One process:
+
+- **Network threads** receive, decrypt and decode, and encrypt and send.
+- **The world**, one thread, 30 ticks a second: applies what came in, checks it, updates the grid, fills each
+  client's budget. Filling budgets is independent for each client and is the first thing to spread over cores.
+- **Script hosts**, each on its own thread: a gamemode's code never runs inside the tick. It sends requests to the
+  world (set this, create that) and receives events from it, so a slow or crashing script delays itself, not the
+  players.
+
+At 30 ticks, 1000 players are 30,000 datagrams a second each way. That is the figure the first load test has to
+reach on one machine.
+
+### 10. Scripting
+
+The API is described once in `mp/schema`; TypeScript is its first language, and Lua (for MTA's gamemodes) and Pawn
+(for SA-MP's) are layers over the same calls. Every call ends as the same requests to the world as above, so a
+gamemode can't do anything the protocol can't carry. Detailed in phase 4.
+
+## How we know it works
+
+Built with phase 2, not after:
+
+- **Two-client bench:** two games with no window and a server on one machine. It drives one, records where the
+  other sees it, and reports the error in position and time. Every change to the puppets is judged by it.
+- **Load bots:** `mp/core` clients with no game, moving along recorded paths. The server's tick time, bytes sent and
+  CPU are recorded at 100, 300 and 1000 of them, spread out and all in one place.
+- **Bad network:** both run again with delay, jitter and loss added.
+
+## What isn't decided
+
+- How a puppet ped is driven (decision 5), and vehicles colliding across owners.
+- Whether the pools are raised, and to what.
+- How much a simulation host costs, hence how many NPCs the server can own.
+- The cell size, the budget and the rates: all *(start)*.
+- How a player proves who they are (accounts), and the server list. Phase 6.

@@ -1,7 +1,7 @@
 # mp: the multiplayer
 
 A multiplayer for the game this repository builds, written from scratch: a dedicated server, a client module inside
-the game, and one description of the protocol and of the scripting API that both are generated from. It targets
+the game, and one network core both are built on. It targets
 Windows, macOS, Linux, Android and iOS as native builds, and 1000 players a server.
 
 This folder is not part of the upstream project (Almamu/gtasa-pc-matching). It lives on a fork that follows upstream's
@@ -11,10 +11,11 @@ This folder is not part of the upstream project (Almamu/gtasa-pc-matching). It l
 
 | Folder | What | Language |
 |---|---|---|
-| `mp/client/` | the client module, built into the game when `-DGTASA_MP=ON` | C++17 |
+| `mp/client/` | the client module, built into the game when `-DGTASA_MP=ON`: the bridge between the game's entities and the core | C++17 |
+| `mp/core/` | the network core, used by the server and linked into the game: connection, lanes, encryption, messages (to come, phase 2) | Rust |
 | `mp/server/` | the dedicated server | Rust |
-| `mp/schema/` | the protocol and the scripting API, described once; code for both sides is generated from it | to be chosen |
-| `mp/docs/` | the design: [what has to be synchronised](docs/sync-inventory.md) | |
+| `mp/schema/` | the scripting API, described once for every scripting language | to be chosen |
+| `mp/docs/` | the design: [what has to be synchronised](docs/sync-inventory.md), [the architecture](docs/architecture.md) | |
 
 ## Rules
 
