@@ -104,6 +104,13 @@ public:
     void DrawTriangleForMouseRecruitPed() const;
     void ResetSprintEnergy();
     CPad *GetPadFromPlayer();
+#if defined(GTA_MP)
+    // a player another game plays (Core/player.h)
+    bool IsRemote() const { return m_pPlayerData->m_bMpRemote; }
+    // What the stick is turned by to steer the player: the camera's orientation for the local player. A remote
+    // player's commands come in the world's frame already, so it's 0.
+    float GetViewOrientation() const;
+#endif
     Bool8 CanPlayerStartMission();
     void SetWantedLevel(Int32 NewLevel);
     void MakeChangesForNewWeapon(eWeaponType NewWeaponType);

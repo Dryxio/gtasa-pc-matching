@@ -902,7 +902,11 @@ void CTaskSimplePlayerOnFoot::PlayerControlFighter(CPlayerPed *pPlayerPed)
         {
             float fStickAngle =
                 CGeneral::GetRadianAngleBetweenPoints(0.0f, 0.0f, -vec2dStickVector.x, vec2dStickVector.y) -
+#if defined(GTA_MP)
+                pPlayerPed->GetViewOrientation();
+#else
                 TheCamera.Orientation;
+#endif
             fStickAngle = CGeneral::LimitRadianAngle(fStickAngle);
             CVector vecDesiredDirection(-CMaths::Sin(fStickAngle), CMaths::Cos(fStickAngle), 0.0f);
             if (CGameLogic::IsPlayerAllowedToGoInThisDirection(pPlayerPed, vecDesiredDirection, 0.0f))
@@ -929,7 +933,11 @@ void CTaskSimplePlayerOnFoot::PlayerControlFighter(CPlayerPed *pPlayerPed)
                 moveBlendRatio = 1.0f;
             float fStickAngle =
                 CGeneral::GetRadianAngleBetweenPoints(0.0f, 0.0f, -vec2dStickVector.x, vec2dStickVector.y) -
+#if defined(GTA_MP)
+                pPlayerPed->GetViewOrientation();
+#else
                 TheCamera.Orientation;
+#endif
             fStickAngle = CGeneral::LimitRadianAngle(fStickAngle);
             CVector vecDesiredDirection(-CMaths::Sin(fStickAngle), CMaths::Cos(fStickAngle), 0.0f);
             vec2dStickVector.x = moveBlendRatio * DotProduct(vecDesiredDirection, pPlayerPed->GetMatrix().GetRight());
@@ -1101,7 +1109,11 @@ void CTaskSimplePlayerOnFoot::PlayerControlZeldaWeapon(CPlayerPed *pPlayerPed)
         {
             float fStickAngle =
                 CGeneral::GetRadianAngleBetweenPoints(0.0f, 0.0f, -vec2dStickVector.x, vec2dStickVector.y) -
+#if defined(GTA_MP)
+                pPlayerPed->GetViewOrientation();
+#else
                 TheCamera.Orientation;
+#endif
             fStickAngle = CGeneral::LimitRadianAngle(fStickAngle);
             CVector vecDesiredDirection(-CMaths::Sin(fStickAngle), CMaths::Cos(fStickAngle), 0.0f);
             if (pPlayerPed->GetWeaponLockOnTarget())
@@ -1214,7 +1226,11 @@ void CTaskSimplePlayerOnFoot::PlayerControlDucked(CPlayerPed *pPlayerPed)
         {
             float fStickAngle =
                 CGeneral::GetRadianAngleBetweenPoints(0.0f, 0.0f, -vec2dStickVector.x, vec2dStickVector.y) -
+#if defined(GTA_MP)
+                pPlayerPed->GetViewOrientation();
+#else
                 TheCamera.Orientation;
+#endif
             fStickAngle = CGeneral::LimitRadianAngle(fStickAngle);
             CVector vecDesiredDirection(-CMaths::Sin(fStickAngle), CMaths::Cos(fStickAngle), 0.0f);
             if (!CGameLogic::IsPlayerAllowedToGoInThisDirection(pPlayerPed, vecDesiredDirection, 0.0f))
@@ -1239,7 +1255,11 @@ void CTaskSimplePlayerOnFoot::PlayerControlDucked(CPlayerPed *pPlayerPed)
         {
             float fStickAngle =
                 CGeneral::GetRadianAngleBetweenPoints(0.0f, 0.0f, -vec2dStickVector.x, vec2dStickVector.y) -
+#if defined(GTA_MP)
+                pPlayerPed->GetViewOrientation();
+#else
                 TheCamera.Orientation;
+#endif
             fStickAngle = CGeneral::LimitRadianAngle(fStickAngle);
             pPlayerPed->m_fDesiredHeading = fStickAngle;
             if (!CGameLogic::IsPlayerAllowedToGoInThisDirection(
@@ -1259,7 +1279,11 @@ void CTaskSimplePlayerOnFoot::PlayerControlZelda(CPlayerPed *pPlayerPed, const b
     // libGTASA's DWARF has no fCamOrientation (Android subtracts TheCamera.Orientation in place, as
     // libGTASA's code does); read there, cl's code differs from +1f7. libGTASA's version of this function was edited
     // for mobile (its phone test, bUsingPhone and pTaskPrimary), so PC's text may differ here
+#if defined(GTA_MP)
+    float fCamOrientation = pPlayerPed->GetViewOrientation();
+#else
     float fCamOrientation = TheCamera.Orientation;
+#endif
     pPlayerPed->GetPlayerData()->m_vecFightMovement = CVector2D(0.0f, 0.0f);
     CPad *pPad = pPlayerPed->GetPadFromPlayer();
     float moveBlendRatio;
@@ -1377,7 +1401,14 @@ bool CTaskSimplePlayerOnFoot::ProcessPed(CPed *pPed)
         else
             PlayerControlZelda(pPlayerPed, false);
 
+#if defined(GTA_MP)
+        // Not for a remote player yet: aiming and firing drive the one camera, the local player's. Weapons come with
+        // their synchronisation (mp/docs/sync-inventory.md, 2)
+        if (!pPlayerPed->IsRemote())
+            ProcessPlayerWeapon(pPlayerPed);
+#else
         ProcessPlayerWeapon(pPlayerPed);
+#endif
     }
     m_nLastFrameProcessed = CTimer::m_FrameCounter;
     return false;

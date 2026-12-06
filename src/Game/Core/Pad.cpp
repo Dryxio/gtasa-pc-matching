@@ -16,8 +16,14 @@
 #include "../win/win.h"
 #include "Camera.h"
 
+#if defined(GTA_MP)
+// a pad a player slot (Core/World.h): a remote player's holds the commands its own game sent
+#include "World.h"
+#define MAX_PADS WORLD_MAX_PLAYERS
+#else
 // Android's (Pad.cpp:55)
 #define MAX_PADS 2
+#endif
 
 // The file's .bss (b72cb0-b73440). Under the precompiled header the plain ones come out last touched first:
 // TempKeyState (b72cb0), then OldKeyState and NewKeyState, which Pad.h's inlines touch first (NewKeyState first).

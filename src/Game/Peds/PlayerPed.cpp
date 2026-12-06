@@ -106,6 +106,9 @@ CPlayerPed::CPlayerPed(int32 nPlayerInfoIndex, bool bForReplay)
     : CPed(PEDTYPE_PLAYER1)
 {
     m_pPlayerData = &CWorld::Players[nPlayerInfoIndex].PlayerPedData;
+#if defined(GTA_MP)
+    m_pPlayerData->m_nMpSlot = nPlayerInfoIndex;
+#endif
 
     m_pPlayerData->AllocateData();
 
@@ -266,6 +269,20 @@ void CPlayerPed::SetInitialState(bool bReplay)
         GetPlayerData()->SetInitialState();
 }
 
+#if defined(GTA_MP)
+// the pad of the player's slot: the same pads as below for the game's two, and a remote player's own
+CPad *CPlayerPed::GetPadFromPlayer()
+{
+    if (m_nPedType == PEDTYPE_PLAYER1 || m_nPedType == PEDTYPE_PLAYER2)
+        return CPad::GetPad(m_pPlayerData->m_nMpSlot);
+    return NULL;
+}
+
+float CPlayerPed::GetViewOrientation() const
+{
+    return IsRemote() ? 0.0f : TheCamera.Orientation;
+}
+#else
 CPad *CPlayerPed::GetPadFromPlayer()
 {
     if (m_nPedType == PEDTYPE_PLAYER1)
@@ -274,6 +291,7 @@ CPad *CPlayerPed::GetPadFromPlayer()
         return CPad::GetPad(1);
     return NULL;
 }
+#endif
 
 Bool8 CPlayerPed::CanPlayerStartMission()
 {
@@ -2312,7 +2330,11 @@ void CPlayerPed::KeepAreaAroundPlayerClear()
 CPlayerInfo *CPlayerPed::GetPlayerInfoForThisPlayerPed()
 {
     Int32 Loop;  // at function scope in libGTASA's DWARF
+#if defined(GTA_MP)
+    for (Loop = 0; Loop < WORLD_MAX_PLAYERS; Loop++)
+#else
     for (Loop = 0; Loop < 2; Loop++)
+#endif
     {
         if (CWorld::Players[Loop].pPed == this)
             return &CWorld::Players[Loop];
@@ -2835,6 +2857,12 @@ float CPlayerPed::ControlButtonSprint(eSprintType nSprintType)
         return 0.0f;
 
     CPad *pPad = GetPadFromPlayer();
+#if defined(GTA_MP)
+    // A remote player's own game has counted its taps and its energy and decided whether it sprints: its pad's sprint
+    // button is that decision held down, not a key to count taps of
+    if (IsRemote())
+        return pPad->GetSprint() ? 1.0f : 0.0f;
+#endif
     bool bCanSprint = false;
 
     if (!GetPlayerData()->m_bPlayerSprintDisabled &&

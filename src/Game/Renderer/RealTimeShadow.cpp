@@ -20,6 +20,9 @@
 #include "../Weapons/WeaponInfo.h"
 #endif
 #include <stdlib.h>
+#if defined(GTA_MP)
+#include "../Peds/PlayerPed.h"  // which player ped is the local one
+#endif
 
 CRealTimeShadowManager g_realTimeShadowMan;
 
@@ -1087,7 +1090,14 @@ void CRealTimeShadowManager::DoShadowThisFrame(CPhysical *pPhysical)
 {
     bool8 isPlayer = false;
     if (pPhysical->GetIsTypePed())
+#if defined(GTA_MP)
+        // The player's shadow (the first one, kept for it) is the local player's. A remote player is a PLAYER1 ped
+        // too: it gets a shadow as any other ped does, where the original's test would hand every player the one
+        // shadow, and leave all but the last pointing at a shadow that no longer knows them
+        isPlayer = pPhysical == CWorld::Players[CWorld::PlayerInFocus].pPed;
+#else
         isPlayer = ((CPed *)pPhysical)->GetPedType() == PEDTYPE_PLAYER1;
+#endif
 
     if (g_fx.GetFxQuality() == FX_QUALITY_VERY_HIGH || (g_fx.GetFxQuality() == FX_QUALITY_HIGH && isPlayer))
     {
@@ -1104,7 +1114,14 @@ CRealTimeShadow *CRealTimeShadowManager::GetRealTimeShadow(CPhysical *pPhysical)
     bool8 shadowsAllowed = true;
     bool8 isPlayer = false;
     if (pPhysical->GetIsTypePed())
+#if defined(GTA_MP)
+        // The player's shadow (the first one, kept for it) is the local player's. A remote player is a PLAYER1 ped
+        // too: it gets a shadow as any other ped does, where the original's test would hand every player the one
+        // shadow, and leave all but the last pointing at a shadow that no longer knows them
+        isPlayer = pPhysical == CWorld::Players[CWorld::PlayerInFocus].pPed;
+#else
         isPlayer = ((CPed *)pPhysical)->GetPedType() == PEDTYPE_PLAYER1;
+#endif
 
     if (!isPlayer)
     {

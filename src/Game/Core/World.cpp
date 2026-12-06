@@ -64,7 +64,11 @@
 #include "../Weapons/Weapon.h"
 #include "../Control/replay.h"
 
+#if defined(GTA_MP)
+CPlayerInfo CWorld::Players[WORLD_MAX_PLAYERS];
+#else
 CPlayerInfo CWorld::Players[2];
+#endif
 uint8 CWorld::PlayerInFocus;
 bool8 CWorld::bDoingCarCollisions;
 bool8 CWorld::bNoMoreCollisionTorque;
@@ -256,7 +260,11 @@ void CWorld::ShutDown()
     ms_listMovingEntityPtrs.Flush();
     ms_listObjectsWithControlCode.Flush();
 
+#if defined(GTA_MP)
+    for (UInt32 i = 0; i < WORLD_MAX_PLAYERS; i++)
+#else
     for (UInt32 i = 0; i < 2; i++)
+#endif
         Players[i].PlayerPedData.DeAllocateData();
 }
 
@@ -4175,7 +4183,11 @@ Int32 CWorld::FindPlayerSlotWithPedPointer(void *pPlayersPed)
 {
     Int32 C;
 
+#if defined(GTA_MP)
+    for (C = 0; C < WORLD_MAX_PLAYERS; C++)
+#else
     for (C = 0; C < 2; C++)
+#endif
     {
         if (Players[C].pPed == pPlayersPed)
             return C;

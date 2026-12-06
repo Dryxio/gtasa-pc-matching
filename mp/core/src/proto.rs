@@ -4,7 +4,7 @@
 use crate::wire::{Reader, WireError, WireResult, Writer};
 
 /// Checked in the handshake: a client built from another version of this file is refused.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 /// The largest datagram either side sends, which fits any path's MTU.
 pub const MAX_DATAGRAM: usize = 1200;
 /// Server ticks, and the most a client sends its own state, a second.
@@ -29,26 +29,50 @@ pub mod reject {
     pub const FULL: u8 = 2;
 }
 
-/// Where a player is and how it moves. Phase 2's first form: on foot only, plain floats. The fields the game needs
-/// to animate a puppet, and their packing to the bits they need, come next.
+/// `PlayerState::flags`: what the player is doing, as its own game has it (a state, not a key press, so a lost
+/// datagram loses nothing).
+pub mod state_flags {
+    pub const SPRINT: u16 = 1 << 0;
+    pub const DUCK: u16 = 1 << 1;
+    pub const JUMP: u16 = 1 << 2;
+    /// every bit that means something: a sample with another set is refused
+    pub const ALL: u16 = SPRINT | DUCK | JUMP;
+}
+
+/// `PlayerState::move_amount` at a stick pushed all the way.
+pub const MOVE_AMOUNT_FULL: u16 = 128;
+
+/// Where a player is, how it moves and what it's asking its character to do. On foot only, plain floats; packing
+/// to the bits each field needs comes later.
+///
+/// `position`, `velocity` and `heading` are where the player's own game has it: what the others correct to.
+/// `move_heading`, `move_amount` and `flags` are its commands, which the others' games play on a player of their
+/// own so that it's animated as the game animates a player. They change what a player looks like to the others,
+/// never where it is.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PlayerState {
     pub position: [f32; 3],
     pub velocity: [f32; 3],
     pub heading: f32,
+    /// the heading the player is steering towards, in the world
+    pub move_heading: f32,
     pub flags: u16,
+    /// how far the stick is pushed, 0 to `MOVE_AMOUNT_FULL`
+    pub move_amount: u16,
 }
 
 impl PlayerState {
-    pub const WIRE_LENGTH: usize = 30;
+    pub const WIRE_LENGTH: usize = 36;
 
     pub fn write(&self, writer: &mut Writer) {
         for value in self.position.iter().chain(self.velocity.iter()) {
             writer.f32(*value);
         }
         writer.f32(self.heading);
+        writer.f32(self.move_heading);
         writer.u16(self.flags);
+        writer.u16(self.move_amount);
     }
 
     pub fn read(reader: &mut Reader) -> WireResult<Self> {
@@ -57,12 +81,21 @@ impl PlayerState {
             *value = reader.f32()?;
         }
         state.heading = reader.f32()?;
+        state.move_heading = reader.f32()?;
         state.flags = reader.u16()?;
+        state.move_amount = reader.u16()?;
         Ok(state)
     }
 
     pub fn is_finite(&self) -> bool {
-        self.position.iter().chain(self.velocity.iter()).all(|value| value.is_finite()) && self.heading.is_finite()
+        self.position.iter().chain(self.velocity.iter()).all(|value| value.is_finite())
+            && self.heading.is_finite()
+            && self.move_heading.is_finite()
+    }
+
+    /// Whether the commands are ones a game can send: no unknown flag, a stick no further than all the way.
+    pub fn commands_are_valid(&self) -> bool {
+        self.flags & !state_flags::ALL == 0 && self.move_amount <= MOVE_AMOUNT_FULL
     }
 }
 
@@ -207,7 +240,7 @@ mod tests {
 
     #[test]
     fn every_message_round_trips() {
-        let state = PlayerState { position: [1.0, -2.0, 3.5], velocity: [0.1, 0.2, 0.3], heading: 1.5, flags: 9 };
+        let state = PlayerState { position: [1.0, -2.0, 3.5], velocity: [0.1, 0.2, 0.3], heading: 1.5, move_heading: -0.5, flags: 5, move_amount: 128 };
         round_trip(Message::State(state));
         round_trip(Message::Snapshot(vec![
             SnapshotEntry { player_id: 3, time_ms: 1234, state },

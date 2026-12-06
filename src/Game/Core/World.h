@@ -36,7 +36,16 @@
 // generator, a water quad or the camera up there is inside one
 #define WORLD_INTERIOR_MIN_Z 950.0f  // real name unknown
 // the size of CWorld::Players (Android's header has the literal too)
+#if defined(GTA_MP)
+// Multiplayer (mp/README.md, rule 1): a player slot for each remote player this game shows, after the game's own
+// two. Slot 0 is the local player; slot 1, the game's second player, stays empty, as its being filled is what the
+// game takes for a two-player game. A slot comes with its pad (Core/Pad.cpp) and its ped group (Peds/PedGroup.h).
+#define MP_FIRST_REMOTE_PLAYER 2
+#define MP_MAX_REMOTE_PLAYERS 64
+#define WORLD_MAX_PLAYERS (MP_FIRST_REMOTE_PLAYER + MP_MAX_REMOTE_PLAYERS)
+#else
 #define WORLD_MAX_PLAYERS 2  // real name unknown
+#endif
 // CWorld::Process: the extra collision passes for the moving entities not yet in a safe position, before the ones
 // still stuck are marked so
 #define WORLD_NUM_COLLISION_PASSES 4  // real name unknown

@@ -8,7 +8,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use sao_core::client::{Client, Status};
-use sao_core::proto::{PlayerState, TICK_RATE};
+use sao_core::proto::{PlayerState, MOVE_AMOUNT_FULL, TICK_RATE};
 
 struct Bot {
     client: Client,
@@ -63,7 +63,10 @@ fn main() -> ExitCode {
                 position: [bot.centre[0] + WALK_RADIUS * angle.cos(), bot.centre[1] + WALK_RADIUS * angle.sin(), middle[2]],
                 velocity: [-WALK_SPEED * angle.sin(), WALK_SPEED * angle.cos(), 0.0],
                 heading: (angle + TAU / 4.0) % TAU,
+                // what a game sends for a player running that circle: the stick full, steering along it
+                move_heading: (angle + TAU / 4.0) % TAU,
                 flags: 0,
+                move_amount: MOVE_AMOUNT_FULL,
             });
             bot.client.update();
         }

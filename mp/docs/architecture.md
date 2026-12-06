@@ -118,6 +118,16 @@ the player's code and the uses above in the source and measuring on the bench. C
 owners are the hard case: the starting rule is that each owner simulates its own and treats the other as moving on
 its given path.
 
+**As built (2026-12-07), on foot:** a remote player is a `CPlayerPed` in one of 64 player slots added to the
+engine, each with its pad and its ped group (mp/README.md lists the changes). A player's state carries its commands
+as states and not key presses (the heading steered to in the world, how far the stick is pushed, sprinting,
+ducking, jumping), so a lost datagram loses nothing; the receiving game turns them back into its pad's stick and
+buttons, pressing duck or jump when the remote player isn't doing what its own game says it is. The game then
+moves and animates it, and a share of the gap to its real position is closed each frame (8 of it a second; put
+there in one go beyond 3 m). Two games on one Mac: 4 to 5 cm of gap on average while moving. What it showed about
+the cost: the first place that assumed one player, the shadow manager, crashed the game on shutdown; each such
+place is found and decided as it shows up or by going through them.
+
 ### 6. The server decides what matters
 
 | Thing | Who decides |

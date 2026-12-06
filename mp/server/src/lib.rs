@@ -56,6 +56,8 @@ const WORLD_MAX_Z: f32 = 3000.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Violation {
     NotFinite,
+    /// commands no game sends: an unknown flag, a stick pushed further than all the way
+    BadCommands,
     OutOfWorld,
     TooFast,
     TooManyMessages,
@@ -80,6 +82,7 @@ pub struct Stats {
     /// data for a connection that doesn't exist
     pub unknown_connection: u64,
     pub not_finite: u64,
+    pub bad_commands: u64,
     pub out_of_world: u64,
     pub too_fast: u64,
     pub too_many_messages: u64,
@@ -91,12 +94,13 @@ pub struct Stats {
 
 impl Stats {
     pub fn violations(&self) -> u64 {
-        self.not_finite + self.out_of_world + self.too_fast + self.too_many_messages + self.not_a_client_message
+        self.not_finite + self.bad_commands + self.out_of_world + self.too_fast + self.too_many_messages + self.not_a_client_message
     }
 
     fn count(&mut self, violation: Violation) {
         match violation {
             Violation::NotFinite => self.not_finite += 1,
+            Violation::BadCommands => self.bad_commands += 1,
             Violation::OutOfWorld => self.out_of_world += 1,
             Violation::TooFast => self.too_fast += 1,
             Violation::TooManyMessages => self.too_many_messages += 1,
@@ -145,6 +149,9 @@ pub fn check_state(
 ) -> Result<(), Violation> {
     if !state.is_finite() {
         return Err(Violation::NotFinite);
+    }
+    if !state.commands_are_valid() {
+        return Err(Violation::BadCommands);
     }
     let [x, y, z] = state.position;
     if x.abs() > WORLD_LIMIT_XY || y.abs() > WORLD_LIMIT_XY || !(WORLD_MIN_Z..=WORLD_MAX_Z).contains(&z) {

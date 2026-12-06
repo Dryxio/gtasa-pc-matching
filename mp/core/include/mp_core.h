@@ -19,12 +19,24 @@ enum MpStatus {
     MP_STATUS_PROTOCOL_ERROR = 4,
 };
 
-// proto.rs's PlayerState. Units are the game's; velocity is a second's.
+// proto.rs's state_flags
+enum {
+    MP_STATE_SPRINT = 1 << 0,
+    MP_STATE_DUCK = 1 << 1,
+    MP_STATE_JUMP = 1 << 2,
+};
+#define MP_MOVE_AMOUNT_FULL 128
+
+// proto.rs's PlayerState. Units are the game's; velocity is a second's. position, velocity and heading are where
+// the player is; move_heading (the heading steered towards, in the world), move_amount (the stick, 0 to
+// MP_MOVE_AMOUNT_FULL) and flags are its commands.
 typedef struct MpPlayerState {
     float position[3];
     float velocity[3];
     float heading;
+    float move_heading;
     uint16_t flags;
+    uint16_t move_amount;
 } MpPlayerState;
 
 typedef struct MpRemotePlayer {

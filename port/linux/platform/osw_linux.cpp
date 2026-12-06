@@ -2033,15 +2033,16 @@ int main(int argc, char **argv)
         FrontEndMenuManager.m_WantsToRestartGame = false;
     }
 
+#if defined(GTA_MP)
+    // before the game shuts down: the module takes its remote players out of the game while it's still whole
+    MpClientStop();
+#endif
     if (gGameState == GS_PLAYING_GAME)
         CGame::Shutdown();
     // osw.cpp shuts the audio engine down whatever the state, but it is only initialised in GS_INIT_ONCE
     // (CGame::InitialiseCoreDataAfterRW). Quitting during the start-up movies would reach Shutdown's
     // ReportFrontendAudioEvent, which reads CAEAudioEntity::m_pAudioEventVolumes while it is still NULL: a crash
     // in the original too (AddAudioEvent at 0x4dd5a3). The port skips it until the engine has been set up (#4563).
-#if defined(GTA_MP)
-    MpClientStop();
-#endif
     if (gGameState > GS_INIT_ONCE)
         AudioEngine.Shutdown();
     FreeVideoModeList();

@@ -133,7 +133,17 @@ fn a_teleport_is_refused_and_a_run_is_not() {
     pump(&mut [&mut cheat, &mut watcher], Duration::from_millis(200), |_| false);
     assert_eq!(position_of(&watcher, "cheat"), Some([3.0, 0.0, 13.0]));
 
+    // commands no game sends, at a place that would otherwise pass
+    cheat.set_state(PlayerState { flags: 0x8000, ..at(3.2, 0.0) });
+    pump(&mut [&mut cheat, &mut watcher], Duration::from_millis(200), |_| false);
+    cheat.set_state(PlayerState { move_amount: 4000, ..at(3.2, 0.0) });
+    pump(&mut [&mut cheat, &mut watcher], Duration::from_millis(200), |_| false);
+    cheat.set_state(PlayerState { move_heading: f32::INFINITY, ..at(3.2, 0.0) });
+    pump(&mut [&mut cheat, &mut watcher], Duration::from_millis(200), |_| false);
+    assert_eq!(position_of(&watcher, "cheat"), Some([3.0, 0.0, 13.0]));
+
     let stats = server.stop();
+    assert!(stats.bad_commands >= 2, "the commands no game sends were counted");
     assert!(stats.too_fast > 0, "the teleport was counted");
     assert!(stats.not_finite > 0, "the NaN was counted");
     assert!(stats.out_of_world > 0, "the place outside the world was counted");

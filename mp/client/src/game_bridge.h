@@ -8,18 +8,25 @@
 extern "C" {
 #endif
 
-// Fills state with the local player's and returns 1, or returns 0 when there is no player ped yet.
+// Fills state with the local player's, commands included, and returns 1, or returns 0 when there is no player ped
+// yet.
 int MpGameLocalPlayer(MpPlayerState *state);
 
-// A puppet is the ped that stands for a remote player. Its handle is the game's own for a ped, which stops being
-// valid by itself if the game deletes the ped.
+// A remote player is shown as a player of the game, in a player slot of its own (Core/World.h): the game animates
+// and moves it from the commands in its state, and it's drawn to the state's position. Its handle is its slot.
 
-// Makes a puppet at state and returns its handle, or -1 if it can't be made yet (its model is still loading, which
-// this asks for, or the game has no room for another ped): ask again next frame.
-int MpGamePuppetCreate(const MpPlayerState *state);
-// Puts the puppet where state says. Returns 0 if the game no longer has it.
-int MpGamePuppetMove(int handle, const MpPlayerState *state);
-void MpGamePuppetRemove(int handle);
+// Makes the remote player at state and returns its handle, or -1 if it can't be made (no slot or no room for a
+// ped left): ask again later.
+int MpGameRemoteCreate(const MpPlayerState *state);
+// Gives it this frame's commands and draws it towards state's position. Returns 0 if the game no longer has it.
+int MpGameRemoteUpdate(int handle, const MpPlayerState *state);
+void MpGameRemoteRemove(int handle);
+// How far it is, on the ground, from state's position: what the correction has left to close. Returns 0 if the
+// game no longer has it.
+int MpGameRemoteGap(int handle, const MpPlayerState *state, float *gap);
+// Where the game has it and whether the game draws it, for the module's report. Returns 0 if the game no longer
+// has it.
+int MpGameRemoteWhere(int handle, float position[3], int *visible);
 
 #ifdef __cplusplus
 }

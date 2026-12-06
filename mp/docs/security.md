@@ -30,6 +30,10 @@ checked, sample by sample:
 - **Movement:** the distance since the last sample against the fastest thing the player could be in; acceleration;
   height gained with nothing to climb. A teleport is something only the server does, so a jump the server didn't
   order is refused and the player is put back.
+- **Commands:** what a player asks its character to do (steer, sprint, duck, jump) only changes how the others'
+  games animate it, never where it is: each game draws it to the checked position. So a false command buys a
+  wrong animation at most. They're still refused when no game could send them (an unknown flag, a stick pushed
+  further than all the way).
 - **Rate:** more messages than the protocol allows are dropped, per kind.
 - **State it depends on:** shooting needs the weapon, the ammunition, the reload time, being alive; entering needs
   being next to the door.

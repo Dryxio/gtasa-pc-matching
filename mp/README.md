@@ -42,7 +42,20 @@ This folder is not part of the upstream project (Almamu/gtasa-pc-matching). It l
 | `port/linux/platform/osw_linux.cpp` | the includes | `#include "mp_client.h"` |
 | `port/linux/platform/osw_linux.cpp` | `main`, after `PortRendererStarted()` | `MpClientStart()` |
 | `port/linux/platform/osw_linux.cpp` | `main`, at `case GS_PLAYING_GAME` | `MpClientFrame()` |
-| `port/linux/platform/osw_linux.cpp` | `main`, before the audio engine's shutdown | `MpClientStop()` |
+| `port/linux/platform/osw_linux.cpp` | `main`, before `CGame::Shutdown()` | `MpClientStop()` |
+
+In the engine, for remote players that are players of the game (docs/architecture.md, decision 5):
+
+| File | What changes |
+|---|---|
+| `src/Game/Core/World.h` | `WORLD_MAX_PLAYERS` is 2 + 64: a slot for each remote player shown (`MP_FIRST_REMOTE_PLAYER`, `MP_MAX_REMOTE_PLAYERS`) |
+| `src/Game/Core/World.cpp` | `Players` has that size; `ShutDown`'s clean-up and `FindPlayerSlotWithPedPointer` go over all the slots |
+| `src/Game/Core/Pad.cpp` | a pad for each slot (`MAX_PADS`) |
+| `src/Game/Peds/PedGroup.h` | a ped group for each remote slot (`MAX_NUM_GROUPS`) |
+| `src/Game/Core/player.h` | `CPlayerPedData` knows its slot and whether another game plays it (`m_nMpSlot`, `m_bMpRemote`) |
+| `src/Game/Peds/PlayerPed.h`, `.cpp` | `GetPadFromPlayer` is the slot's pad; `IsRemote`, `GetViewOrientation`; `GetPlayerInfoForThisPlayerPed` goes over all the slots; `ControlButtonSprint` takes a remote player's sprint button as its game's decision |
+| `src/Game/Task/TaskPlayer.cpp` | on foot, the stick is turned by `GetViewOrientation` (the camera for the local player, the world for a remote one); a remote player doesn't run `ProcessPlayerWeapon`, which drives the camera |
+| `src/Game/Renderer/RealTimeShadow.cpp` | the player's shadow is the local player's; a remote player gets one as any ped does |
 
 ## Building
 
@@ -72,16 +85,33 @@ Phase 2, first step. What works:
   and the server's clock.
 - **The server**: players join and leave, each sample a client sends is checked (docs/security.md), and each client
   is sent the players nearest to it within a byte budget.
-- **The game**: it connects, sends the local player's position every frame and receives the others'. Players
-  within 150 units are shown as puppets: a ped made as the game's scripts make one, put each frame where its
-  player was 100 ms ago, between the two samples around that instant. They don't animate: a puppet is a standing
-  ped that slides, all with one model. Seen in the game with bots (2026-12-06); how smooth the movement is hasn't
-  been measured.
+- **The game**: it connects, sends the local player's state every frame and receives the others'. Players within
+  150 units are shown as **players of the game**: each is a `CPlayerPed` in a player slot of its own, with its own
+  pad. Its state carries its commands (the heading steered to, how far the stick is pushed, sprinting, ducking,
+  jumping), which are put on that pad, so the game moves and animates it as it does the local player; what gap is
+  left to where its own game has it is closed a share each frame. On foot only; all look like the local CJ.
 
 Measured on one Mac over the loopback, bots and server together (2026-12-06): 1000 bots, 9.8 ms mean tick of the
 33 ms a tick has, 18 kB/s sent to each. Not measured: a real network, delay and loss, several machines.
 
-Known gaps, next: puppets that are real player peds and animate (docs/architecture.md, decision 5), and the
-two-client bench to measure them; the client is only updated while a game
-is being played, so a long load would time it out; no grid yet (the server looks at every pair of players each
-tick); the server's key isn't pinned, so a client can't yet tell the server it reached is the one it meant.
+Measured with two games on one Mac over the loopback (2026-12-07), one walking, running, sprinting, ducking and
+running back by script, the other watching: the distance on the ground between where the watcher shows the walker
+and where the walker's game had it 100 ms before was 4 to 5 cm on average and 14 to 32 cm at worst while it moved.
+Seen in the watcher's screenshots: the run, the duck and the run back are the game's own animations. Two players
+standing in the same spot push each other 0.8 m apart, which that measure counts as a gap. The bench is a script
+of ours, not in the repository yet.
+
+Known gaps, next:
+
+- **Only what was tried is known to work**: run, sprint, duck, run back. The jump, the climb, the fall, swimming
+  and a player in a vehicle haven't been looked at; a remote player in a vehicle is shown on foot, sliding.
+- **The engine's other uses of "the player"** haven't been gone through: 482 `IsPlayer()` tests and the code that
+  reads pad 0 or the camera for whichever player ped it's handed. The shadow manager was one (a crash when the
+  game shut down); there will be others. A remote player's ped can't be hurt in this game for now.
+- **Weapons, aiming, health, vehicles, the player's own model and clothes** come with their synchronisation.
+- **The bots** walk a circle at one height, through walls and slopes: fine for load, not for judging movement.
+- The server refuses a legitimate jump of the player's place (the game's own, when the intro is skipped) as too
+  fast, until the allowance has grown enough: places the server itself decides come with spawning.
+- The client is only updated while a game is being played, so a long load would time it out; a new game or a
+  loaded save while connected isn't handled; no grid yet (the server looks at every pair of players each tick);
+  the server's key isn't pinned, so a client can't yet tell the server it reached is the one it meant.

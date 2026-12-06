@@ -86,6 +86,13 @@ public:
     uint32 m_bLastHSMissileLOS : 1;
     CPed *m_pCurrentProstitutePed;  // 0xa4
     CPed *m_pLastProstituteShagged;  // 0xa8
+#if defined(GTA_MP)
+    // the player's slot in CWorld::Players, which is its pad's number too
+    Int32 m_nMpSlot;
+    // a player another game plays: its pad holds the commands that game sent, and it's steered in the world's
+    // frame, not the local camera's
+    bool m_bMpRemote;
+#endif
     CPlayerPedData();
     ~CPlayerPedData();
     void AllocateData();

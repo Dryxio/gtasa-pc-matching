@@ -366,7 +366,13 @@ class CPedGroups
 public:
     enum
     {
+#if defined(GTA_MP)
+        // a player has a group of its own (CPlayerPed's constructor): one more for each remote player's slot,
+        // Core/World.h's MP_MAX_REMOTE_PLAYERS
+        MAX_NUM_GROUPS = 8 + 64,
+#else
         MAX_NUM_GROUPS = 8,
+#endif
     };
     static UInt16 ScriptReferenceIndex[MAX_NUM_GROUPS];
     static bool ms_activeGroups[MAX_NUM_GROUPS];
