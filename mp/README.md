@@ -14,6 +14,7 @@ This folder is not part of the upstream project (Almamu/gtasa-pc-matching). It l
 | `mp/client/` | the client module, built into the game when `-DGTASA_MP=ON` | C++17 |
 | `mp/server/` | the dedicated server | Rust |
 | `mp/schema/` | the protocol and the scripting API, described once; code for both sides is generated from it | to be chosen |
+| `mp/docs/` | the design: [what has to be synchronised](docs/sync-inventory.md) | |
 
 ## Rules
 
