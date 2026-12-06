@@ -58,7 +58,9 @@ pub struct Client {
     stage: Stage,
     status: Status,
     epoch: Instant,
-    started: Instant,
+    /// when the first `update` ran: the handshake's timeout counts from there, as a game can load for longer than
+    /// the timeout between opening the client and its first frame
+    started: Option<Instant>,
     last_handshake_send: Option<Instant>,
     last_data_send: Option<Instant>,
     own_state: Option<PlayerState>,
@@ -86,7 +88,7 @@ impl Client {
             stage: Stage::Hello,
             status: Status::Connecting,
             epoch: now,
-            started: now,
+            started: None,
             last_handshake_send: None,
             last_data_send: None,
             own_state: None,
@@ -252,8 +254,9 @@ impl Client {
     fn send_due(&mut self, now: Instant) {
         let handshake_due = self.last_handshake_send.map_or(true, |sent| now.duration_since(sent) >= HANDSHAKE_RESEND);
         let timed_out = Duration::from_millis(TIMEOUT_MS);
+        let started = *self.started.get_or_insert(now);
         match &mut self.stage {
-            Stage::Hello | Stage::Connect { .. } if now.duration_since(self.started) >= timed_out => {
+            Stage::Hello | Stage::Connect { .. } if now.duration_since(started) >= timed_out => {
                 self.end(Status::TimedOut);
             }
             Stage::Hello => {

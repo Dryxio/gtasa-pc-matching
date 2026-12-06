@@ -1,13 +1,34 @@
 # mp/client: the multiplayer client module, built into the game (mp/README.md). Included by port/linux/CMakeLists.txt
-# when GTASA_MP is on. It is a library of its own, C++17, with none of the game's compile options.
+# when GTASA_MP is on. Three parts:
+#   - the network core (mp/core, Rust), built by cargo as a static library;
+#   - the module itself, plain C++17 with none of the game's compile options;
+#   - the bridge, the one file that includes the game's headers, compiled as the game's units are.
 target_compile_definitions(gtasa_port_flags INTERFACE GTA_MP)
 
+# the core: cargo decides what to rebuild, so it runs on every build
+find_program(CARGO cargo REQUIRED)
+set(MP_CORE_LIBRARY ${ROOT}/mp/target/release/libsao_core.a)
+add_custom_target(gtasa_mp_core
+  COMMAND ${CARGO} build --release --package sao-core --manifest-path ${ROOT}/mp/Cargo.toml
+  BYPRODUCTS ${MP_CORE_LIBRARY}
+  COMMENT "mp/core (cargo)"
+  VERBATIM)
+
 add_library(gtasa_mp_client STATIC ${ROOT}/mp/client/src/client.cpp)
-target_include_directories(gtasa_mp_client PUBLIC ${ROOT}/mp/client/include)
+target_include_directories(gtasa_mp_client PUBLIC ${ROOT}/mp/client/include ${ROOT}/mp/core/include)
 set_target_properties(gtasa_mp_client PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 target_compile_options(gtasa_mp_client PRIVATE -Wall -Wextra)
 
+add_library(gtasa_mp_bridge OBJECT ${ROOT}/mp/client/src/game_bridge.cpp)
+target_link_libraries(gtasa_mp_bridge PRIVATE gtasa_port_flags)
+target_include_directories(gtasa_mp_bridge PRIVATE ${ROOT}/mp/core/include ${ROOT}/src/Game ${ROOT}/src/RenderWare)
+# as the platform layer's game sources: a source property, so the game's precompiled header comes after the port's
+# compatibility header
+set_property(SOURCE ${ROOT}/mp/client/src/game_bridge.cpp APPEND PROPERTY COMPILE_OPTIONS ${GAME_CXX_OPTIONS})
+
 # the hooks' header, for the platform layer that calls them
 target_include_directories(gtasa_platform PRIVATE ${ROOT}/mp/client/include)
-target_link_libraries(gta_sa PRIVATE gtasa_mp_client)
-message(STATUS "Multiplayer: client module (mp/client)")
+add_dependencies(gta_sa gtasa_mp_core)
+target_sources(gta_sa PRIVATE $<TARGET_OBJECTS:gtasa_mp_bridge>)
+target_link_libraries(gta_sa PRIVATE gtasa_mp_client ${MP_CORE_LIBRARY})
+message(STATUS "Multiplayer: client module (mp/client) on the network core (mp/core)")
