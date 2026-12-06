@@ -20,17 +20,21 @@ This folder is not part of the upstream project (Almamu/gtasa-pc-matching). It l
 
 ## Rules
 
-1. **Everything of ours is in `mp/`.** Outside it, a change is a hook and nothing else.
-2. **A hook is a call under `#if defined(GTA_MP)`.** One line that calls into `mp/client/include/`, with no logic
-   next to it. The game's own text is never edited or moved: upstream changes hundreds of files a week, and a hook
-   that only adds lines merges cleanly.
-3. **Off by default.** Without `-DGTASA_MP=ON` nothing of `mp/` is compiled and every upstream build, the matching
-   ones included, is byte for byte what it was.
-4. **Every hook is listed below**, so a merge that drops one is noticed.
-5. **Built fresh.** MTA and SA-MP are references for what a multiplayer has to cover (what is synchronised, which
+1. **The engine is ours to change.** We build the game from its source, so no limit of it is a limit of the
+   multiplayer: player slots, pool sizes, what assumes one player, how the world is loaded, what the server knows of
+   the game. The design is chosen first; then the engine is changed to fit it. MTA and SA-MP had to work around a
+   closed executable, and that's the difference this project exists for.
+2. **Our own code is in `mp/`**; what has to change in the game is changed in the game, where it belongs.
+3. **Every change outside `mp/` is under `#if defined(GTA_MP)`**, with the original text kept in the `#else` when
+   text is replaced, as the ports do with `GTA_PORT`. That's about form, not about how much may change: upstream
+   moves hundreds of files a week, and a guarded change is one a merge can't silently undo and a reader can find.
+4. **Off by default.** Without `-DGTASA_MP=ON` nothing of `mp/` is compiled, no guarded change applies, and every
+   upstream build, the matching ones included, is byte for byte what it was.
+5. **Changes outside `mp/` are listed below**, so a merge that drops one is noticed.
+6. **Built fresh.** MTA and SA-MP are references for what a multiplayer has to cover (what is synchronised, which
    features exist), not for how: no code or synchronisation logic is taken from them.
 
-## Hooks
+## Changes outside mp/
 
 | File | Where | Call |
 |---|---|---|

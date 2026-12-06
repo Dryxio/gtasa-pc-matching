@@ -22,8 +22,9 @@ Read from `src/Game/Core/`:
 | The map is 6000 by 6000 units; interiors sit above z 950 | `World.h` | one flat grid covers the world; interiors and script worlds are separate spaces |
 | The world is loaded around one player | the streaming | a client simulates only its surroundings; nobody simulates the whole map |
 
-The pools can be raised, since we build the game. It's left for when a measure asks for it: bigger pools cost every
-client memory and frame time.
+None of these is a limit of the multiplayer: we build the game, so each can be changed (mp/README.md, rule 1). They
+are what the engine does today, and so what has to be changed where the design wants more. The pools are raised when
+a client should show more than they hold; what that costs in memory and frame time is measured then.
 
 ## Decisions
 
