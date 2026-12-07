@@ -4,7 +4,7 @@
 use crate::wire::{Reader, WireError, WireResult, Writer};
 
 /// Checked in the handshake: a client built from another version of this file is refused.
-pub const PROTOCOL_VERSION: u32 = 17;
+pub const PROTOCOL_VERSION: u32 = 18;
 /// The largest datagram either side sends, which fits any path's MTU.
 pub const MAX_DATAGRAM: usize = 1200;
 /// Server ticks, and the most a client sends its own state, a second.
@@ -763,6 +763,9 @@ pub enum Message {
     /// server to client: whether the client's game makes its own people on foot (`peds`) and its own traffic and
     /// parked cars (`vehicles`). Those it has go when it no longer makes them.
     Population { peds: bool, vehicles: bool },
+    /// server to client: what the client's player can't do for now (`controls`' bits): its game doesn't take the
+    /// key. A game that does it anyway is the gamemode's to see (the player's state says where it is).
+    Controls { off: u8 },
     /// client to server: something one of the gamemode's display scripts says to the gamemode, by name, with what
     /// it says (JSON). A player's word, never a fact: the gamemode checks it as it checks a command.
     Signal { name: String, data: Vec<u8> },
@@ -856,6 +859,16 @@ const TYPE_SCRIPT: u8 = 44;
 const TYPE_TELL: u8 = 45;
 const TYPE_POPULATION: u8 = 46;
 const TYPE_SIGNAL: u8 = 47;
+// 48 to 59 are the vehicles' branch's to take
+const TYPE_CONTROLS: u8 = 60;
+
+/// `Message::Controls::off`: what a player can't do.
+pub mod controls {
+    /// get out of the vehicle it is in
+    pub const EXIT_VEHICLE: u8 = 1;
+    /// get into a vehicle
+    pub const ENTER_VEHICLE: u8 = 2;
+}
 
 /// The most bytes of a script in one `Message::Script`, and of what a `Message::Tell` says.
 pub const MAX_SCRIPT_PART: usize = 1000;
@@ -927,6 +940,7 @@ impl Message {
             Message::Tell { .. } => TYPE_TELL,
             Message::Population { .. } => TYPE_POPULATION,
             Message::Signal { .. } => TYPE_SIGNAL,
+            Message::Controls { .. } => TYPE_CONTROLS,
             Message::Scores { .. } => TYPE_SCORES,
         }
     }
@@ -1096,6 +1110,7 @@ impl Message {
                 writer.u8(*on as u8);
                 writer.u32(*at);
             }
+            Message::Controls { off } => writer.u8(*off),
             Message::Population { peds, vehicles } => {
                 writer.u8(*peds as u8 | (*vehicles as u8) << 1);
             }
@@ -1359,6 +1374,7 @@ impl Message {
                     data: reader.bytes(length)?.to_vec(),
                 }
             }
+            TYPE_CONTROLS => Message::Controls { off: reader.u8()? },
             TYPE_SIGNAL => {
                 let name = reader.short_string()?;
                 let length = reader.u16()? as usize;
@@ -1748,6 +1764,9 @@ mod tests {
         round_trip(Message::Hold {
             on: true,
             at: 123456,
+        });
+        round_trip(Message::Controls {
+            off: controls::EXIT_VEHICLE,
         });
         round_trip(Message::Signal {
             name: "menu:pick".into(),

@@ -156,6 +156,7 @@ std::unordered_map<uint16_t, RemoteView> views;
 std::vector<MpRemoteVehicle> remoteVehicles(1024);
 std::unordered_map<uint32_t, VehicleView> vehicles;
 std::unordered_map<int, uint32_t> vehicleIdByHandle;
+unsigned controlsOff = 0;  // what the server says the player can't do: MP_CONTROL_*
 // vehicles asked to be registered, until the server answers: the token by handle, and back
 struct Asked {
     uint32_t token;
@@ -583,6 +584,11 @@ void TakePlayerEvents(int playerId)
                 letGoAt = event.vehicle_id;  // on the server's clock; 0 for now
                 fprintf(stderr, "mp: let go at %lld\n", (long long)letGoAt);
             }
+            break;
+        case MP_PLAYER_CONTROLS:
+            fprintf(stderr, "mp: controls off: %u\n", (unsigned)event.part);
+            controlsOff = event.part;
+            MpGameControls(event.part);
             break;
         case MP_PLAYER_POPULATION:
             fprintf(stderr, "mp: population: peds %u, vehicles %u\n", (unsigned)event.placed, (unsigned)event.part);
@@ -1022,7 +1028,8 @@ int MpClientKeyDown(int key)
         // a letter like the others while a line is typed; otherwise the game keeps the key too
         if (MpUiTyping())
             return MpUiKeyDown(MP_KEY_OTHER);
-        MpGameEnterAsPassenger();
+        if (!(controlsOff & MP_CONTROL_ENTER_VEHICLE))
+            MpGameEnterAsPassenger();
         return 0;
     }
     return MpUiKeyDown(key);

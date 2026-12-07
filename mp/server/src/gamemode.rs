@@ -19,14 +19,14 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use sao_core::proto::{
-    action, clean_chat, is_ped_model, pose_flags, Message, FULL_ARMOUR, FULL_HEALTH,
+    action, clean_chat, controls, is_ped_model, pose_flags, Message, FULL_ARMOUR, FULL_HEALTH,
     MAX_SCRIPT_PART, MAX_WEATHER, PROTOCOL_VERSION,
 };
 
 use crate::{weapon, Server, EVERYBODY};
 
 /// Every call a gamemode can make, as mp/schema/api.json names them (a test holds the two together).
-pub const CALLS: [&str; 24] = [
+pub const CALLS: [&str; 25] = [
     "hello",
     "message",
     "giveWeapon",
@@ -51,6 +51,7 @@ pub const CALLS: [&str; 24] = [
     "script",
     "tell",
     "setPopulation",
+    "setControls",
 ];
 
 /// Every event a gamemode is told, as mp/schema/api.json names them.
@@ -401,6 +402,16 @@ impl Server {
                         bytes: Vec::new(),
                     },
                 ));
+                // nor anything the old one took from the players: their keys, their games' own people
+                self.population = (true, true);
+                self.outbox.push((EVERYBODY, Message::Controls { off: 0 }));
+                self.outbox.push((
+                    EVERYBODY,
+                    Message::Population {
+                        peds: true,
+                        vehicles: true,
+                    },
+                ));
                 let start = self.gamemode_start();
                 self.tell_gamemode(start);
                 if self.verbose {
@@ -639,6 +650,18 @@ impl Server {
                         data,
                     },
                 ));
+            }
+            "setControls" => {
+                let id = player(self)?;
+                let allowed = |name: &str| call.get(name).and_then(Value::as_bool).unwrap_or(true);
+                let mut off = 0;
+                if !allowed("exitVehicle") {
+                    off |= controls::EXIT_VEHICLE;
+                }
+                if !allowed("enterVehicle") {
+                    off |= controls::ENTER_VEHICLE;
+                }
+                self.outbox.push((id, Message::Controls { off }));
             }
             "setPopulation" => {
                 let to = match call.get("player") {

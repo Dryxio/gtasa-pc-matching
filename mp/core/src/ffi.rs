@@ -357,6 +357,7 @@ const PLAYER_EVENT_MOUNT: i32 = 8;
 const PLAYER_EVENT_HOLD: i32 = 9;
 const PLAYER_EVENT_MARK: i32 = 10;
 const PLAYER_EVENT_POPULATION: i32 = 11;
+const PLAYER_EVENT_CONTROLS: i32 = 12;
 const PLAYER_EVENT_PROJECTILE: i32 = 4;
 const PLAYER_EVENT_BLAST: i32 = 5;
 const PLAYER_EVENT_VEHICLE_HIT: i32 = 6;
@@ -527,6 +528,10 @@ pub unsafe extern "C" fn mp_core_client_poll_player_event(
             written.kind = PLAYER_EVENT_HOLD;
             written.placed = on as u8;
             written.vehicle_id = at;
+        }
+        PlayerEvent::Controls { off } => {
+            written.kind = PLAYER_EVENT_CONTROLS;
+            written.part = off;
         }
         PlayerEvent::Population { peds, vehicles } => {
             written.kind = PLAYER_EVENT_POPULATION;

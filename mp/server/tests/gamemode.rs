@@ -282,7 +282,8 @@ fn a_gamemode_puts_players_in_worlds_holds_them_and_waits_for_them() {
         told
     };
     assert_eq!(told(clients[0]), Some((false, true)));
-    assert_eq!(told(clients[1]), None);
+    // the other isn't (what a gamemode that starts says to everybody, both true, may still be on its way)
+    assert_ne!(told(clients[1]), Some((false, true)));
     // what a display script says reaches the gamemode as that player's word; what isn't JSON doesn't
     clients[0].signal("pick", b"not json");
     clients[0].signal("pick", br#"{"course":"docks"}"#);

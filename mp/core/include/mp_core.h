@@ -176,6 +176,9 @@ typedef struct MpVehicleEvent {
 } MpVehicleEvent;
 
 // What the server decided about players' lives.
+// What a player can't do (MP_PLAYER_CONTROLS).
+enum { MP_CONTROL_EXIT_VEHICLE = 1, MP_CONTROL_ENTER_VEHICLE = 2 };
+
 enum {
     MP_PLAYER_SPAWN = 1,   // this game's player is put at position, facing heading, with health, armour and the weapons
     MP_PLAYER_HEALTH = 2,  // this game's player's health and armour are now these, by the player by's weapon (0: nobody's)
@@ -198,6 +201,8 @@ enum {
     MP_PLAYER_MARK = 10,
     // whether this game makes its own people on foot (placed) and its own traffic and parked cars (part)
     MP_PLAYER_POPULATION = 11,
+    // what this game's player can't do for now: part is MP_CONTROL_*'s bits
+    MP_PLAYER_CONTROLS = 12,
 };
 
 enum {

@@ -405,6 +405,20 @@
         }
       }
     },
+    "setControls": {
+      "doc": "What a player can do: get out of the vehicle it is in (exitVehicle), get into one (enterVehicle). Both true unless said; each call says them all anew. Its game no longer takes the key; a modified game could still do it, which the gamemode sees in the player's state (its vehicle).",
+      "fields": {
+        "player": {
+          "type": "player"
+        },
+        "exitVehicle": {
+          "type": "bool?"
+        },
+        "enterVehicle": {
+          "type": "bool?"
+        }
+      }
+    },
     "setPopulation": {
       "doc": "Whether a player's game (everybody's, and that of those who join later, with no player) makes its own people on foot (peds) and its own traffic and parked cars (vehicles): both true unless said. The ones it has go when it no longer makes them. Players, and the vehicles the server knows, are never touched.",
       "fields": {

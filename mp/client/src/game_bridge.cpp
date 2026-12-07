@@ -3233,6 +3233,13 @@ static void TurnCamera(CPlayerPed *ped)
 
 extern "C" void MpGamePadHook(CControllerState *state);
 
+static int controlsOff;
+
+void MpGameControls(int off)
+{
+    controlsOff = off;
+}
+
 // Called by CPad::UpdatePads once the local pad has its frame's state: a script's held values take the place of the
 // keyboard's and the controller's.
 void MpGamePadHook(CControllerState *state)
@@ -3245,6 +3252,13 @@ void MpGamePadHook(CControllerState *state)
     for (int i = 0; i < kPadFields; i++)
         if (padHeld[i])
             state->*(padFields[i].field) = padValue[i];
+    // what the server says the player can't do: the key that gets it in and out of a vehicle
+    if (controlsOff != 0) {
+        CPlayerPed *ped = FindPlayerPed();
+        bool inVehicle = ped != NULL && ped->m_nPedFlags.bInVehicle;
+        if (controlsOff & (inVehicle ? MP_CONTROL_EXIT_VEHICLE : MP_CONTROL_ENTER_VEHICLE))
+            state->ButtonTriangle = 0;
+    }
     if (padPressCross) {
         state->ButtonCross = kButtonDown;
         padPressCross = false;

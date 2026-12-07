@@ -23,6 +23,8 @@ interface Session {
   splits: number[];
   best: Run | undefined;
   timers: ReturnType<typeof setTimeout>[];
+  /** ticks in a row it was seen on foot while racing: a game that got out all the same */
+  onFoot: number;
   /** where the player was before, to be put back */
   from: Vec3;
 }
@@ -97,6 +99,8 @@ async function start(player: Player, session: Session) {
   await player.setPopulation({ peds: false, vehicles: false });
   await player.mount(course.model, course.start, course.heading);
   await player.hold();
+  // at the wheel until the trial is left: the key that gets out does nothing
+  await player.setControls({ exitVehicle: false, enterVehicle: false });
   await showNext(player, session);
   if (sessions.get(player.id) !== session || session.attempt !== attempt) return;
   // the car is let go at a moment of the server's clock, the same in the player's game whatever its ping
@@ -117,7 +121,7 @@ function begin(player: Player, course: Course) {
   let session = sessions.get(player.id);
   if (!session) {
     session = {
-      course, attempt: 0, state: "starting", next: 0, startedAt: 0, splits: [], best: undefined, timers: [],
+      course, attempt: 0, state: "starting", next: 0, startedAt: 0, splits: [], best: undefined, timers: [], onFoot: 0,
       from: [...player.position] as Vec3,
     };
     sessions.set(player.id, session);
@@ -143,6 +147,7 @@ export async function leave(player: Player, putBack = true) {
   await player.dismount();
   await player.setWorld(0);
   await player.setPopulation({ peds: true, vehicles: true });
+  await player.setControls({});
   if (putBack && player.alive) await player.place(session.from);
   return true;
 }
@@ -186,6 +191,21 @@ server.on("playerReached", (player, id, time) => {
 server.on("start", () => {
   server.addDisplayScript(new URL("./hud.ts", import.meta.url));
   server.addDisplayScript(new URL("./menu.ts", import.meta.url));
+});
+
+// The game doesn't take the key that gets out of the car; one that got out all the same (a modified game, a car
+// on fire) starts again: a time is driven, not walked.
+server.on("tick", () => {
+  for (const [id, session] of sessions) {
+    const player = server.players.get(id);
+    if (!player || session.state !== "running" || !player.alive || player.vehicle !== 0) {
+      session.onFoot = 0;
+    } else if (++session.onFoot >= 10) {
+      session.onFoot = 0;
+      player.message("Out of the car: starting again.");
+      start(player, session);
+    }
+  }
 });
 
 server.on("playerLeave", (player) => {

@@ -232,6 +232,12 @@ server.command("heal", (player) => { player.setHealth(100); return "healed"; }, 
   medal and the rank.
 - **A gamemode's code runs on the server's machine with its owner's rights**: it is the owner's own program, as the
   server is. What it sends to the players' games is another matter: see below.
+- **What a player can do** (protocol 18): `player.setControls({ exitVehicle, enterVehicle })` empties the key
+  that gets it out of, or into, a vehicle (both allowed unless said). BUST's time trial keeps the player at the
+  wheel; a game that got out all the same (a modified one, a car on fire) is seen on foot by the gamemode for a
+  second and starts again. A gamemode that starts again gives everybody their keys and their games' own people
+  back. Known gaps: two controls only (no fire, jump, sprint yet); the server itself doesn't refuse the exit, the
+  gamemode does. Message type 60: 48 to 59 are left to the vehicles' branch.
 - **Menus** (protocol 17): a display script hears the keyboard (`sao.on("key")`, by SDL's names in small letters;
   never while a line is typed in the chat), takes the keyboard and the mouse for a menu (`sao.focus(true)`: the
   pointer shows, clicks, the wheel and typed text are the script's, the pad is empty; the game is never paused)

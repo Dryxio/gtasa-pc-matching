@@ -170,6 +170,13 @@ export class Player {
   setPopulation(population: { peds?: boolean; vehicles?: boolean }) {
     return call("setPopulation", { player: this.id, ...population });
   }
+  /**
+   * What it can do: get out of the vehicle it is in, get into one (both, unless said; each call says them all).
+   * `player.setControls({ exitVehicle: false })` keeps it at the wheel.
+   */
+  setControls(controls: { exitVehicle?: boolean; enterVehicle?: boolean }) {
+    return call("setControls", { player: this.id, ...controls });
+  }
   /** Metres to another player or to a place. */
   distanceTo(other: Player | Vec3): number {
     const [x, y, z] = other instanceof Player ? other.position : other;

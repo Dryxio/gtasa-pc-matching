@@ -123,6 +123,8 @@ pub enum PlayerEvent {
     },
     /// this client's player is held where it is, or let go, from `at` on the server's clock (0: now)
     Hold { on: bool, at: u32 },
+    /// what this client's player can't do for now (`proto::controls`' bits)
+    Controls { off: u8 },
     /// whether this client's game makes its own people and its own traffic
     Population { peds: bool, vehicles: bool },
     /// a mark of the world's for this client (`proto::mark`)
@@ -825,6 +827,9 @@ impl Client {
                 heading,
             }),
             Message::Hold { on, at } => self.player_events.push_back(PlayerEvent::Hold { on, at }),
+            Message::Controls { off } => {
+                self.player_events.push_back(PlayerEvent::Controls { off })
+            }
             Message::Population { peds, vehicles } => self
                 .player_events
                 .push_back(PlayerEvent::Population { peds, vehicles }),

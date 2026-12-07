@@ -92,6 +92,8 @@ int MpGameMountHandle(void);
 // there, once a frame.
 void MpGameLocalHold(int on);
 void MpGameHoldFrame(void);
+// What the local player can't do for now (MP_CONTROL_*'s bits): the pad's key for it is emptied.
+void MpGameControls(int off);
 // Whether the game makes its own people on foot, and its own traffic and parked cars. The ones it has go when it
 // no longer makes them; the players and the server's vehicles (keep: their handles, count of them) stay.
 // MpGamePopulationFrame keeps it so, once a frame.
