@@ -148,6 +148,34 @@ A server sends scripts and files to the player. A hostile server is as real a th
 - What a client script may do is listed by the API, and anything sensitive (screenshots, the clipboard, opening a
   link) asks the player.
 
+## The launcher, the directory, and what gets installed
+
+The launcher installs a program on a player's machine and starts it: that is the most anybody could ask of us,
+so it is what is guarded hardest (mp/launcher/core, tested in its `tests/launcher.rs`).
+
+- **What is installed is what the release key signed, and nothing else.** A release's manifest names each
+  archive's size and SHA-256 and is signed (ed25519); the launcher holds the public half. The signature is checked
+  before anything is downloaded, the archive's size as it comes (one byte more than was said ends the download) and
+  its hash after. Where the files are, who serves them and what is on the wire in between don't enter into it.
+- **Never backwards.** A release that isn't newer than what is installed isn't an update: an old signed release
+  can't be served again to bring back a hole that was closed.
+- **The directory decides nothing.** It says which address to go to; the connection to that server is the game's
+  own, with its own handshake and encryption, and the server still checks everything a player sends. A directory
+  that lied could send players to the wrong server, which could then do to them what any server can: see
+  [What reaches the client's machine](#what-reaches-the-clients-machine).
+- **What the directory shows is somebody's text.** Titles, lines, descriptions, tags and authors are bounded and
+  have no control characters, and the launcher's page puts every one of them through an escape before it is shown:
+  a game called `<img onerror=…>` is shown as those letters (checked with such a game). A picture is a PNG or a
+  JPEG by its first bytes and of a bounded size, served back with its own type.
+- **A game is its key's.** The directory keeps the key's hash; changing, picturing, removing and announcing a game
+  take the key, and each is refused without it (mp/directory/tests). A key that leaks lets somebody announce a
+  server as that game: the maker removes the game and makes it again.
+- **Known gaps**: the directory is told an address and a count and believes them once the key holds, so a maker
+  can inflate their own game's players or point it at an address that isn't theirs (players' launchers would try to
+  reach it: a few datagrams each); the release key is one key in one file, with no second signature and no way to
+  retire it but a new launcher; the launcher's page allows any content security policy (it loads nothing but its
+  own files and the directory's pictures, but nothing enforces that).
+
 ## How it's kept honest
 
 - The load bots have a hostile mode: they send what a cheat would (teleports, speed, impossible hits, floods,
