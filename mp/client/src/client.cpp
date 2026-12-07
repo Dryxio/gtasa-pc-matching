@@ -156,7 +156,87 @@ std::unordered_map<uint16_t, RemoteView> views;
 std::vector<MpRemoteVehicle> remoteVehicles(1024);
 std::unordered_map<uint32_t, VehicleView> vehicles;
 std::unordered_map<int, uint32_t> vehicleIdByHandle;
-unsigned controlsOff = 0;  // what the server says the player can't do: MP_CONTROL_*
+unsigned controlsOff = 0;
+
+// The ghosts the server gave: a recorded drive each, shown at the moment of the server's clock it is at.
+struct GhostFrame {
+    uint32_t at;  // ms from the recording's start
+    float position[3];
+    float rotation[4];
+};
+struct Ghost {
+    uint16_t model;
+    uint32_t startAt;  // the recording's time 0, on the server's clock
+    std::vector<GhostFrame> frames;
+    size_t cursor;
+};
+std::map<int, Ghost> ghosts;
+
+// Takes the ghosts that came and puts each where its recording says it is now.
+void ShowGhosts()
+{
+    static std::vector<uint8_t> data(18000 * 24);
+    uint8_t id = 0;
+    uint16_t model = 0;
+    uint32_t startAt = 0;
+    size_t length = 0;
+    while (mp_core_client_poll_ghost(client, &id, &model, &startAt, data.data(), data.size(), &length)) {
+        MpGameGhostRemove(id);
+        ghosts.erase(id);
+        if (length < 24)
+            continue;
+        Ghost &ghost = ghosts[id];
+        ghost.model = model;
+        ghost.startAt = startAt;
+        ghost.cursor = 0;
+        for (size_t at = 0; at + 24 <= length; at += 24) {
+            GhostFrame frame;
+            int16_t packed[4];
+            memcpy(&frame.at, &data[at], 4);
+            memcpy(frame.position, &data[at + 4], 12);
+            memcpy(packed, &data[at + 16], 8);
+            for (int i = 0; i < 4; i++)
+                frame.rotation[i] = packed[i] / 32767.0f;
+            ghost.frames.push_back(frame);
+        }
+        fprintf(stderr, "mp: ghost %u: %u frames, %.1f s\n", (unsigned)id, (unsigned)ghost.frames.size(),
+                ghost.frames.back().at / 1000.0);
+    }
+    int64_t clock = mp_core_client_server_time_ms(client);
+    if (clock < 0)
+        return;
+    for (auto &entry : ghosts) {
+        Ghost &ghost = entry.second;
+        const std::vector<GhostFrame> &frames = ghost.frames;
+        int64_t elapsed = (int32_t)((uint32_t)clock - ghost.startAt);
+        if (elapsed < 0)
+            elapsed = 0;  // waits on its line
+        while (ghost.cursor > 0 && frames[ghost.cursor].at > elapsed)
+            ghost.cursor--;
+        while (ghost.cursor + 1 < frames.size() && frames[ghost.cursor + 1].at <= elapsed)
+            ghost.cursor++;
+        const GhostFrame &from = frames[ghost.cursor];
+        const GhostFrame &to = frames[ghost.cursor + 1 < frames.size() ? ghost.cursor + 1 : ghost.cursor];
+        float amount = to.at > from.at ? (float)(elapsed - from.at) / (float)(to.at - from.at) : 0.0f;
+        amount = amount < 0.0f ? 0.0f : amount > 1.0f ? 1.0f : amount;
+        float position[3], rotation[4];
+        for (int i = 0; i < 3; i++)
+            position[i] = from.position[i] + (to.position[i] - from.position[i]) * amount;
+        // the shorter way round between the two rotations
+        float dot = 0.0f;
+        for (int i = 0; i < 4; i++)
+            dot += from.rotation[i] * to.rotation[i];
+        float length2 = 0.0f;
+        for (int i = 0; i < 4; i++) {
+            rotation[i] = from.rotation[i] + ((dot < 0.0f ? -to.rotation[i] : to.rotation[i]) - from.rotation[i]) * amount;
+            length2 += rotation[i] * rotation[i];
+        }
+        float scale = length2 > 0.0f ? 1.0f / std::sqrt(length2) : 1.0f;
+        for (int i = 0; i < 4; i++)
+            rotation[i] *= scale;
+        MpGameGhost(entry.first, ghost.model, position, rotation);
+    }
+}  // what the server says the player can't do: MP_CONTROL_*
 // vehicles asked to be registered, until the server answers: the token by handle, and back
 struct Asked {
     uint32_t token;
@@ -1215,6 +1295,7 @@ void MpClientFrame(void)
             else
                 MpScriptTell(name, data, length);
         }
+        ShowGhosts();
         // what the scripts say to the gamemode
         char said[1024];
         while (MpScriptTakeSent(name, sizeof(name), said, sizeof(said)))
@@ -1416,6 +1497,9 @@ void MpClientStop(void)
         HideRemote(entry.second);
     views.clear();
     MpGameSetOnline(0);
+    for (auto &entry : ghosts)
+        MpGameGhostRemove(entry.first);
+    ghosts.clear();
     // the vehicles made here for the world go with the connection; the game's own stay
     for (auto &entry : vehicles) {
         if (entry.second.handle >= 0 && !entry.second.owned)

@@ -4,7 +4,7 @@
 use crate::wire::{Reader, WireError, WireResult, Writer};
 
 /// Checked in the handshake: a client built from another version of this file is refused.
-pub const PROTOCOL_VERSION: u32 = 18;
+pub const PROTOCOL_VERSION: u32 = 19;
 /// The largest datagram either side sends, which fits any path's MTU.
 pub const MAX_DATAGRAM: usize = 1200;
 /// Server ticks, and the most a client sends its own state, a second.
@@ -763,6 +763,18 @@ pub enum Message {
     /// server to client: whether the client's game makes its own people on foot (`peds`) and its own traffic and
     /// parked cars (`vehicles`). Those it has go when it no longer makes them.
     Population { peds: bool, vehicles: bool },
+    /// server to client: a part of a ghost, for this client alone: a vehicle of that `model` that nothing touches,
+    /// shown where a recorded drive was (`GHOST_FRAME` bytes a frame: its time in ms, its place, its rotation),
+    /// the recording's time 0 being `start_at` on the server's clock. By a number of the gamemode's; `parts` 0
+    /// takes it away.
+    Ghost {
+        id: u8,
+        model: u16,
+        start_at: u32,
+        part: u16,
+        parts: u16,
+        bytes: Vec<u8>,
+    },
     /// server to client: what the client's player can't do for now (`controls`' bits): its game doesn't take the
     /// key. A game that does it anyway is the gamemode's to see (the player's state says where it is).
     Controls { off: u8 },
@@ -861,6 +873,13 @@ const TYPE_POPULATION: u8 = 46;
 const TYPE_SIGNAL: u8 = 47;
 // 48 to 59 are the vehicles' branch's to take
 const TYPE_CONTROLS: u8 = 60;
+const TYPE_GHOST: u8 = 61;
+
+/// A frame of a recorded drive: u32 time (ms), 3 f32 place, 4 i16 rotation (a unit quaternion's x, y, z, w by
+/// 32767), little-endian.
+pub const GHOST_FRAME: usize = 24;
+/// The most frames a recording holds: a quarter of an hour at twenty a second.
+pub const MAX_GHOST_FRAMES: usize = 18_000;
 
 /// `Message::Controls::off`: what a player can't do.
 pub mod controls {
@@ -941,6 +960,7 @@ impl Message {
             Message::Population { .. } => TYPE_POPULATION,
             Message::Signal { .. } => TYPE_SIGNAL,
             Message::Controls { .. } => TYPE_CONTROLS,
+            Message::Ghost { .. } => TYPE_GHOST,
             Message::Scores { .. } => TYPE_SCORES,
         }
     }
@@ -1111,6 +1131,23 @@ impl Message {
                 writer.u32(*at);
             }
             Message::Controls { off } => writer.u8(*off),
+            Message::Ghost {
+                id,
+                model,
+                start_at,
+                part,
+                parts,
+                bytes,
+            } => {
+                writer.u8(*id);
+                writer.u16(*model);
+                writer.u32(*start_at);
+                writer.u16(*part);
+                writer.u16(*parts);
+                let bytes = &bytes[..bytes.len().min(MAX_SCRIPT_PART)];
+                writer.u16(bytes.len() as u16);
+                writer.bytes(bytes);
+            }
             Message::Population { peds, vehicles } => {
                 writer.u8(*peds as u8 | (*vehicles as u8) << 1);
             }
@@ -1375,6 +1412,25 @@ impl Message {
                 }
             }
             TYPE_CONTROLS => Message::Controls { off: reader.u8()? },
+            TYPE_GHOST => {
+                let id = reader.u8()?;
+                let model = reader.u16()?;
+                let start_at = reader.u32()?;
+                let part = reader.u16()?;
+                let parts = reader.u16()?;
+                let length = reader.u16()? as usize;
+                if length > MAX_SCRIPT_PART || (parts != 0 && part >= parts) || parts > 1000 {
+                    return Err(WireError::Invalid);
+                }
+                Message::Ghost {
+                    id,
+                    model,
+                    start_at,
+                    part,
+                    parts,
+                    bytes: reader.bytes(length)?.to_vec(),
+                }
+            }
             TYPE_SIGNAL => {
                 let name = reader.short_string()?;
                 let length = reader.u16()? as usize;
@@ -1764,6 +1820,14 @@ mod tests {
         round_trip(Message::Hold {
             on: true,
             at: 123456,
+        });
+        round_trip(Message::Ghost {
+            id: 1,
+            model: 560,
+            start_at: 99_000,
+            part: 0,
+            parts: 2,
+            bytes: vec![7; GHOST_FRAME],
         });
         round_trip(Message::Controls {
             off: controls::EXIT_VEHICLE,

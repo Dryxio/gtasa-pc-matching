@@ -702,6 +702,40 @@ pub unsafe extern "C" fn mp_core_client_poll_script(
     1
 }
 
+/// The next ghost that came whole, and 1; or 0 when there is none: its number, its model, when its time 0 is on the
+/// server's clock, and its frames (24 bytes each: u32 ms, 3 f32 place, 4 i16 rotation by 32767), `data_size` bytes
+/// of them at most; `length` is how many bytes were written, 0 when the ghost of that number goes.
+///
+/// # Safety
+/// As `mp_core_client_free`; `data` points to `data_size` bytes, the others to one value each.
+#[no_mangle]
+pub unsafe extern "C" fn mp_core_client_poll_ghost(
+    client: *mut Client,
+    id: *mut u8,
+    model: *mut u16,
+    start_at: *mut u32,
+    data: *mut u8,
+    data_size: usize,
+    length: *mut usize,
+) -> i32 {
+    let Some(client) = client.as_mut() else {
+        return 0;
+    };
+    if id.is_null() || model.is_null() || start_at.is_null() || data.is_null() || length.is_null() {
+        return 0;
+    }
+    let Some((number, what, at, frames)) = client.poll_ghost() else {
+        return 0;
+    };
+    *id = number;
+    *model = what;
+    *start_at = at;
+    let count = frames.len().min(data_size);
+    std::ptr::copy_nonoverlapping(frames.as_ptr(), data, count);
+    *length = count;
+    1
+}
+
 /// Asks the server for this client's player to look like that (a ped's model).
 ///
 /// # Safety

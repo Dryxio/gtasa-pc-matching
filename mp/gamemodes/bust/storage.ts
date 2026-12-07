@@ -27,9 +27,19 @@ database.exec(`
   create index if not exists trial_runs_best on trial_runs (course, version, player, time_ms);
 `);
 
+// the drive of a run, to be shown as a ghost (the server's `record`): kept for a player's best only
+const columns = database.prepare("pragma table_info(trial_runs)").all() as { name: string }[];
+if (!columns.some((column) => column.name === "ghost")) database.exec("alter table trial_runs add column ghost text");
+
 const insert = database.prepare(
   "insert into trial_runs (course, version, player, time_ms, splits, finished_at) values (?, ?, ?, ?, ?, ?)",
 );
+const forgetGhosts = database.prepare("update trial_runs set ghost = null where course = ? and version = ? and player = ?");
+const keepGhost = database.prepare("update trial_runs set ghost = ? where id = ?");
+const bestGhost = database.prepare(`
+  select ghost from trial_runs where course = ? and version = ? and player = ? and ghost is not null
+  order by time_ms limit 1
+`);
 const best = database.prepare(
   "select player, time_ms, splits from trial_runs where course = ? and version = ? and player = ? order by time_ms limit 1",
 );
@@ -47,8 +57,19 @@ type Row = { player: string; time_ms: number; splits?: string };
 const run = (row: Row): Run => ({ player: row.player, timeMs: row.time_ms, splits: JSON.parse(row.splits ?? "[]") });
 
 export const storage = {
-  save(course: string, version: number, player: string, timeMs: number, splits: number[]) {
-    insert.run(course, version, player, Math.round(timeMs), JSON.stringify(splits.map(Math.round)), Date.now());
+  /** Keeps a run, and gives its number. */
+  save(course: string, version: number, player: string, timeMs: number, splits: number[]): number {
+    const done = insert.run(course, version, player, Math.round(timeMs), JSON.stringify(splits.map(Math.round)), Date.now());
+    return Number(done.lastInsertRowid);
+  },
+  /** Keeps the drive of a run (the player's best): the ones of its slower runs are forgotten. */
+  saveGhost(run: number, course: string, version: number, player: string, ghost: string) {
+    forgetGhosts.run(course, version, player);
+    keepGhost.run(ghost, run);
+  },
+  /** The drive of the player's best run of the course, if it was kept. */
+  ghost(course: string, version: number, player: string): string | undefined {
+    return (bestGhost.get(course, version, player) as { ghost: string } | undefined)?.ghost;
   },
   /** The player's fastest run of the course, if it has one. */
   best(course: string, version: number, player: string): Run | undefined {

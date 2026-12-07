@@ -210,6 +210,10 @@ pub struct Client {
     /// the gamemode's display scripts as their parts come, and what is ready for the game: a script whole (kind 1),
     /// something told to the scripts (2), or all of them forgotten (0)
     script_parts: std::collections::HashMap<String, Vec<Option<Vec<u8>>>>,
+    /// the ghosts being received, by their number, and those whole, not taken yet: number, model, when its time 0
+    /// is on the server's clock, its frames (none: it goes)
+    ghost_parts: std::collections::HashMap<u8, Vec<Option<Vec<u8>>>>,
+    ghosts: VecDeque<(u8, u16, u32, Vec<u8>)>,
     scripts: VecDeque<(u8, String, Vec<u8>)>,
     /// reliable messages asked for before the connection was up
     waiting: Vec<Message>,
@@ -254,6 +258,8 @@ impl Client {
             player_events: VecDeque::new(),
             chat: VecDeque::new(),
             script_parts: Default::default(),
+            ghost_parts: Default::default(),
+            ghosts: VecDeque::new(),
             scripts: VecDeque::new(),
             waiting: Vec::new(),
             stats: ClientStats::default(),
@@ -357,6 +363,12 @@ impl Client {
         if !text.is_empty() {
             self.send_reliable(Message::Chat { player_id: 0, text });
         }
+    }
+
+    /// The next ghost that came whole: its number, its model, when its time 0 is on the server's clock, and its
+    /// frames (`proto::GHOST_FRAME` bytes each); no frames: the ghost of that number goes.
+    pub fn poll_ghost(&mut self) -> Option<(u8, u16, u32, Vec<u8>)> {
+        self.ghosts.pop_front()
     }
 
     /// Says something to the gamemode, from one of its display scripts: a name and what it says (JSON).
@@ -801,6 +813,30 @@ impl Client {
                         let whole = known.drain(..).flatten().flatten().collect();
                         self.script_parts.remove(&name);
                         self.scripts.push_back((1, name, whole));
+                    }
+                }
+            }
+            Message::Ghost {
+                id,
+                model,
+                start_at,
+                part,
+                parts,
+                bytes,
+            } => {
+                if parts == 0 {
+                    self.ghost_parts.remove(&id);
+                    self.ghosts.push_back((id, 0, 0, Vec::new()));
+                } else {
+                    let known = self.ghost_parts.entry(id).or_default();
+                    if known.len() != parts as usize {
+                        *known = vec![None; parts as usize];
+                    }
+                    known[part as usize] = Some(bytes);
+                    if known.iter().all(Option::is_some) {
+                        let whole = known.drain(..).flatten().flatten().collect();
+                        self.ghost_parts.remove(&id);
+                        self.ghosts.push_back((id, model, start_at, whole));
                     }
                 }
             }

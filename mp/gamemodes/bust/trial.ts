@@ -42,6 +42,8 @@ if (process.env.BUST_DEV) {
 const sessions = new Map<number, Session>();
 /** the one mark a player in a trial is shown: its next checkpoint */
 const NEXT = 1;
+// the number of the ghost: the player's best drive of the course
+const GHOST = 0;
 /** a world of its own for each player in a trial */
 const worldOf = (player: Player) => 1000 + player.id;
 
@@ -103,8 +105,13 @@ async function start(player: Player, session: Session) {
   await player.setControls({ exitVehicle: false, enterVehicle: false });
   await showNext(player, session);
   if (sessions.get(player.id) !== session || session.attempt !== attempt) return;
+  // its drive is recorded from here: a best is shown again as a ghost
+  await player.record();
   // the car is let go at a moment of the server's clock, the same in the player's game whatever its ping
   session.startedAt = await player.release(course.countdownMs);
+  const ghost = storage.ghost(course.id, course.version, player.name);
+  if (ghost) player.showGhost(GHOST, course.model, ghost, session.startedAt);
+  else player.hideGhost(GHOST);
   session.state = "countdown";
   player.watch(0, course.checkpoints[0], course.radius);
   // its screen (hud.ts) counts down to that moment and runs the clock from it
@@ -143,6 +150,7 @@ export async function leave(player: Player, putBack = true) {
   player.unwatch();
   player.unmark(NEXT);
   player.tell("trial:off");
+  player.hideGhost(GHOST);
   await player.release();
   await player.dismount();
   await player.setWorld(0);
@@ -174,7 +182,14 @@ server.on("playerReached", (player, id, time) => {
   player.unmark(NEXT);
   player.hold();
   const previous = session.best;
-  storage.save(course.id, course.version, player.name, elapsed, session.splits);
+  const run = storage.save(course.id, course.version, player.name, elapsed, session.splits);
+  // a best's drive is kept, to race against next time
+  if (!previous || elapsed < previous.timeMs) {
+    const { id: courseId, version } = course;
+    player.stopRecording(session.startedAt).then((drive) => {
+      if (drive) storage.saveGhost(run, courseId, version, player.name, drive);
+    }, () => {});
+  }
   const rank = storage.rank(course.id, course.version, Math.min(elapsed, previous?.timeMs ?? elapsed));
   const won = medal(course, elapsed);
   player.tell("trial:finish", {

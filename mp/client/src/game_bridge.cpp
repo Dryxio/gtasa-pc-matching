@@ -3235,6 +3235,72 @@ extern "C" void MpGamePadHook(CControllerState *state);
 
 static int controlsOff;
 
+// The ghosts: the vehicle of each, by the server's number, and how opaque each is drawn (CVehicle::UpdateClumpAlpha
+// asks, Vehicles/Vehicle.cpp).
+static std::map<int, int> ghostHandles;
+static std::map<CVehicle *, int> ghostAlpha;
+
+bool MpGameGhostAlphaHook(CVehicle *vehicle, int *alpha)
+{
+    if (ghostAlpha.empty())
+        return false;
+    std::map<CVehicle *, int>::iterator found = ghostAlpha.find(vehicle);
+    if (found == ghostAlpha.end())
+        return false;
+    *alpha = found->second;
+    return true;
+}
+
+void MpGameGhostRemove(int id)
+{
+    std::map<int, int>::iterator known = ghostHandles.find(id);
+    if (known == ghostHandles.end())
+        return;
+    CVehicle *vehicle = VehicleAt(known->second);
+    if (vehicle != NULL) {
+        ghostAlpha.erase(vehicle);
+        MpGameVehicleRemove(known->second);
+    }
+    ghostHandles.erase(known);
+}
+
+void MpGameGhost(int id, uint16_t model, const float *position, const float *rotation)
+{
+    MpVehicleState state = {};
+    memcpy(state.position, position, sizeof(state.position));
+    memcpy(state.rotation, rotation, sizeof(state.rotation));
+    state.health = 1000;
+    state.colours[0] = state.colours[1] = 7;  // the game's blue
+    std::map<int, int>::iterator known = ghostHandles.find(id);
+    CVehicle *vehicle = known == ghostHandles.end() ? NULL : VehicleAt(known->second);
+    if (vehicle != NULL && vehicle->GetModelIndex() != model) {
+        MpGameGhostRemove(id);
+        vehicle = NULL;
+    }
+    if (vehicle == NULL) {
+        int handle = MpGameVehicleCreate(model, &state);
+        vehicle = VehicleAt(handle);
+        if (vehicle == NULL)
+            return;
+        ghostHandles[id] = handle;
+        // nothing touches it, nobody gets into it, nothing damages it (MpGameVehicleCreate's proofs)
+        vehicle->SetUsesCollision(false);
+        vehicle->SetCarDoorLocks(CARLOCK_LOCKED);
+        fprintf(stderr, "mp: ghost %d, model %u\n", id, (unsigned)model);
+    }
+    PlaceVehicle(vehicle, &state);
+    // as BUST's on MTA: nearly gone when the player is on it, so that it never hides the road
+    int alpha = 210;
+    CPlayerPed *player = FindPlayerPed();
+    if (player != NULL) {
+        float distance = (player->GetPosition() - vehicle->GetPosition()).Magnitude();
+        float blend = (distance - 2.5f) / (18.0f - 2.5f);
+        blend = blend < 0.0f ? 0.0f : blend > 1.0f ? 1.0f : blend;
+        alpha = (int)(25.0f + (210.0f - 25.0f) * blend + 0.5f);
+    }
+    ghostAlpha[vehicle] = alpha;
+}
+
 void MpGameControls(int off)
 {
     controlsOff = off;

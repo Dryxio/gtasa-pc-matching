@@ -170,6 +170,28 @@ export class Player {
   setPopulation(population: { peds?: boolean; vehicles?: boolean }) {
     return call("setPopulation", { player: this.id, ...population });
   }
+  /** Starts recording its drive in the vehicle it was given: `stopRecording` gives the recording. */
+  record() {
+    return call("record", { player: this.id, on: true });
+  }
+  /**
+   * Ends the recording and gives it as text (to keep, and to show with `showGhost`): where the vehicle was, twenty
+   * times a second, its times counted from `since` on the server's clock (a run's start).
+   */
+  stopRecording(since = 0): Promise<string> {
+    return call("record", { player: this.id, on: false, since: Math.round(since) }) as Promise<string>;
+  }
+  /**
+   * Shows it, and nobody else, a ghost by a number of yours: a vehicle of that model that nothing touches, driven
+   * as the recording says, the recording's time 0 being `startAt` on the server's clock.
+   */
+  showGhost(id: number, model: number, recording: string, startAt: number) {
+    return call("ghost", { player: this.id, id, model, recording, startAt: Math.round(startAt) });
+  }
+  /** Takes a ghost away. */
+  hideGhost(id: number) {
+    return call("ghost", { player: this.id, id });
+  }
   /**
    * What it can do: get out of the vehicle it is in, get into one (both, unless said; each call says them all).
    * `player.setControls({ exitVehicle: false })` keeps it at the wheel.

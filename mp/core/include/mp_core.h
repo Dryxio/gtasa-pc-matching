@@ -300,6 +300,12 @@ size_t mp_core_client_scores(const MpCoreClient *client, MpScore *rows, size_t c
 // JSON). data is given data_size bytes at most, a 0 after them; length is how many were written.
 int32_t mp_core_client_poll_script(MpCoreClient *client, int32_t *kind, char *name, size_t name_size, char *data,
                                    size_t data_size, size_t *length);
+// The next ghost that came whole, and 1; or 0 when there is none: the gamemode's number for it, its model, when its
+// time 0 is on the server's clock, and its frames (24 bytes each, little-endian: uint32 ms, 3 float place, 4 int16
+// rotation, a unit quaternion's x, y, z, w by 32767), data_size bytes at most. length is how many bytes were
+// written: 0 when the ghost of that number goes.
+int32_t mp_core_client_poll_ghost(MpCoreClient *client, uint8_t *id, uint16_t *model, uint32_t *start_at,
+                                  uint8_t *data, size_t data_size, size_t *length);
 // Says something to the gamemode from one of its display scripts: a name (60 letters at most) and length bytes of
 // JSON (1000 at most). The server passes on a few a second.
 void mp_core_client_signal(MpCoreClient *client, const char *name, const uint8_t *data, size_t length);

@@ -3,9 +3,12 @@
 
 use std::time::{Duration, Instant};
 
-use sao_core::proto::{mark, Message, PlayerState, VEHICLE_MODELS};
+use sao_core::proto::{
+    mark, Message, PlayerState, VehicleState, GHOST_FRAME, MAX_GHOST_FRAMES, MAX_SCRIPT_PART,
+    VEHICLE_MODELS,
+};
 
-use crate::{distance, Player, Server};
+use crate::{distance, is_before, Player, Server};
 
 /// How far from where it is held a player's sample may be and still be taken.
 pub(crate) const HELD_SLACK: f32 = 3.0;
@@ -289,6 +292,116 @@ impl Server {
             toward,
             size,
         });
+        Ok(())
+    }
+}
+
+/// Adds where the vehicle the player was given is to the drive being recorded, twenty times a second at most.
+pub(crate) fn record_frame(player: &mut Player, state: &VehicleState, time_ms: u32) {
+    let Some(frames) = player.recording.as_mut() else {
+        return;
+    };
+    if frames.len() >= MAX_GHOST_FRAMES * GHOST_FRAME {
+        return;
+    }
+    if let Some(last) = frames.rchunks_exact(GHOST_FRAME).next() {
+        let last = u32::from_le_bytes([last[0], last[1], last[2], last[3]]);
+        if time_ms.wrapping_sub(last) < 50 || is_before(time_ms, last) {
+            return;
+        }
+    }
+    frames.extend_from_slice(&time_ms.to_le_bytes());
+    for value in state.position {
+        frames.extend_from_slice(&value.to_le_bytes());
+    }
+    for value in state.rotation {
+        let packed = (value.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+        frames.extend_from_slice(&packed.to_le_bytes());
+    }
+}
+
+impl Server {
+    /// Starts recording the player's drive in the vehicle it was given, or ends it: the recording is given back
+    /// as text (hexadecimal), its times counted from `since` on the server's clock (what came before is left out).
+    pub(crate) fn record(
+        &mut self,
+        player_id: u16,
+        on: bool,
+        since: u32,
+    ) -> Result<String, String> {
+        let Some(player) = self.player_by_id(player_id) else {
+            return Err("no such player".into());
+        };
+        if on {
+            player.recording = Some(Vec::new());
+            return Ok(String::new());
+        }
+        let frames = player.recording.take().unwrap_or_default();
+        let mut text = String::with_capacity(frames.len() * 2);
+        for frame in frames.chunks_exact(GHOST_FRAME) {
+            let at = u32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]]);
+            if is_before(at, since) {
+                continue;
+            }
+            let from = at.wrapping_sub(since).to_le_bytes();
+            for byte in from.iter().chain(&frame[4..]) {
+                text.push_str(&format!("{byte:02x}"));
+            }
+        }
+        Ok(text)
+    }
+
+    /// Shows the player a ghost, by a number of the gamemode's: a vehicle of that model that nothing touches, where
+    /// the recording (`record`'s text) says, its time 0 at `start_at` on the server's clock. No recording: it goes.
+    pub(crate) fn ghost(
+        &mut self,
+        player_id: u16,
+        id: u8,
+        model: u16,
+        recording: &str,
+        start_at: u32,
+    ) -> Result<(), String> {
+        let text = recording.as_bytes();
+        if text.len() % (GHOST_FRAME * 2) != 0 || text.len() > MAX_GHOST_FRAMES * GHOST_FRAME * 2 {
+            return Err("`recording` isn't what record gave".into());
+        }
+        let digit = |byte: u8| (byte as char).to_digit(16).map(|digit| digit as u8);
+        let mut frames = Vec::with_capacity(text.len() / 2);
+        for pair in text.chunks_exact(2) {
+            match (digit(pair[0]), digit(pair[1])) {
+                (Some(high), Some(low)) => frames.push(high << 4 | low),
+                _ => return Err("`recording` isn't what record gave".into()),
+            }
+        }
+        if !frames.is_empty() && !(400..=611).contains(&model) {
+            return Err("`model` is a vehicle's, 400 to 611".into());
+        }
+        let Some(player) = self.player_by_id(player_id) else {
+            return Err("no such player".into());
+        };
+        // whole frames in each part
+        let size = MAX_SCRIPT_PART / GHOST_FRAME * GHOST_FRAME;
+        let chunks: Vec<&[u8]> = frames.chunks(size).collect();
+        if chunks.is_empty() {
+            player.connection.queue_reliable(&Message::Ghost {
+                id,
+                model: 0,
+                start_at: 0,
+                part: 0,
+                parts: 0,
+                bytes: Vec::new(),
+            });
+        }
+        for (part, bytes) in chunks.iter().enumerate() {
+            player.connection.queue_reliable(&Message::Ghost {
+                id,
+                model,
+                start_at,
+                part: part as u16,
+                parts: chunks.len() as u16,
+                bytes: bytes.to_vec(),
+            });
+        }
         Ok(())
     }
 }

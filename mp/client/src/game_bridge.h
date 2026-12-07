@@ -92,6 +92,10 @@ int MpGameMountHandle(void);
 // there, once a frame.
 void MpGameLocalHold(int on);
 void MpGameHoldFrame(void);
+// A ghost, by the server's number for it: a vehicle of that model that nothing touches and nobody gets into, put
+// at that place with that rotation (a unit quaternion) each frame; it fades when the local player is close.
+void MpGameGhost(int id, uint16_t model, const float *position, const float *rotation);
+void MpGameGhostRemove(int id);
 // What the local player can't do for now (MP_CONTROL_*'s bits): the pad's key for it is emptied.
 void MpGameControls(int off);
 // Whether the game makes its own people on foot, and its own traffic and parked cars. The ones it has go when it

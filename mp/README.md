@@ -59,6 +59,7 @@ This folder is not part of the upstream project (Almamu/gtasa-pc-matching). It l
 | `src/Game/Weapons/Explosion.cpp` | the top of `CExplosion::AddExplosion` | `MpGameExplosionAdded()`: where the local player's grenade, charge, rocket or molotov went off is told to the server |
 | `port/linux/platform/window_sdl2.cpp` | the events' loop: `SDL_KEYDOWN`/`SDL_KEYUP`, `SDL_MOUSEMOTION`, new `SDL_MOUSEBUTTON*`, `SDL_MOUSEWHEEL` | `MpClientKey()`, `MpClientMouse()`, `MpClientMouseButton()`, `MpClientWheel()`: the display scripts' keys and mouse |
 | `port/linux/platform/window_sdl2.cpp` | `UpdateRelativeMouse`, `PortWindowGetMouseState` | `MpClientPointing()`: the pointer is free and shown while a script's menu is open |
+| `src/Game/Vehicles/Vehicle.cpp` | the top of `CVehicle::UpdateClumpAlpha` | `MpGameGhostAlphaHook()`: a ghost is as opaque as the multiplayer says, not faded by the game |
 | `src/Game/Vehicles/cargen.cpp` | the top of `CTheCarGenerators::Process` | `MpGameNoParkedCars()`: no parked car is made while the server wants no vehicles of the game's own (`setPopulation`) |
 | `src/Game/Task/TaskBasic.cpp` | `CTaskComplexOnFire::ComputeFireDamage` | `MpGameFireHook()`: the local player burns in its own game, and the server is told whose fire it is |
 | `src/Game/Task/TaskAttack.cpp` | `CTaskSimpleGangDriveBy::ProcessPed` | a player leaning out of a window can be shot (`bTestForShotInVehicle`), as the game's other peds are; the game leaves its player out |
@@ -232,6 +233,14 @@ server.command("heal", (player) => { player.setHealth(100); return "healed"; }, 
   medal and the rank.
 - **A gamemode's code runs on the server's machine with its owner's rights**: it is the owner's own program, as the
   server is. What it sends to the players' games is another matter: see below.
+- **Ghosts** (protocol 19): `player.record()` records the drive of the vehicle the server gave a player (as its
+  game says it, on the server's clock, twenty frames a second, a quarter of an hour at most);
+  `player.stopRecording(since)` gives it as text to keep; `player.showGhost(id, model, recording, startAt)` shows
+  that player alone a vehicle that nothing touches, driven as the recording says from that moment of the server's
+  clock, nearly gone when the player is on it. BUST's time trial keeps the drive of a player's best and races it
+  again. Known gaps: a ghost's wheels don't turn or steer and it has no driver; its place and rotation only (no
+  damage, lights, doors); the player's own best only (no other player's, no official one); a recording is hexadecimal
+  text, 48 letters a frame (about 60 kB a minute).
 - **What a player can do** (protocol 18): `player.setControls({ exitVehicle, enterVehicle })` empties the key
   that gets it out of, or into, a vehicle (both allowed unless said). BUST's time trial keeps the player at the
   wheel; a game that got out all the same (a modified one, a car on fire) is seen on foot by the gamemode for a

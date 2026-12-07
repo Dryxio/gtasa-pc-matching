@@ -415,6 +415,9 @@ struct Player {
     ammunition: Vec<(u8, u32)>,
     hits_this_second: u32,
     chat_times: Vec<Instant>,
+    /// the drive being recorded for the gamemode (worlds.rs's `record`): the frames of the vehicle it was given,
+    /// as its game says them, stamped on the server's clock
+    recording: Option<Vec<u8>>,
     /// when its display scripts last said something to the gamemode: a few a second, the rest is dropped
     signal_times: Vec<Instant>,
     projectiles_this_second: u32,
@@ -1108,6 +1111,7 @@ impl Server {
                 hits_this_second: 0,
                 chat_times: Vec::new(),
                 signal_times: Vec::new(),
+                recording: None,
                 world: 0,
                 held: None,
                 watches: Vec::new(),
@@ -1345,6 +1349,9 @@ impl Server {
                                 };
                                 vehicle.stamped_by = player.id;
                                 vehicle.when = now;
+                                if vehicle.given == player.id {
+                                    worlds::record_frame(player, &vehicle.state, vehicle.time_ms);
+                                }
                             }
                             Err(found) => violation = Some(found),
                         }

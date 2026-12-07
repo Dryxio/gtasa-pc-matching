@@ -187,6 +187,20 @@ export interface Calls {
     name: string;
     source: string;
   };
+  /** Starts recording a player's drive in the vehicle the server gave it (on true, the default), or ends it (on false) and answers with the recording as text: where the vehicle was, twenty times a second, its times counted from since on the server's clock (ms; what came before is left out). A quarter of an hour at most. What the ghost call shows. */
+  record: {
+    player: number;
+    on?: boolean;
+    since?: number;
+  };
+  /** Shows a player, and nobody else, a ghost by a number of the gamemode's (0 to 255): a vehicle of that model that nothing touches, driven as a recording says (the record call's text), the recording's time 0 being startAt on the server's clock (ms). It fades when the player is close. With no recording, the ghost of that number goes. */
+  ghost: {
+    player: number;
+    id: number;
+    model?: number;
+    recording?: string;
+    startAt?: number;
+  };
   /** What a player can do: get out of the vehicle it is in (exitVehicle), get into one (enterVehicle). Both true unless said; each call says them all anew. Its game no longer takes the key; a modified game could still do it, which the gamemode sees in the player's state (its vehicle). */
   setControls: {
     player: number;

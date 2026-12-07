@@ -26,7 +26,7 @@ use sao_core::proto::{
 use crate::{weapon, Server, EVERYBODY};
 
 /// Every call a gamemode can make, as mp/schema/api.json names them (a test holds the two together).
-pub const CALLS: [&str; 25] = [
+pub const CALLS: [&str; 27] = [
     "hello",
     "message",
     "giveWeapon",
@@ -52,6 +52,8 @@ pub const CALLS: [&str; 25] = [
     "tell",
     "setPopulation",
     "setControls",
+    "record",
+    "ghost",
 ];
 
 /// Every event a gamemode is told, as mp/schema/api.json names them.
@@ -650,6 +652,29 @@ impl Server {
                         data,
                     },
                 ));
+            }
+            "record" => {
+                let id = player(self)?;
+                let on = call.get("on").and_then(Value::as_bool).unwrap_or(true);
+                let since = match call.get("since") {
+                    None | Some(Value::Null) => 0,
+                    Some(_) => whole(call, "since", 0, u32::MAX as i64)? as u32,
+                };
+                return Ok(json!(self.record(id, on, since)?));
+            }
+            "ghost" => {
+                let id = player(self)?;
+                let ghost = whole(call, "id", 0, 255)? as u8;
+                let recording = call.get("recording").and_then(Value::as_str).unwrap_or("");
+                let (model, start_at) = if recording.is_empty() {
+                    (0, 0)
+                } else {
+                    (
+                        whole(call, "model", 0, u16::MAX as i64)? as u16,
+                        whole(call, "startAt", 0, u32::MAX as i64)? as u32,
+                    )
+                };
+                self.ghost(id, ghost, model, recording, start_at)?;
             }
             "setControls" => {
                 let id = player(self)?;

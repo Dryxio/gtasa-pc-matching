@@ -4310,8 +4310,21 @@ void CVehicle::SetComponentAtomicAlpha(RpAtomic *pAtomic, int32 nAlpha)
     RpGeometryForAllMaterials(pGeom, SetCompAlphaCB, (void *)nAlpha);
 }
 
+#if defined(GTA_MP)
+bool MpGameGhostAlphaHook(CVehicle *pVehicle, int *pAlpha);
+#endif
+
 void CVehicle::UpdateClumpAlpha()
 {
+#if defined(GTA_MP)
+    // A ghost is as opaque as the multiplayer says, not faded in and out by the game (mp/client/src/game_bridge.cpp)
+    int nGhostAlpha;
+    if (MpGameGhostAlphaHook(this, &nGhostAlpha))
+    {
+        CVisibilityPlugins::SetClumpAlpha((RpClump *)GetRwObject(), nGhostAlpha);
+        return;
+    }
+#endif
     int32 alpha = CVisibilityPlugins::GetClumpAlpha((RpClump *)GetRwObject());
 
     // fades out by 8 a frame and in by 16, to fully opaque
