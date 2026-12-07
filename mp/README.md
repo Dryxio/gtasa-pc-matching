@@ -58,6 +58,7 @@ This folder is not part of the upstream project (Almamu/gtasa-pc-matching). It l
 | `src/Game/Weapons/Weapon.cpp` | `CWeapon::FireInstantHit` and `CWeapon::DoBulletImpact`, where a bullet bursts a tyre | the same hook, with the wheel |
 | `src/Game/Weapons/Explosion.cpp` | the top of `CExplosion::AddExplosion` | `MpGameExplosionAdded()`: where the local player's grenade, charge, rocket or molotov went off is told to the server |
 | `port/linux/platform/window_sdl2.cpp` | the events' loop: `SDL_KEYDOWN`/`SDL_KEYUP`, `SDL_MOUSEMOTION`, new `SDL_MOUSEBUTTON*`, `SDL_MOUSEWHEEL` | `MpClientKey()`, `MpClientMouse()`, `MpClientMouseButton()`, `MpClientWheel()`: the display scripts' keys and mouse |
+| `port/linux/platform/window_sdl2.cpp` | `PortWindowWarpMouse()` | no warp while a display script's menu has the pointer: the play's re-centring of every frame held it in the middle |
 | `port/linux/platform/window_sdl2.cpp` | `UpdateRelativeMouse`, `PortWindowGetMouseState` | `MpClientPointing()`: the pointer is free and shown while a script's menu is open |
 | `src/Game/Vehicles/Vehicle.cpp` | the top of `CVehicle::UpdateClumpAlpha` | `MpGameGhostAlphaHook()`: a ghost is as opaque as the multiplayer says, not faded by the game |
 | `src/Game/Vehicles/cargen.cpp` | the top of `CTheCarGenerators::Process` | `MpGameNoParkedCars()`: no parked car is made while the server wants no vehicles of the game's own (`setPopulation`) |

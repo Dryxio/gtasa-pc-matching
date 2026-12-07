@@ -1133,6 +1133,12 @@ void PortWindowWarpMouse(int x, int y)
 {
     if (!window)
         return;
+#if defined(GTA_MP)
+    // mp/client: the pointer is the player's while a display script's menu is open; the play's re-centring of
+    // every frame (Idle's RsMouseSetPos) would hold it in the middle
+    if (freedForMenu)
+        return;
+#endif
     int left, top, width, height;
     if (GameRect(&left, &top, &width, &height)) {
         x = left + (int)((long long)x * width / gameWidth);
