@@ -45,6 +45,8 @@ void MpGameRemoteRemove(int handle);
 // How far it is, on the ground, from state's position: what the correction has left to close. Returns 0 if the
 // game no longer has it, or while it's in a vehicle or getting in or out of one.
 int MpGameRemoteGap(int handle, const MpPlayerState *state, float *gap);
+// Where the game has it now, whatever it's doing. Returns 0 if the game no longer has it.
+int MpGameRemotePlace(int handle, float *position);
 
 // ---- test scripts ($GTASA_MP_SCRIPT, client.cpp) ----
 

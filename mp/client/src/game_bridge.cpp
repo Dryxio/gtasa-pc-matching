@@ -764,6 +764,18 @@ int MpGameRemoteGap(int slot, const MpPlayerState *state, float *gap)
     return 1;
 }
 
+int MpGameRemotePlace(int slot, float *position)
+{
+    CPlayerPed *ped = RemotePed(slot);
+    if (ped == NULL)
+        return 0;
+    const CVector &place = ped->GetPosition();
+    position[0] = place.x;
+    position[1] = place.y;
+    position[2] = place.z;
+    return 1;
+}
+
 // ---- test scripts ($GTASA_MP_SCRIPT, client.cpp): what a script does to the game ----
 
 #if defined(MP_SCREENSHOTS)

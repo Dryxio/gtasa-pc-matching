@@ -101,6 +101,13 @@ About 45 seconds a run. `--windowed` runs the window build (`build/macos-mp`) in
 writes what the game drew to a PNG in the run's folder: the numbers come from the headless run (macOS slows a
 window that is covered), the pictures from the windowed one.
 
+`--ping <ms> --jitter <ms> --loss <percent>` put a bad network between the games and the server: every datagram,
+each way, is held for half the ping plus up to the jitter, so some overtake others, or lost. And each game traces,
+every frame and with the computer's clock, where it has what it simulates and where it shows what the others
+simulate (`$GTASA_MP_TRACE`): the bench sets one against the other and prints what a player would have seen, for
+each player and vehicle: how long ago the real one was where it's shown ("behind"), and how far it's shown from the
+path the real one took ("off the path", which is what's wrong whatever the delay).
+
 A script (`$GTASA_MP_SCRIPT`, one `<seconds> <command>` a line) starts when the game is being played, the intro
 skipped, and holds the local pad's buttons and sticks as a player would (`pad LeftStickY -128`), or does what a
 test needs done at once: `warp`, `car <model>`, `shot <name>`, `mark <text>`, `report`, `quit`
@@ -132,7 +139,7 @@ Phase 2, first step. What works:
   to the door, the door, the seat.
 
 Measured on one Mac over the loopback, bots and server together (2026-12-06): 1000 bots, 9.8 ms mean tick of the
-33 ms a tick has, 18 kB/s sent to each. Not measured: a real network, delay and loss, several machines.
+33 ms a tick has, 18 kB/s sent to each. Not measured: a real network, several machines, 1000 bots with delay and loss.
 
 Measured with two games on one Mac over the loopback (2026-12-07), one walking, running, sprinting, ducking and
 running back by script, the other watching: the distance on the ground between where the watcher shows the walker
@@ -147,6 +154,23 @@ Measured the same way with the bench (2026-12-07), headless:
 | `driving-*` | an Infernus to 180 km/h on the Los Santos runway, a swerve, braking, reversing, a handbrake turn | 1 cm mean, 4 cm for 95% of the reports, 1.1 m worst (the moment it's made) |
 | `swap-*` | a player gets out and walks away, the other gets in and drives off | 0 cm standing, 0 to 4 cm driven by its new owner |
 | `passenger-*` | a driver and a passenger, 140 m down the runway | 5 cm mean seen from the passenger's game |
+
+With a bad network (2026-12-07), a car another game drives to 180 km/h (`driving-*`), as the watcher's game
+showed it against where the driver's game had it:
+
+| Ping, jitter, loss | Shown behind by | Off the real path: median | 95% of the frames | worst |
+|---|---|---|---|---|
+| none (loopback) | 110 ms | 2 cm | 11 cm | 0.7 m |
+| 100 ms, 20 ms, 2% | 170 ms | 2 cm | 16 cm | 0.5 m |
+| 200 ms, 50 ms, 5% | 230 ms | 3 cm | 26 cm | 0.7 m |
+| 300 ms, 100 ms, 15% | 300 ms | 3 cm | 64 cm | 1.1 m |
+
+A player on foot stays within 2 cm of its path (median) at every one of those, 7 cm for 95% of the frames at the
+worst. The swap and the passenger runs go through at 300 ms, 100 ms, 15%: the vehicle is registered, the seats
+are given, it changes hands. The server refuses no more samples than on the loopback. What the delay costs is
+the "behind": a car at 180 km/h shown 300 ms late is shown 15 m behind where it is. Nothing is done about that
+yet (showing it where it should be by now rather than where it was), and the server stamps a sample when it
+arrives, so the jitter on the way up becomes the unevenness of the path, which is the 95% column growing.
 
 Seen in the screenshots of the windowed runs: the car going by with its driver; the driver's door opening and the
 driver getting out; the car staying where it was left; the other player running to it; driver and passenger sat

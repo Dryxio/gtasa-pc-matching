@@ -111,6 +111,7 @@ std::unordered_map<uint32_t, int> handleByToken;
 uint32_t nextToken = 1;
 std::chrono::milliseconds reportInterval(5000);
 bool reportNow = false;
+bool trace = false;
 
 struct ScriptLine {
     double at;  // seconds since the player could first be played
@@ -596,6 +597,7 @@ void MpClientStart(void)
         LoadScript(path);
     if (const char *every = getenv("GTASA_MP_REPORT_MS"))
         reportInterval = std::chrono::milliseconds(atoi(every) > 0 ? atoi(every) : 5000);
+    trace = getenv("GTASA_MP_TRACE") != nullptr;
     const char *server = getenv("GTASA_MP_SERVER");
     if (server == nullptr || server[0] == '\0') {
         fprintf(stderr, "mp: no server ($GTASA_MP_SERVER): single player\n");
@@ -609,6 +611,34 @@ void MpClientStart(void)
     }
     fprintf(stderr, "mp: connecting to %s\n", server);
     lastReport = Clock::now();
+}
+
+// $GTASA_MP_TRACE: every frame, where this game has what it simulates ("has") and where it shows what the other
+// games simulate ("shows"), with the computer's clock: the bench sets one game's "shows" against the other's "has"
+// (mp/bench/bench.py), which is the gap a player would see, the network's delay included.
+void Trace(int playerId, const MpPlayerState &own)
+{
+    long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                       std::chrono::system_clock::now().time_since_epoch())
+                       .count();
+    const char *in = own.flags & MP_STATE_VEHICLE ? "car" : own.flags & MP_STATE_ENTERING ? "door" : "foot";
+    fprintf(stderr, "mp: has p%d %lld %.3f %.3f %.3f %s\n", playerId, ms, own.position[0], own.position[1],
+            own.position[2], in);
+    for (auto &entry : views) {
+        float place[3];
+        if (entry.second.shown >= 0 && MpGameRemotePlace(entry.second.shown, place))
+            fprintf(stderr, "mp: shows p%u %lld %.3f %.3f %.3f\n", (unsigned)entry.first, ms, place[0], place[1],
+                    place[2]);
+    }
+    for (auto &entry : vehicles) {
+        MpVehicleState state = {};
+        uint16_t model = 0;
+        if (entry.second.handle < 0 || !MpGameVehicleRead(entry.second.handle, &state, &model))
+            continue;
+        fprintf(stderr, "mp: %s v%u %lld %.3f %.3f %.3f %s\n", entry.second.owned ? "has" : "shows",
+                (unsigned)entry.first, ms, state.position[0], state.position[1], state.position[2],
+                entry.second.driven || entry.second.owned ? "car" : "empty");
+    }
 }
 
 void MpClientFrame(void)
@@ -663,6 +693,9 @@ void MpClientFrame(void)
         lastShownCount = shown;
         fprintf(stderr, "mp: %zu other player%s, %zu shown\n", count, count == 1 ? "" : "s", shown);
     }
+
+    if (trace && status == MP_STATUS_CONNECTED && haveOwn && playerId >= 0)
+        Trace(playerId, own);
 
     Clock::time_point now = Clock::now();
     if (status == MP_STATUS_CONNECTED && haveOwn && (reportNow || now - lastReport >= reportInterval)) {

@@ -2,6 +2,7 @@
 """The bench: a server and games played by test scripts, and what each game measured.
 
     bench.py <game data folder> <name>=<script> [<name>=<script> ...] [--windowed] [--seconds N] [--keep]
+             [--ping MS] [--jitter MS] [--loss PERCENT]
 
 Each <name>=<script> starts a game whose player has that name and is played by that script (mp/client/src/client.cpp,
 $GTASA_MP_SCRIPT). The games run with no window (the headless build, build/headless-mp) unless --windowed (the
@@ -9,16 +10,29 @@ window build, build/macos-mp, side by side, for screenshots). The run ends when 
 "quit") or after --seconds. Then, for each game, the gap between where it showed the other players and where their
 own games had them is printed, grouped by what the other player was doing (the module's reports, every 200 ms).
 
+--ping, --jitter and --loss put a bad network between the games and the server: every datagram, each way, is held
+for half the ping plus up to the jitter (so datagrams overtake each other), or lost, PERCENT of them.
+
+Then what a player would have seen: each game also traces, every frame and with the computer's clock, where it
+has what it simulates and where it shows what the others simulate ($GTASA_MP_TRACE). One game's "shows" against
+the other's "has" gives, for each player and vehicle: how far behind in time it's shown ("behind"), and how far
+from the path the real one took ("off the path": what's wrong whatever the delay).
+
 Logs stay in the run's folder, printed at the end.
 """
+import bisect
+import heapq
 import os
+import random
 import re
+import select
 import shutil
 import socket
 import subprocess
 import sys
 import struct
 import tempfile
+import threading
 import time
 import zlib
 
@@ -29,6 +43,109 @@ def free_port():
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
         probe.bind(("127.0.0.1", 0))
         return probe.getsockname()[1]
+
+
+class BadNetwork(threading.Thread):
+    """Datagrams between the games and the server, held and lost: each game gets a socket of its own to the server."""
+
+    def __init__(self, server, ping, jitter, loss):
+        super().__init__(daemon=True)
+        self.server, self.delay, self.jitter, self.loss = server, ping / 2000.0, jitter / 1000.0, loss / 100.0
+        self.front = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.front.bind(("127.0.0.1", 0))
+        self.address = "127.0.0.1:%d" % self.front.getsockname()[1]
+        self.backs = {}  # a game's address -> its socket to the server
+        self.games = {}  # that socket -> the game's address
+        self.held = []  # (when to send, order, socket, datagram, to)
+        self.order = 0
+        self.passed = self.lost = 0
+        self.random = random.Random(1)  # the same bad luck every run
+
+    def hold(self, sock, datagram, to):
+        if self.random.random() < self.loss:
+            self.lost += 1
+            return
+        self.passed += 1
+        self.order += 1
+        when = time.monotonic() + self.delay + self.random.random() * self.jitter
+        heapq.heappush(self.held, (when, self.order, sock, datagram, to))
+
+    def run(self):
+        while True:
+            wait = 0.05
+            if self.held:
+                wait = max(0.0, min(wait, self.held[0][0] - time.monotonic()))
+            ready, _, _ = select.select([self.front] + list(self.games), [], [], wait)
+            for sock in ready:
+                try:
+                    datagram, sender = sock.recvfrom(2048)
+                except OSError:
+                    continue
+                if sock is self.front:
+                    back = self.backs.get(sender)
+                    if back is None:
+                        back = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                        back.bind(("127.0.0.1", 0))
+                        self.backs[sender] = back
+                        self.games[back] = sender
+                    self.hold(back, datagram, self.server)
+                else:
+                    self.hold(self.front, datagram, self.games[sock])
+            now = time.monotonic()
+            while self.held and self.held[0][0] <= now:
+                _, _, sock, datagram, to = heapq.heappop(self.held)
+                try:
+                    sock.sendto(datagram, to)
+                except OSError:
+                    pass
+
+
+def read_trace(text):
+    """A game's trace: {"has"|"shows": {entity: [(seconds, x, y, z, label)]}}, and the entity that's its player."""
+    trace = {"has": {}, "shows": {}}
+    for kind, entity, ms, x, y, z, label in re.findall(
+        r"^mp: (has|shows) ([pv]\d+) (\d+) (-?[\d.]+) (-?[\d.]+) (-?[\d.]+) ?(\w*)$", text, re.M
+    ):
+        trace[kind].setdefault(entity, []).append((int(ms) / 1000.0, float(x), float(y), float(z), label))
+    return trace
+
+
+def place_at(path, times, when):
+    """Where a traced entity was at `when`, between its two frames around it; None if it wasn't traced then."""
+    index = bisect.bisect_left(times, when)
+    if index == 0 or index == len(path):
+        return None
+    before, after = path[index - 1], path[index]
+    if after[0] - before[0] > 0.25:
+        return None  # a hole in the trace: another game had it, or it was gone
+    t = (when - before[0]) / (after[0] - before[0])
+    return [before[i] + (after[i] - before[i]) * t for i in (1, 2, 3)], before[4]
+
+
+def seen(shows, has):
+    """One entity as a game showed it against the game that had it: per frame shown, (label, metres from where
+    the real one was at that moment, seconds behind, metres off the real one's path)."""
+    times = [sample[0] for sample in has]
+    results = []
+    for when, x, y, z, label in shows[::3]:
+        now = place_at(has, times, when)
+        if now is None:
+            continue
+
+        def off(behind):
+            real = place_at(has, times, when - behind)
+            if real is None:
+                return None
+            return ((real[0][0] - x) ** 2 + (real[0][1] - y) ** 2) ** 0.5
+
+        # how far behind it's shown: the delay at which the real one's path comes nearest
+        best, best_off = 0.0, off(0.0)
+        for step in range(-5, 61):
+            distance = off(step * 0.01)
+            if distance is not None and distance < best_off - 1e-4:
+                best, best_off = step * 0.01, distance
+        results.append((label or now[1], off(0.0), best, best_off))
+    return results
 
 
 def ppm_to_png(path):
@@ -69,11 +186,22 @@ def main():
         if not os.path.exists(needed):
             sys.exit("bench: missing %s: build it first (mp/README.md)" % needed)
 
+    def option(name):
+        return float(arguments[arguments.index(name) + 1]) if name in arguments else 0.0
+
+    ping, jitter, loss = option("--ping"), option("--jitter"), option("--loss")
+
     run = tempfile.mkdtemp(prefix="sao-bench-")
-    address = "127.0.0.1:%d" % free_port()
+    port = free_port()
+    address = "127.0.0.1:%d" % port
     server_log = open(os.path.join(run, "server.log"), "w")
     processes = [subprocess.Popen([server, address], stdout=server_log, stderr=subprocess.STDOUT)]
     time.sleep(0.3)
+    network = None
+    if ping or jitter or loss:
+        network = BadNetwork(("127.0.0.1", port), ping, jitter, loss)
+        network.start()
+        address = network.address
     games = []
     for index, (name, script) in enumerate(players):
         user = os.path.join(run, name)
@@ -85,6 +213,7 @@ def main():
             GTASA_MP_SCRIPT=os.path.abspath(script),
             GTASA_MP_REPORT_MS="200",
             GTASA_MP_RUN=run,
+            GTASA_MP_TRACE="1",
             GTASA_USER_DIR=user,
             GTASA_PORT_SELECT="skip",
             GTASA_PORT_WINDOWED="1",
@@ -126,6 +255,44 @@ def main():
             )
         if not groups:
             print("   no gap reported")
+    # what a player would have seen: each game's "shows" against the "has" of the game that had it
+    traces = {name: read_trace(open(os.path.join(run, name + ".log"), errors="replace").read()) for name, _ in players}
+    for name, _ in players:
+        groups = {}
+        for entity, shows in traces[name]["shows"].items():
+            for other, trace in traces.items():
+                if other != name and entity in trace["has"]:
+                    kind = "player" if entity[0] == "p" else "vehicle"
+                    for label, now, behind, off in seen(shows, trace["has"][entity]):
+                        if kind == "player" and label != "foot":
+                            continue  # sat in a vehicle or at its door: the vehicle is the measure
+                        groups.setdefault("%s, %s" % (kind, label), []).append((now, behind, off))
+        if groups:
+            print("== %s saw" % name)
+        for what, results in sorted(groups.items()):
+            behind = sorted(r[1] for r in results)
+            off = sorted(r[2] for r in results)
+            now = sorted(r[0] for r in results)
+            print(
+                "   %-16s %5d frames  behind %3.0f ms median, %3.0f at 95%%;  off the path %.2f m median, %.2f at 95%%, "
+                "%.2f worst;  from where it really was %.2f m median, %.2f at 95%%"
+                % (
+                    what,
+                    len(results),
+                    behind[len(behind) // 2] * 1000,
+                    behind[int(len(behind) * 0.95)] * 1000,
+                    off[len(off) // 2],
+                    off[int(len(off) * 0.95)],
+                    off[-1],
+                    now[len(now) // 2],
+                    now[int(len(now) * 0.95)],
+                )
+            )
+    if network:
+        print(
+            "bench: network: ping %.0f ms, jitter %.0f ms, loss %.0f%%: %d datagrams passed, %d lost"
+            % (ping, jitter, loss, network.passed, network.lost)
+        )
     if timed_out:
         print("bench: still running after %d s, stopped: %s" % (seconds, ", ".join(timed_out)))
         status = 1
