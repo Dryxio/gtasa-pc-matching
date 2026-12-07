@@ -152,6 +152,14 @@ impl Connection {
         self.unacked.len()
     }
 
+    /// Whether a reliable message hasn't been sent once yet: a sender with many (a gamemode's screens and images
+    /// for a player that joins) sends more than one datagram a tick.
+    pub fn has_unsent(&self) -> bool {
+        self.unacked
+            .back()
+            .is_some_and(|pending| pending.last_sent.is_none())
+    }
+
     fn resend_after(&self) -> Duration {
         match self.round_trip_ms {
             Some(round_trip) => MIN_RESEND.max(Duration::from_secs_f32(round_trip * 1.5 / 1000.0)),

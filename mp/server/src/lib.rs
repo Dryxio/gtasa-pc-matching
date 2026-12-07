@@ -611,6 +611,9 @@ fn is_before(time: u32, reference: u32) -> bool {
 
 /// `outbox`'s player for a message to everybody
 const EVERYBODY: u16 = 0;
+/// Datagrams more than the one of a tick, for a player with reliable messages not sent once yet: at 30 ticks a
+/// second and 1000 bytes each, 240 kB/s more.
+const BACKLOG_DATAGRAMS: usize = 8;
 /// the most a player's display scripts say to the gamemode in a second
 const MAX_SIGNALS_A_SECOND: usize = 20;
 
@@ -2868,6 +2871,15 @@ impl Server {
                 messages
             });
             outgoing.push((player.address, datagram));
+            // a backlog on the reliable lane (a gamemode's screens and images for a player that joins) goes out
+            // faster than one datagram a tick
+            for _ in 0..BACKLOG_DATAGRAMS {
+                if !player.connection.has_unsent() {
+                    break;
+                }
+                let more = player.connection.build_datagram(now, clock, |_| Vec::new());
+                outgoing.push((player.address, more));
+            }
         }
         for (address, datagram) in outgoing {
             self.send(address, &datagram);
