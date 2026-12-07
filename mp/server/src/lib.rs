@@ -312,6 +312,11 @@ pub struct Stats {
     pub hits_refused: u64,
     /// bullets and blasts on vehicles, passed on to the games that simulate them
     pub vehicle_hits: u64,
+    /// crashes between two players' vehicles that one game decided for the other, passed on to it
+    pub crashes: u64,
+    /// those that weren't believed (not its vehicle, too far apart, harder than the two were moving) or came too
+    /// many at once: an honest game's can be late, too
+    pub crashes_refused: u64,
     /// lines of chat passed on, and dropped (empty, or too many at once)
     pub chat_lines: u64,
     pub chat_refused: u64,
@@ -421,6 +426,7 @@ struct Player {
     /// when its display scripts last said something to the gamemode: a few a second, the rest is dropped
     signal_times: Vec<Instant>,
     projectiles_this_second: u32,
+    crashes_this_second: u32,
     /// the seconds of fire it has in hand: a hit takes what its weapon needs to make one, and time gives it back
     fire: f32,
     fire_at: Instant,
@@ -488,6 +494,8 @@ struct Vehicle {
     changed: u64,
     /// the player whose bullet or blast last hit it, and when: if it blows up, who did it
     last_hit: Option<(u16, Instant)>,
+    /// the fastest it has moved lately, and when: what a crash can do to another vehicle (`vehicle_crash`)
+    peak: (f32, Instant),
     /// the player in each seat, 0 for none
     seats: [u16; MAX_SEATS as usize],
     /// the world it is in
@@ -747,6 +755,18 @@ const STEALTH_REACH: f32 = 3.5;
 const STEALTH_TIME: Duration = Duration::from_millis(1800);
 /// How far from a vehicle's middle a hit on it can be.
 const VEHICLE_REACH: f32 = 12.0;
+/// A crash one game decides for another's vehicle (`Server::vehicle_crash`): how far apart the two can be as the
+/// server has them, how long a vehicle's fastest speed is remembered, what a crash can change of a vehicle's speed
+/// over the two's speeds (a light car thrown by a heavy one leaves at up to twice the speed they met at) and at
+/// most, and of its turn; how far from where the server has it the crash can be said to have left it; and how many
+/// a game can report a second.
+const CRASH_REACH: f32 = 25.0;
+const CRASH_LEFT_REACH: f32 = 12.0;
+const CRASH_MEMORY: Duration = Duration::from_millis(1500);
+const CRASH_SLACK: f32 = 5.0;
+const MAX_CRASH_PUSH: f32 = 90.0;
+const MAX_CRASH_SPIN: f32 = 20.0;
+const MAX_CRASHES_PER_SECOND: u32 = 30;
 /// how far behind a vehicle the one it tows can be, centre to centre: the longest trailer's, with room
 const TOW_REACH: f32 = 20.0;
 /// What a blast up close takes from a vehicle, as the game's does (a new one has 1000).
@@ -787,6 +807,10 @@ fn blast_strength(
             (2.0 * (radius - away) / radius).clamp(0.0, 1.0)
         })
         .fold(0.0, f32::max)
+}
+
+fn length(v: &[f32; 3]) -> f32 {
+    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
 }
 
 fn distance(a: &[f32; 3], b: &[f32; 3]) -> f32 {
@@ -1119,6 +1143,7 @@ impl Server {
                 watches: Vec::new(),
                 mounting: false,
                 projectiles_this_second: 0,
+                crashes_this_second: 0,
                 fire: 2.0,
                 fire_at: now,
                 blast_until: None,
@@ -1189,9 +1214,22 @@ impl Server {
             player.registers_this_second = 0;
             player.hits_this_second = 0;
             player.projectiles_this_second = 0;
+            player.crashes_this_second = 0;
         }
         let mut hits: Vec<(u16, u16, u8, u8)> = Vec::new();
         let mut vehicle_hits: Vec<(u16, u32, u8, u8, [f32; 3])> = Vec::new();
+        #[allow(clippy::type_complexity)]
+        let mut crashes: Vec<(
+            u16,
+            u32,
+            u32,
+            u32,
+            u8,
+            [f32; 3],
+            [f32; 4],
+            [f32; 3],
+            [f32; 3],
+        )> = Vec::new();
         let mut hurts: Vec<(u16, u16, u8)> = Vec::new();
         let mut said: Vec<String> = Vec::new();
         let mut signals: Vec<(String, Vec<u8>)> = Vec::new();
@@ -1354,6 +1392,12 @@ impl Server {
                                 if vehicle.state != state {
                                     vehicle.changed = tick;
                                 }
+                                let speed = length(&state.velocity);
+                                if speed >= vehicle.peak.0
+                                    || now.duration_since(vehicle.peak.1) > CRASH_MEMORY
+                                {
+                                    vehicle.peak = (speed, now);
+                                }
                                 vehicle.state = state;
                                 // a new owner's first samples may be stamped before the last owner's: the
                                 // vehicle's time never goes back
@@ -1446,6 +1490,7 @@ impl Server {
                                     when: now,
                                     changed: tick,
                                     last_hit: None,
+                                    peak: (0.0, now),
                                     seats: [0; MAX_SEATS as usize],
                                     world: player.world,
                                     given: if std::mem::take(&mut player.mounting) {
@@ -1581,6 +1626,36 @@ impl Server {
                         None
                     } else {
                         vehicle_hits.push((player.id, vehicle_id, weapon, part, place));
+                        None
+                    }
+                }
+                Message::VehicleCrash {
+                    vehicle_id,
+                    by,
+                    time,
+                    part,
+                    place,
+                    rotation,
+                    push,
+                    spin,
+                } => {
+                    player.crashes_this_second += 1;
+                    let finite = place
+                        .iter()
+                        .chain(rotation.iter())
+                        .chain(push.iter())
+                        .chain(spin.iter())
+                        .all(|v| v.is_finite());
+                    if part > 1 || !finite {
+                        Some(Violation::NotFinite)
+                    } else {
+                        if player.crashes_this_second > MAX_CRASHES_PER_SECOND {
+                            self.stats.crashes_refused += 1;
+                        } else {
+                            crashes.push((
+                                player.id, vehicle_id, by, time, part, place, rotation, push, spin,
+                            ));
+                        }
                         None
                     }
                 }
@@ -1803,6 +1878,11 @@ impl Server {
         }
         for (shooter, vehicle_id, weapon, part, place) in vehicle_hits {
             self.vehicle_hit(shooter, vehicle_id, weapon, part, place, now);
+        }
+        for (from, vehicle_id, by, time, part, place, rotation, push, spin) in crashes {
+            self.vehicle_crash(
+                from, vehicle_id, by, time, part, place, rotation, push, spin,
+            );
         }
         self.flush_outbox();
     }
@@ -2165,6 +2245,63 @@ impl Server {
             });
         }
         self.stats.vehicle_hits += 1;
+    }
+
+    /// `from`'s game says its vehicle `by` crashed with `vehicle_id`, another player's, and what that did to it.
+    /// One game deciding a crash for both is what keeps the two games' crashes the same; what it says is passed
+    /// on to the other's owner only if it can be so: `by` is `from`'s and `vehicle_id` somebody else's, in the
+    /// same world, close to each other as the server has them, and the change is no more than a crash at the
+    /// speeds the two were moving at can give. How the crash left it (`part` 1) is where it is put: no further
+    /// than `CRASH_LEFT_REACH` from where its own game last had it, moving no faster than the same bound.
+    #[allow(clippy::too_many_arguments)]
+    fn vehicle_crash(
+        &mut self,
+        from: u16,
+        vehicle_id: u32,
+        by: u32,
+        time: u32,
+        part: u8,
+        place: [f32; 3],
+        rotation: [f32; 4],
+        push: [f32; 3],
+        spin: [f32; 3],
+    ) {
+        let found = match (self.vehicles.get(&by), self.vehicles.get(&vehicle_id)) {
+            (Some(hitter), Some(hit))
+                if hitter.owner == from
+                    && hit.owner != 0
+                    && hit.owner != from
+                    && hitter.world == hit.world =>
+            {
+                let near = distance(&hitter.state.position, &hit.state.position) <= CRASH_REACH;
+                let most = (2.0 * (hitter.peak.0 + hit.peak.0) + CRASH_SLACK).min(MAX_CRASH_PUSH);
+                // how the crash left it: where it can have got to since, as a vehicle can be turned
+                let turned = rotation.iter().map(|v| v * v).sum::<f32>().sqrt();
+                let left = part == 0
+                    || (distance(&place, &hit.state.position) <= CRASH_LEFT_REACH
+                        && (0.9..=1.1).contains(&turned));
+                (near && left && length(&push) <= most && length(&spin) <= MAX_CRASH_SPIN)
+                    .then_some(hit.owner)
+            }
+            _ => None,
+        };
+        let Some(owner) = found else {
+            self.stats.crashes_refused += 1;
+            return;
+        };
+        if let Some(owner) = self.player_by_id(owner) {
+            owner.connection.queue_reliable(&Message::VehicleCrash {
+                vehicle_id,
+                by,
+                time,
+                part,
+                place,
+                rotation,
+                push,
+                spin,
+            });
+        }
+        self.stats.crashes += 1;
     }
 
     /// Who a player's death in its own game is the doing of: the player whose fire or gas was hurting it, or

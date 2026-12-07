@@ -85,6 +85,34 @@ const auto kTouchAgain = std::chrono::milliseconds(400);
 // and a shove the other player never gave. Until it is back within kNearGap it goes through this game's car.
 const float kTrustGap = 1.5f;
 const float kNearGap = 0.5f;
+// One crash for both. Two games work the same crash out a little differently (each has the other's car a little
+// off its place), and each keeps its own answer for its own car: the two cars then leave the crash in ways that
+// don't go together. So one game decides it for both: the one that simulates the vehicle with the lower id. From
+// a blow of kImpactSpeed or more between its car and the other's, it says what its step did to the other's car
+// (the change of its speed and of its turn) at once, and kCrashSpan later, the crash over, how it left it: where
+// it is, turned how, moving and turning how. The server checks that both can be so. The other's game takes the
+// first in place of what its own step did to its car in the same blow (the one it had within kCrashApartMs of
+// it on the server's clock, of kOwnCrash or more: it mustn't miss one the first had), where the car is
+// included, as it has moved since on the wrong answer; and puts its car where the second has it, moved on by
+// the time the news took. A blow that game is told of before it has had it (the other's car shown late) is taken
+// as told, and what its own step then does of it, within kCrashAhead, is taken back.
+// The deciding game leaves the other's car to its own physics until that car's game has put it where the crash
+// left it here: until its samples are of after it was told (a round trip and kDecidedMarginMs after).
+const uint32_t kDecidedMarginMs = 60;
+// It decides only a crash it can be trusted with: the other's car within kDecideGap of where its own game has it
+// when they hit. Further off, what happened here isn't what happened there, and each game keeps its own.
+// $GTASA_MP_OWN_CRASHES=1 has a game decide none, for the bench to compare with.
+const float kDecideGap = 1.0f;
+const bool ownCrashes = getenv("GTASA_MP_OWN_CRASHES") != nullptr;
+const float kOwnCrash = 1.0f;
+const float kOwnBlow = 0.5f;
+const auto kCrashSpan = std::chrono::milliseconds(200);
+const uint32_t kCrashApartMs = 500;
+const auto kCrashAhead = std::chrono::milliseconds(400);
+const auto kCrashKept = std::chrono::milliseconds(2000);
+const uint32_t kCrashLeftMaxMs = 800;
+const float kMaxCrashLeft = 5.0f;
+const float kMaxCrashShift = 2.0f;
 // the vehicle the local player is in, as the game names it, or -1
 int ownVehicleHandle = -1;
 const float kPi = 3.14159265f;
@@ -136,6 +164,26 @@ struct VehicleView {
     float heldBlow = 0.0f;              // the blow that began the hold, and how it was moving by its last sample then
     float heldSpeed[3] = {0.0f, 0.0f, 0.0f};
     bool passing = false;               // too far from where its own game has it to touch this game's (kTrustGap)
+    // The crash this game is deciding for it (it's another game's, of a higher id than this game's it hit): until
+    // when, the first blow's time on the server's clock, and what the steps after the first did to it so far
+    Clock::time_point crashUntil;
+    uint32_t crashWith = 0;
+    uint32_t crashTime = 0;
+    bool crashOpen = false;
+    bool heldDecided = false;  // the hold is of a crash this game decided: it ends when its own game has taken it
+    // One this game simulates: the crashes it had with vehicles whose games decide them, as its own steps worked
+    // them out. Each part (0 the first blow, 1 the rest) is what they changed of its speed and turn, and the
+    // same times how long before `when` each was (for where it has got to since); told once the deciding game
+    // has said that part, and what this game's steps do of it from then on is taken back.
+    struct OwnCrash {
+        uint32_t with;
+        uint32_t time;
+        Clock::time_point when;
+        float did[2][6];
+        float lever[2][3];
+        bool told[2];
+    };
+    std::deque<OwnCrash> crashes;
 };
 
 // Says a vehicle's health and parts when they change (the health, by 50 or to nothing): what the bench compares
@@ -564,6 +612,146 @@ uint32_t TowedHandle(uint32_t id)
     return found != vehicles.end() && found->second.handle >= 0 ? (uint32_t)found->second.handle + 1 : 0;
 }
 
+// What the game's last step did to a vehicle this game simulates, in a blow with one whose game decides their
+// crashes (the lower id): noted as a part of the crash it is, until that game says what that part was; taken back
+// at once if it already has.
+void NoteOwnBlow(uint32_t id, VehicleView &view)
+{
+    Clock::time_point now = Clock::now();
+    while (!view.crashes.empty() && now - view.crashes.front().when > kCrashKept)
+        view.crashes.pop_front();
+    int64_t serverTime = mp_core_client_server_time_ms(client);
+    int other = -1;
+    float blow = MpGameVehicleImpact(view.handle, &other);
+    auto known = vehicleIdByHandle.find(other);
+    float change[6];
+    if (serverTime >= 0 && other >= 0 && known != vehicleIdByHandle.end() && known->second < id &&
+        !vehicles[known->second].owned && blow >= kOwnBlow && MpGameVehicleChange(view.handle, change, change + 3)) {
+        // the crash it is a step of: the one with that vehicle that began less than kCrashSpan ago, or a new one
+        VehicleView::OwnCrash *crash = nullptr;
+        for (auto &had : view.crashes)
+            if (had.with == known->second && now - had.when <= kCrashSpan)
+                crash = &had;
+        int part = 1;
+        if (crash == nullptr && blow >= kOwnCrash) {
+            VehicleView::OwnCrash begun = {};
+            begun.with = known->second;
+            begun.time = (uint32_t)serverTime;
+            begun.when = now;
+            // told before it was had: the ones just told (TakeCrash) are kept as crashes with nothing of their own
+            for (auto &had : view.crashes)
+                if (had.with == begun.with && had.time == 0 && now - had.when <= kCrashAhead) {
+                    begun.told[0] = begun.told[0] || had.told[0];
+                    begun.told[1] = begun.told[1] || had.told[1];
+                    had.with = 0;
+                }
+            view.crashes.push_back(begun);
+            crash = &view.crashes.back();
+            part = 0;
+        }
+        if (crash != nullptr && crash->told[part]) {
+            float back[6], none[3] = {0.0f, 0.0f, 0.0f};
+            for (int i = 0; i < 6; i++)
+                back[i] = -change[i];
+            MpGameVehicleKick(view.handle, back, back + 3, none);
+            fprintf(stderr, "mp: vehicle %u had the crash it was told of: %+.1f %+.1f %+.1f m/s taken back\n", id,
+                    change[0], change[1], change[2]);
+        } else if (crash != nullptr) {
+            float before = std::chrono::duration<float>(now - crash->when).count();
+            for (int i = 0; i < 6; i++)
+                crash->did[part][i] += change[i];
+            for (int axis = 0; axis < 3; axis++)
+                crash->lever[part][axis] += change[axis] * before;
+        }
+    }
+    MpGameVehicleMark(view.handle);
+}
+
+// The game that decides this vehicle's crashes with `with` says what a part of one did to it (0 its first blow,
+// at `time` on the server's clock; 1 the rest): that replaces what this game's own steps did to it in that part.
+void TakeCrash(uint32_t id, VehicleView &view, uint32_t with, uint32_t time, int part, const float *push,
+               const float *spin)
+{
+    Clock::time_point now = Clock::now();
+    if (part != 0)
+        return;
+    // the crash this game had itself that it is: the nearest in time
+    VehicleView::OwnCrash *crash = nullptr;
+    uint32_t nearest = kCrashApartMs;
+    for (auto &had : view.crashes) {
+        uint32_t apart = After(had.time, time) ? had.time - time : time - had.time;
+        if (had.with == with && had.time != 0 && !had.told[part] && apart <= nearest) {
+            crash = &had;
+            nearest = apart;
+        }
+    }
+    float kick[3] = {push[0], push[1], push[2]};
+    float turn[3] = {spin[0], spin[1], spin[2]};
+    float shift[3] = {0.0f, 0.0f, 0.0f};
+    if (crash != nullptr) {
+        // since that crash began it moved as its own steps had it: by now it would be elsewhere
+        float since = std::chrono::duration<float>(now - crash->when).count();
+        float late = part == 0 ? 0.0f : std::min(since, std::chrono::duration<float>(kCrashSpan).count() / 2.0f);
+        for (int axis = 0; axis < 3; axis++) {
+            kick[axis] -= crash->did[part][axis];
+            turn[axis] -= crash->did[part][3 + axis];
+            shift[axis] = push[axis] * (since - late) - (crash->did[part][axis] * since - crash->lever[part][axis]);
+        }
+        float far = std::sqrt(shift[0] * shift[0] + shift[1] * shift[1] + shift[2] * shift[2]);
+        if (far > kMaxCrashShift)
+            for (int axis = 0; axis < 3; axis++)
+                shift[axis] *= kMaxCrashShift / far;
+        crash->told[part] = true;
+    } else {
+        // not had here yet: noted as told, for when it is (NoteOwnBlow)
+        VehicleView::OwnCrash ahead = {};
+        ahead.with = with;
+        ahead.when = now;
+        ahead.told[part] = true;
+        view.crashes.push_back(ahead);
+    }
+    MpGameVehicleKick(view.handle, kick, turn, shift);
+    MpGameVehicleMark(view.handle);
+    fprintf(stderr, "mp: vehicle %u takes the crash with %u as decided, part %d (%s): speed %+.1f %+.1f %+.1f m/s of %+.1f %+.1f %+.1f, moved %.2f m\n",
+            id, with, part, crash != nullptr ? "its own replaced" : "not had here", kick[0], kick[1], kick[2], push[0],
+            push[1], push[2], std::sqrt(shift[0] * shift[0] + shift[1] * shift[1] + shift[2] * shift[2]));
+}
+
+// The game that decides this vehicle's crashes says how one left it: it is put there, moved on by the time the
+// news took as a vehicle shown past its newest sample is (VehicleStateAt).
+void TakeCrashLeft(uint32_t id, VehicleView &view, const MpPlayerEvent &event)
+{
+    int64_t serverTime = mp_core_client_server_time_ms(client);
+    MpVehicleState own = {};
+    uint16_t model = 0;
+    if (serverTime < 0 || !MpGameVehicleRead(view.handle, &own, &model))
+        return;
+    uint32_t late = After((uint32_t)serverTime, event.time) ? (uint32_t)serverTime - event.time : 0;
+    if (late > kCrashLeftMaxMs)
+        return;  // too old to be where it is
+    MpVehicleState left = own;
+    for (int axis = 0; axis < 3; axis++) {
+        left.position[axis] = event.position[axis];
+        left.velocity[axis] = event.velocity[axis];
+        left.turn_speed[axis] = event.spin[axis];
+    }
+    for (int i = 0; i < 4; i++)
+        left.rotation[i] = event.rotation[i];
+    std::deque<VehicleSample> one;
+    one.push_back({event.time, left});
+    MpVehicleState now = VehicleStateAt(one, (uint32_t)serverTime);
+    // further than a crash moves a car in that time, the deciding game had it somewhere it wasn't (a car shown
+    // over a bad network at speed): how it moves and turns is taken, where it is isn't
+    if (Distance(now.position, own.position) > kMaxCrashLeft)
+        for (int axis = 0; axis < 3; axis++)
+            now.position[axis] = own.position[axis];
+    MpGameVehicleSet(view.handle, &now);
+    MpGameVehicleMark(view.handle);
+    fprintf(stderr, "mp: vehicle %u is put where its crash with %u left it, %u ms ago: moved %.2f m, speed %+.1f %+.1f %+.1f m/s of %+.1f %+.1f %+.1f\n",
+            id, event.other, late, Distance(now.position, own.position), now.velocity[0], now.velocity[1],
+            now.velocity[2], own.velocity[0], own.velocity[1], own.velocity[2]);
+}
+
 // Tells the core where the vehicles this game simulates are; one the game has deleted is no longer the world's.
 void SendOwnVehicles()
 {
@@ -576,6 +764,7 @@ void SendOwnVehicles()
         MpVehicleState state = {};
         uint16_t model = 0;
         if (MpGameVehicleRead(view.handle, &state, &model)) {
+            NoteOwnBlow(entry->first, view);
             // what it tows becomes the world's too, if it isn't yet (a trailer nobody ever sat in)
             if (state.tow != 0 && vehicleIdByHandle.find((int)state.tow - 1) == vehicleIdByHandle.end())
                 AskForVehicle((int)state.tow - 1);
@@ -711,6 +900,15 @@ void TakePlayerEvents(int playerId)
                     (unsigned)event.vehicle_id, (unsigned)event.player_id, (unsigned)event.weapon,
                     (unsigned)event.part, (unsigned)event.damage);
             MpGameVehicleHit(vehicle->second.handle, shooter, event.weapon, event.part, event.damage, event.position);
+            break;
+        }
+        case MP_PLAYER_VEHICLE_CRASH: {
+            auto vehicle = vehicles.find(event.vehicle_id);
+            if (vehicle != vehicles.end() && vehicle->second.owned && vehicle->second.handle >= 0)
+                TakeCrash(event.vehicle_id, vehicle->second, event.other, event.time, event.part, event.velocity,
+                          event.spin);
+            if (vehicle != vehicles.end() && vehicle->second.owned && vehicle->second.handle >= 0 && event.part == 1)
+                TakeCrashLeft(event.vehicle_id, vehicle->second, event);
             break;
         }
         case MP_PLAYER_MOUNT:
@@ -891,6 +1089,39 @@ float PullStrength(uint32_t id, VehicleView &view, int64_t serverTime, float gap
         view.touched = now;
         view.partner = other;
     }
+    // this game decides the crashes of its vehicles with the ones of a higher id: what its step did to this one
+    // at the first blow, and where the crash has left it kCrashSpan later
+    if (view.crashOpen && now >= view.crashUntil && serverTime >= 0) {
+        view.crashOpen = false;
+        MpVehicleState left = {};
+        uint16_t model = 0;
+        if (MpGameVehicleRead(view.handle, &left, &model)) {
+            view.crashTime = (uint32_t)serverTime;
+            mp_core_client_vehicle_crash(client, id, view.crashWith, view.crashTime, 1, left.position, left.rotation,
+                                         left.velocity, left.turn_speed);
+            fprintf(stderr, "mp: crash decided for vehicle %u with %u, how it left it: at %.1f %.1f %.1f, speed %+.1f %+.1f %+.1f m/s\n",
+                    id, view.crashWith, left.position[0], left.position[1], left.position[2], left.velocity[0],
+                    left.velocity[1], left.velocity[2]);
+        }
+    }
+    float change[6];
+    if (serverTime >= 0 && withOwn && known->second < id && blow >= kImpactSpeed && !view.crashOpen && !ownCrashes &&
+        MpGameVehicleChange(view.handle, change, change + 3)) {
+        if (gap > kDecideGap) {
+            fprintf(stderr, "mp: crash of vehicle %u with %u not decided here: shown %.2f m from its place\n", id,
+                    known->second, gap);
+        } else {
+            const float none[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+            view.crashOpen = true;
+            view.crashUntil = now + kCrashSpan;
+            view.crashWith = known->second;
+            view.crashTime = (uint32_t)serverTime;
+            view.heldDecided = true;
+            mp_core_client_vehicle_crash(client, id, known->second, view.crashTime, 0, none, none, change, change + 3);
+            fprintf(stderr, "mp: crash decided for vehicle %u with %u: speed %+.1f %+.1f %+.1f m/s, turn %+.2f %+.2f %+.2f\n",
+                    id, known->second, change[0], change[1], change[2], change[3], change[4], change[5]);
+        }
+    }
     if (serverTime >= 0 && withOwn && (blow >= kImpactSpeed || first)) {
         if (!view.held)
             fprintf(stderr, "mp: vehicle %u crashed here (%.1f m/s): left to this game\n", id, blow);
@@ -911,10 +1142,21 @@ float PullStrength(uint32_t id, VehicleView &view, int64_t serverTime, float gap
                                   (speed[1] - view.heldSpeed[1]) * (speed[1] - view.heldSpeed[1]) +
                                   (speed[2] - view.heldSpeed[2]) * (speed[2] - view.heldSpeed[2]));
         bool told = changed >= std::max(kBlowShown * view.heldBlow, 0.3f);
-        if (now < view.heldUntil && !told && !After(view.samples.back().time, view.heldPast)) {
+        bool past = After(view.samples.back().time, view.heldPast);
+        if (view.heldDecided) {
+            // a crash this game decided: its own game first shows what it worked out itself, then is put where
+            // this game says the crash left it, and only its samples of after that are where it is. The way
+            // there is this game's way up and that game's way down, taken as long as this game's own two ways.
+            int32_t trip = (int32_t)mp_core_client_round_trip_ms(client);
+            told = false;
+            past = !view.crashOpen &&
+                   After(view.samples.back().time, view.crashTime + (uint32_t)std::max(trip, 0) + kDecidedMarginMs);
+        }
+        if (now < view.heldUntil && !told && !past) {
             strength = 0.0f;
         } else {
             view.held = false;
+            view.heldDecided = false;
             view.freed = now;
             fprintf(stderr, "mp: vehicle %u is its own game's again, %.2f m from there\n", id, gap);
         }
@@ -975,6 +1217,7 @@ void UpdateVehicles(bool haveOwn, const MpPlayerState &own)
                                            TowedHere(view.handle) ? 0.0f
                                                                   : PullStrength(entry.first, view, serverTime, gap))) {
                 view.gap = gap;
+                MpGameVehicleMark(view.handle);
                 SayDamage(entry.first, view, state);
             } else {
                 vehicleIdByHandle.erase(view.handle);  // the game deleted it: made again when it can be

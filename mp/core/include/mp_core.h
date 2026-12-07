@@ -222,6 +222,11 @@ enum {
     MP_PLAYER_POPULATION = 11,
     // what this game's player can't do for now: part is MP_CONTROL_*'s bits
     MP_PLAYER_CONTROLS = 12,
+    // vehicle_id, which this game simulates, crashed with another player's vehicle other, and that player's game
+    // says what the crash did to it, at time on the server's clock. part 0, its first blow: its speed changed by
+    // velocity (metres a second), its turn by spin (radians a second). part 1, how the crash left it: at position,
+    // turned as rotation (a unit quaternion), moving at velocity and turning at spin
+    MP_PLAYER_VEHICLE_CRASH = 13,
 };
 
 enum {
@@ -249,6 +254,10 @@ typedef struct MpPlayerEvent {
     uint16_t damage;
     uint8_t part;
     uint16_t model;  // with MP_PLAYER_MOUNT
+    uint32_t other;  // with MP_PLAYER_VEHICLE_CRASH
+    uint32_t time;
+    float rotation[4];
+    float spin[3];
 } MpPlayerEvent;
 
 // A client for the server at "host:port", or NULL if no socket could be opened. Nothing is sent until the first
@@ -293,6 +302,14 @@ void mp_core_client_hit(MpCoreClient *client, uint16_t target, uint8_t weapon, u
 // number for a vehicle's part: a wheel bursts). The server decides what it takes and tells the vehicle's game.
 void mp_core_client_vehicle_hit(MpCoreClient *client, uint32_t vehicle_id, uint8_t weapon, uint8_t part,
                                 const float *place);
+// This game's vehicle by crashed, here, with vehicle_id that another game simulates, and changed its speed by push
+// (metres a second) and its turn by spin (radians a second): the crash's first blow (part 0) at time on the
+// server's clock. Or (part 1) how the crash left it: at time it was at place, turned as rotation (a unit
+// quaternion), moving at push and turning at spin. The server checks it and tells the vehicle's game, which takes
+// the first in place of the blow it worked out itself and puts its vehicle where the second has it.
+void mp_core_client_vehicle_crash(MpCoreClient *client, uint32_t vehicle_id, uint32_t by, uint32_t time,
+                                  uint8_t part, const float *place, const float *rotation, const float *push,
+                                  const float *spin);
 // What is hurting this game's player in its own game (fire, gas) is the player by's, with that weapon.
 void mp_core_client_hurt(MpCoreClient *client, uint16_t by, uint8_t weapon);
 // Says a line in the chat (UTF-8): the server cleans it and passes it on to everybody, this game included.

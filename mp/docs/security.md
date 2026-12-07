@@ -61,6 +61,20 @@ at its wheel; anything else is passed on as towing nothing. A towed vehicle is g
 tows it, which is how a cheat could take an empty vehicle's simulation from 20 m away: it could already, by
 standing nearest to it.
 
+**As built (2026-12-07), a crash one game decides for another's vehicle** (`VehicleCrash`, protocol 22). This is a
+client changing how another player's vehicle moves, and then where it is, so it is the server's to believe or
+not: the vehicle that hit must be one the sender's game simulates, the vehicle hit one another player's game
+simulates, in the same world and within 25 m of each other as the server has them; the change of speed (or the
+speed it is left with) is at most twice the two vehicles' fastest speeds of the last second and a half, plus
+5 m/s, and never over 90 m/s; the turn at most 20 rad/s; where the crash is said to have left it is within 12 m
+of where its own game last had it, turned as a vehicle can be; and a game reports at most thirty a second. What
+isn't believed is counted (`Stats::crashes_refused`) and dropped: an honest game's can be late. The game that is
+told drops one older than 0.8 s. What is left to a cheat: within those bounds, it can shove a car it really is
+next to, or move it up to 12 m, at a speed the two really had, thirty times a second, without touching it. It
+has to drive within 25 m of its victim to do it; the bounds that are missing are that the two really touched
+(the server has no shapes), which way, and how often two vehicles can crash. A gamemode that judges a chase
+should count crashes per pair (`Stats::crashes`, not yet given to gamemodes).
+
 **As built (2026-12-07), lives.** The server holds each player's health and the weapons it gave it. A state can
 lower its player's health, never raise it, and can't hold a weapon the server didn't give (the state is dropped).
 A hit is believed when the shooter is alive and in the world, holds the weapon it names in its last state, the

@@ -377,6 +377,23 @@ Phase 2, first step. What works:
   more than 1.5 m from where its own game has it goes through this game's car on its way back instead of
   shoving it, a shove its player never gave. A car that spins isn't taken to follow its nose any more.
 
+- **One crash for both cars** (protocol 22). The same head-on crash still went one of two ways in each game
+  (the car thrown 7 m/s more to one side or not), and each game kept its own answer for its own car. Now one
+  game decides: the one that simulates the vehicle with the lower id. From a blow of 1.5 m/s or more between its
+  car and another player's (shown within a metre of its place: further off, what happens here isn't what happens
+  there, and each keeps its own), it says what its own step did to the other's car, the change of its speed and
+  of its turn, at once; and 0.2 s later, the crash over, how it left it: where it is, turned how, moving and
+  turning how. The server checks that both can be so (the hitting vehicle is the sender's, the other is somebody
+  else's, the two within 25 m, no more than a crash at the speeds they had can give, left within 12 m of where
+  it was) and passes them on. The other's game takes the first in place of the blow it worked out itself, and
+  puts its car where the second has it, moved on by the time the news took. The deciding game leaves the other's
+  car to its own physics until that car's samples are of after it was put there. A sustained push stays each
+  game's own. `$GTASA_MP_OWN_CRASHES=1` has a game decide none, to compare: at 100 ms, 20 ms, 2%, ten head-on
+  crashes each way, the two games were at worst 1.0 to 1.4 m apart in nine and 3.1 m in one with it, and over
+  3.2 m (to 4.7 m) in five of ten without; they agreed again within 0.25 m after 1.0 s (median) for 1.7 s. A
+  PIT at 150 km/h, six each way: 0.3 to 0.7 m apart with it, 1.0 to 1.9 m without. Where the deciding game has
+  the car more than 5 m from where it is, only how it moves and turns is taken.
+
 - **Bikes, aircraft, boats, and what moves on a vehicle** (protocol 14). A driver's state carries the rest of
   what the game reads off its pad: the lean (a bike's rider forward and back, so a wheelie and a stoppie; an
   aircraft's nose), the second stick (hydraulics, a turret, a tow truck's arm, a jet's nozzles), the two keys
@@ -492,17 +509,19 @@ Measured the same way with the bench (2026-12-07), headless:
 | `trial-*` (with `SAO_GAMEMODE=$PWD/mp/gamemodes/bust/main.ts BUST_DEV=1 BUST_DB=:memory:`) | a time trial down the runway: given the car, held, let go, three checkpoints, the time; a restart; the way out | let go 4 to 10 ms after the server's moment; 7.515 s then 7.549 s; the car gone at the restart and at the end; the watcher saw no vehicle |
 | `parachute-*` (with `$SAO_COMMANDS=1`) | 200 m up with a parachute: the fall at 30 m/s, the opening, a turn, a brake, the landing | the same animations in the other game, in the same order; 5 cm off its path, 90 ms behind |
 
-Two cars of two games that touch (2026-12-07, headless, each run three times; the bench's `== contacts`). "Apart"
-is how far the two games disagree on where one car is from the other, "ghost" how far a game shows the other's
-car from where its own game has it, both at their worst during the contact and the 1.5 s after:
+Two cars of two games that touch (2026-12-07, headless, each run five times or more, with one game deciding
+the crashes, protocol 22; the bench's `== contacts`). "Apart" is how far the two games disagree on where one car
+is from the other, at its worst during the contact and the 1.5 s after; "ghost" is how far a game shows the
+other's car from where its own game has it, the worst of all the runs. The machine ran other work during part
+of these, and a run in five or so is well off the others:
 
 | Script (each script's first lines say its `--spawn`) | What happens | No delay: apart, ghost | 100 ms, 20 ms, 2% | 200 ms, 50 ms, 5% |
 |---|---|---|---|---|
-| `crash-*` | two Infernus head-on, 95 km/h each | 0.4 to 1.0 m, 0.2 to 0.8 m (2.6 to 3.3 m in two later runs of five) | 0.6 to 3.8 m, 0.4 to 2.7 m | 1.3 to 2.4 m, 1.0 to 2.4 m |
-| `side-*` | a Sultan at 90 km/h into the side of one standing across its way | 0.3 to 0.4 m, 0.3 m | 0.5 to 0.7 m, 0.6 m | 1.1 to 1.6 m, 1.9 m (6 m in one run of three) |
-| `pit-*` | a chase's PIT at 150 km/h: caught up from a lane to the left, a turn into the rear wing | 0.1 to 0.5 m, 0.3 to 1.1 m | 1.7 m, 0.9 m | 2.8 to 3.2 m, 2.5 m |
-| `push-*` | a Sultan pushes another from behind for 8 s, 25 km/h | 0.1 to 0.3 m, 0.3 m | 0.3 m, 0.35 m | 0.6 to 1.4 m, 1.7 m |
-| `pin-*` | a Sultan drives another 9 m into a wall and holds it there | 0.25 to 0.6 m, 0.5 m | 0.9 to 1.1 m, 1.0 m | 1.6 to 1.9 m, 1.8 m |
+| `crash-*` | two Infernus head-on, 95 km/h each | 0.4 to 1.9 m, 1.4 m | 0.9 to 1.5 m in fourteen runs of twenty, 2.1 to 3.8 m in six; 3.2 m (without deciding: over 3.2 m in five of ten) | 1.8 to 6.5 m, 3.8 m (without: 5.5 to 7.1 m in five of six) |
+| `side-*` | a Sultan at 90 km/h into the side of one standing across its way | 0.2 to 0.8 m, 1.2 m | 0.1 to 1.1 m (2.1 m once), 2.2 m | 2.1 to 4.4 m, 4.2 m |
+| `pit-*` | a chase's PIT at 150 km/h: caught up from a lane to the left, a turn into the rear wing | 0.2 to 1.8 m, 1.6 m | 0.3 to 1.7 m, 1.1 m (without: 1.0 to 1.9 m); 4 to 10 m in three runs of one series where nothing was decided | 2.1 to 4.2 m (10.6 m once), 4 m |
+| `push-*` | a Sultan pushes another from behind for 8 s, 25 km/h | 0.0 to 0.2 m, 0.2 m | 0.4 to 1.3 m, 1.2 m | 0.8 to 1.0 m (2.7 m once), 2.7 m |
+| `pin-*` | a Sultan drives another 9 m into a wall and holds it there | 0.3 to 0.7 m, 0.5 m | 0.6 to 1.6 m, 2.1 m | 1.5 to 3.0 m (26.6 m in one run of ten, no crash decided in it: not understood) |
 
 The other kinds of vehicle, and what moves on them (2026-12-07, headless, one run each; how far the watcher's
 game shows it from where its own game has it at the same moment, median and 95% of the frames):
@@ -605,8 +624,16 @@ Known gaps, next:
 - **Two players' cars that touch, what's left.** A head-on crash at 190 km/h between them doesn't always go the
   same way in both games (one run in three at 100 ms: the cars shown 2 to 4 m apart for a second, then the
   same again): the bench's games draw 30 frames a second, a frame is 1.8 m at that speed, and what the game's
-  crash does depends on how deep the cars are in each other when it finds them. Having one game decide a
-  crash for both cars, checked by the server, would end that; not done. Of two cars that crash the one with
+  crash does depends on how deep the cars are in each other when it finds them. One game now decides a
+  crash for both cars, checked by the server (protocol 22), and the two games end on the same crash; but for as
+  long as the news takes (0.2 s and a round trip), the other game has moved its car on its own answer, and the
+  car is then put where the deciding game has it in one step: a jump of 0.2 to 1.6 m seen at 100 ms, not
+  smoothed, in the middle of the crash. At 200 ms, 50 ms, 5% a crash is still 2 to 6 m apart for a moment (5 to
+  7 m without). Only where a crash leaves a car and how it moves is decided so: what it breaks (panels,
+  health) is still each owner's own game's, and so is a blow under 1.5 m/s, a push, and a crash with a car
+  shown more than a metre from its place (a PIT at 150 km/h over a bad network, mostly). The player of the car
+  that is put right loses what it did at the wheel for those 0.2 s. Three cars in one crash are decided two by
+  two. Of two cars that crash the one with
   the lower id turns more: the game's own unevenness, now the same in every game, not yet taken out. A car
   another game drives that hits a wall or a post goes on for the 150 to 250 ms the news takes (2 m at
   150 km/h), and one that hits a car of this game's own traffic, which its game doesn't have, is pulled through
