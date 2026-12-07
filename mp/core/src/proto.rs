@@ -4,7 +4,7 @@
 use crate::wire::{Reader, WireError, WireResult, Writer};
 
 /// Checked in the handshake: a client built from another version of this file is refused.
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 /// The largest datagram either side sends, which fits any path's MTU.
 pub const MAX_DATAGRAM: usize = 1200;
 /// Server ticks, and the most a client sends its own state, a second.
@@ -40,8 +40,10 @@ pub mod state_flags {
     pub const HANDBRAKE: u16 = 1 << 4;
     /// on foot, getting into `vehicle_id` by `seat`'s door: the seat is asked for from here
     pub const ENTERING: u16 = 1 << 5;
+    /// with VEHICLE: still in its seat and getting out of it. The seat is the player's until it's on foot.
+    pub const LEAVING: u16 = 1 << 6;
     /// every bit that means something: a sample with another set is refused
-    pub const ALL: u16 = SPRINT | DUCK | JUMP | VEHICLE | HANDBRAKE | ENTERING;
+    pub const ALL: u16 = SPRINT | DUCK | JUMP | VEHICLE | HANDBRAKE | ENTERING | LEAVING;
 }
 
 /// `PlayerState::move_amount` at a stick pushed all the way.
@@ -154,6 +156,7 @@ impl PlayerState {
         self.flags & !state_flags::ALL == 0
             && self.move_amount <= MOVE_AMOUNT_FULL
             && self.flags & both != both
+            && (self.flags & state_flags::LEAVING == 0 || self.flags & state_flags::VEHICLE != 0)
             && (!self.has_vehicle() || (self.seat < MAX_SEATS && self.vehicle_id != 0))
     }
 }

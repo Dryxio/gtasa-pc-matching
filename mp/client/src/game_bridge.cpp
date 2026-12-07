@@ -245,6 +245,14 @@ int MpGameLocalPlayer(MpPlayerState *state, int *vehicleHandle)
             }
         }
         state->flags |= MP_STATE_VEHICLE;
+        // getting out: said from the moment it starts, as the game only has the player out of the vehicle when
+        // it's done, and the others play it as it happens
+        if (ped->GetPedIntelligence()->FindTaskActiveByType(CTaskTypes::TASK_COMPLEX_LEAVE_CAR) != NULL) {
+            state->flags |= MP_STATE_LEAVING;
+            state->flags &= ~MP_STATE_HANDBRAKE;
+            state->gas = 0;
+            state->brake = 0;
+        }
         *vehicleHandle = CPools::GetVehiclePool().GetIndex(vehicle);
     } else if (!ped->m_nPedFlags.bInVehicle) {
         // Getting into one, from the walk to its door on: the seat is asked for from here.
@@ -568,6 +576,22 @@ static bool UpdateSeat(int slot, CPlayerPed *ped, const MpPlayerState *state, in
         if (!sat)
             ped->GetPedIntelligence()->AddTaskDefault(new CTaskSimplePlayerOnFoot(), false);
         SetStage(slot, STAGE_FOOT, -1, 0);
+    }
+
+    // getting out, in its own game: played here from now, not when it's done there
+    if ((state->flags & MP_STATE_VEHICLE) && (state->flags & MP_STATE_LEAVING) && vehicle != NULL &&
+        (remoteStage[slot] == STAGE_SEATED || remoteStage[slot] == STAGE_LEAVING)) {
+        if (remoteStage[slot] == STAGE_SEATED && sat) {
+            CVehicle *leaving = ped->m_pMyVehicle;
+            if (leaving->pDriver == ped)
+                leaving->SetCarDoorLocks(CARLOCK_UNLOCKED);
+            ped->GetPedIntelligence()->AddTaskPrimaryMaybeInGroup(new CTaskComplexLeaveCar(leaving, 0, 0, true, false),
+                                                                  false);
+            SetStage(slot, STAGE_LEAVING, CPools::GetVehiclePool().GetIndex(leaving), 0);
+        }
+        pad->OldState = pad->NewState;
+        pad->NewState.Clear();
+        return false;
     }
 
     if ((state->flags & MP_STATE_VEHICLE) && vehicle != NULL) {

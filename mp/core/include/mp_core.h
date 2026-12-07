@@ -27,6 +27,7 @@ enum {
     MP_STATE_VEHICLE = 1 << 3,    // sat in a vehicle: vehicle_id and seat say where
     MP_STATE_HANDBRAKE = 1 << 4,
     MP_STATE_ENTERING = 1 << 5,   // on foot, getting into vehicle_id by seat's door
+    MP_STATE_LEAVING = 1 << 6,    // with MP_STATE_VEHICLE: still in its seat, getting out of it
 };
 #define MP_MOVE_AMOUNT_FULL 128
 
