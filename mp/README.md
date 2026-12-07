@@ -54,6 +54,9 @@ This folder is not part of the upstream project (Almamu/gtasa-pc-matching). It l
 | `src/Game/Peds/PlayerPed.cpp` | where the player's group of movement animations is chosen | under a server every player walks as its model does, as the game's second player already did |
 | `src/Game/Vehicles/Vehicle.cpp` | the top of `CVehicle::ProcessSirenAndHorn` | `MpGameVehicleHornHook()`: a remote player's vehicle has its horn and siren from its own game, not from the local pad |
 | `src/Game/Core/Physical.cpp` | the three collision loops (`ProcessShiftSectorList`, `ProcessCollisionSectorList`, `ProcessCollisionSectorList_SimpleCar`), in the test of the two that touch | `MpGameNoCollision()`: the gamemode has two players' bodies or vehicles, or one of its actors and somebody, go through each other |
+| `src/Game/Core/Init_overlay.cpp` | `cHandlingDataMgr::LoadHandlingData`, before each line is turned into the game's units | `MpGameHandlingLoaded()`, `MpGameBikeHandlingLoaded()`: the line as handling.cfg has it is kept, to make a vehicle's own handling from |
+| `src/Game/Vehicles/handlingMgr.h` | `cHandlingDataMgr::ConvertDataToGameUnits` | public, for the same |
+| `src/Game/Vehicles/Automobile.cpp` | `ProcessControl`, the car that floats as a boat | `MpGameBoatHandling()`: the boat handling the gamemode gave that vehicle |
 | `src/Game/Weapons/Weapon.cpp` | the top of `CWeapon::GenerateDamageEvent` | `MpGameDamageHook()`: a bullet or a blow on a remote player, or a remote player's, does nothing here; the local player's is told to the server, with the piece of the body it hit; a remote player's gas or spray on the local player is told as its doing |
 | `src/Game/Vehicles/Vehicle.cpp` | the top of `CVehicle::InflictDamage` | `MpGameVehicleDamageHook()`: a vehicle is damaged by the game that simulates it; the local player's bullet on another game's is told to the server, and a remote player's shown bullet does nothing to this game's |
 | `src/Game/Weapons/Weapon.cpp` | `CWeapon::FireInstantHit` and `CWeapon::DoBulletImpact`, where a bullet bursts a tyre | the same hook, with the wheel |
@@ -278,6 +281,29 @@ server.command("heal", (player) => { player.setHealth(100); return "healed"; }, 
   Known gaps: no pair of players set apart from the others (a team that is solid for itself only); an actor has
   no animation and still turns its head to a noise; a thrown weapon of a player that can't fire isn't refused;
   a modified game could still push the others (the server doesn't check contacts on foot).
+- **How vehicles drive, and the camera** (protocol 24). `server.setHandling(model, handling)`: every vehicle of
+  a model, in every game and for those who join later; `player.setHandling(handling)`: the vehicle that player
+  drives, whatever it is, on top of its model's, going with the player from one vehicle to the next. `handling`
+  is what differs from handling.cfg, by its columns' names and in its units: all of a car's line, and the lines of
+  bikes, of what flies and of boats (`bike`, `flying`, `boat`); under `scale`, a number multiplies what the vehicle
+  has (`{ scale: { engineAcceleration: 1.07 } }`), so that a gamemode needn't know the game's numbers; `null` gives
+  the game's own back. The game shares one handling between all the vehicles of a line; a changed vehicle gets its
+  own copy, made from the file's line (kept as read: the game's units aren't turned back exactly), and what the
+  vehicle keeps of it (mass, centre of mass, drag, buoyancy, suspension) follows. MTA has this per model and per
+  vehicle in the file's units (`setModelHandling`, `setVehicleHandling`), SA-MP not at all. `player.setCamera`:
+  from a place at a place (`position`, `lookAt`), from a place watching a player (`watch`), behind a player as the
+  game follows its own (`follow`), with `fov` (alone: the game's own camera's angle) and `ms`, the time the move
+  from where it looks now takes; `resetCamera`, `shakeCamera(strength)`, `fadeCamera(out, ms, colour)`. BUST's
+  chaser has 7% more engine and 4% more top speed than the fugitive in the same car, the screen is dark while a
+  round's world comes, and the one who lost watches the one who won. Known gaps: the server doesn't know the
+  game's handling numbers (no `getHandling`, and its speed check is one limit for every vehicle, whatever handling
+  it was given); the suspension's limits are a model's in the game (its collision lines are shared), so one
+  vehicle's change of them shows on the others of its model; a player's own handling is in its own game only (the
+  others see the vehicle move as it does, but would drive it by the model's if they took the wheel); `follow` and
+  `watch` of a player far away only have it in sight while the server shows it to that game (what a player is sent
+  goes by where its body is, not by where its camera is: no spectating across the map yet); the camera isn't
+  attached to a vehicle with an offset, nor to a gamemode's actor; a fade also covers the game's own HUD, and a
+  camera moved over `ms` goes in a straight line.
 - **BUST's lobby** (`mp/gamemodes/bust/lobby.ts`, `lobby-hud.ts`): Grove Street as BUST's MTA server has it (its
   config.lua, lobby.lua, interactions.lua). A player in no trial and no chase is in the lobby: the players there
   go through each other, nobody fires or aims, the town is empty, and BUST's seven hosts stand at their places with

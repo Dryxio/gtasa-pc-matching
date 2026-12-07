@@ -221,6 +221,30 @@ export interface Calls {
     players?: boolean;
     vehicles?: boolean;
   };
+  /** How vehicles handle. With a model and no player: the vehicles of that model in every game, and in the games of those who join later. With a player: the vehicle that player drives, whatever its model, on top of its model's. handling holds what differs from the game's own handling.cfg, by its columns' names and in its units (mass, turnMass, dragCoeff, centerOfMass [x, y, z], percentSubmerged, tractionMultiplier, tractionLoss, tractionBias, numberOfGears, maxVelocity, engineAcceleration, engineInertia, driveType, engineType, brakeDeceleration, brakeBias, abs, steeringLock, suspensionForceLevel, suspensionDamping, suspensionHighSpeedDamping, suspensionUpperLimit, suspensionLowerLimit, suspensionFrontRearBias, suspensionAntiDiveMultiplier, seatOffsetDistance, collisionDamageMultiplier, monetary, modelFlags, handlingFlags, headLight, tailLight, animGroup, and the lines of bikes, of what flies and of boats under bike, flying and boat). Under scale, the same names with a number each: what the vehicle has is multiplied by it (0.01 to 100), after what is set. None gives the game's own back. */
+  setHandling: {
+    player?: number;
+    model?: number;
+    handling?: unknown;
+  };
+  /** Where a player's game looks from. position and lookAt: from there, at that place. position and watch: from there, turning to keep that player in sight. follow: behind that player, as the game follows its own. shake: shakes where it is, that hard. None of them: the game's own camera again. fov is its angle in degrees (the game's own if none), ms how long it takes to get there from where it looks now (at once if none). */
+  camera: {
+    player: number;
+    position?: [number, number, number];
+    lookAt?: [number, number, number];
+    watch?: number;
+    follow?: number;
+    shake?: number;
+    fov?: number;
+    ms?: number;
+  };
+  /** A player's screen goes to a colour (out true, the default; black if no colour) or comes back from it (out false), in ms (1000 if none). */
+  fade: {
+    player: number;
+    out?: boolean;
+    ms?: number;
+    colour?: number[];
+  };
   /** Shows the player, and nobody else, somebody of the gamemode's standing there, by a number of the gamemode's (0 to 255): a ped of that model that doesn't move, isn't hurt and isn't synchronised. Players go through it unless solid. No model takes it away. */
   actor: {
     player: number;

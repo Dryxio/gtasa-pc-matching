@@ -234,6 +234,18 @@ float gapMax = 0.0f;
 Clock::time_point lastReport;
 std::vector<MpRemotePlayer> remotes(1024);
 std::unordered_map<uint16_t, RemoteView> views;
+// The player the gamemode has the camera watch or follow, or -1; and who that is in this game: 0 the local one,
+// a remote's handle, -1 when it isn't in sight.
+int cameraTarget = -1;
+int CameraSlot()
+{
+    if (cameraTarget < 0 || client == nullptr)
+        return -1;
+    if (cameraTarget == mp_core_client_player_id(client))
+        return 0;
+    auto found = views.find((uint16_t)cameraTarget);
+    return found != views.end() ? found->second.shown : -1;
+}
 std::vector<MpRemoteVehicle> remoteVehicles(1024);
 std::unordered_map<uint32_t, VehicleView> vehicles;
 std::unordered_map<int, uint32_t> vehicleIdByHandle;
@@ -965,6 +977,17 @@ void TakePlayerEvents(int playerId)
             break;
         case MP_PLAYER_ACTOR:
             MpGameActor(event.part, event.model, event.position, event.heading, event.placed);
+            break;
+        case MP_PLAYER_CAMERA:
+            fprintf(stderr, "mp: camera mode %u, at (%.1f, %.1f, %.1f), player %u, fov %.0f, over %u ms\n",
+                    (unsigned)event.part, event.position[0], event.position[1], event.position[2],
+                    (unsigned)event.player_id, event.heading, (unsigned)event.time);
+            cameraTarget = event.part == MP_CAMERA_WATCH || event.part == MP_CAMERA_FOLLOW ? (int)event.player_id : -1;
+            MpGameCamera(event.part, event.position, event.velocity, CameraSlot(), event.heading, (int)event.time);
+            break;
+        case MP_PLAYER_CAMERA_FADE:
+            fprintf(stderr, "mp: screen fades %s over %u ms\n", event.placed ? "out" : "in", (unsigned)event.time);
+            MpGameCameraFade(event.placed, (int)event.time, event.health, event.weapon, event.armour);
             break;
         case MP_PLAYER_MARK:
             fprintf(stderr, "mp: mark %u, kind %u, at (%.1f, %.1f, %.1f)\n", (unsigned)event.part,
@@ -1701,6 +1724,21 @@ void MpClientFrame(void)
     MpGameHoldFrame();
     MpGamePopulationFrame();
     MpGameActorsFrame();
+    // how vehicles drive and where the player looks from, as the gamemode says
+    {
+        uint16_t model = 0;
+        uint8_t ids[MP_HANDLING_FIELDS];
+        uint32_t values[MP_HANDLING_FIELDS];
+        size_t count = 0;
+        while (mp_core_client_poll_handling(client, &model, ids, values, MP_HANDLING_FIELDS, &count)) {
+            fprintf(stderr, "mp: handling of %u: %u fields\n", (unsigned)model, (unsigned)count);
+            MpGameHandling(model, ids, values, (int)count);
+        }
+    }
+    MpGameHandlingFrame();
+    if (cameraTarget >= 0)
+        MpGameCameraTarget(CameraSlot());
+    MpGameCameraFrame();
     // the gamemode's display scripts: what the server sent of them, and what they may read
     {
         static char data[300 * 1024];
@@ -1937,6 +1975,11 @@ void MpClientStop(void)
     const float nowhere[3] = {0.0f, 0.0f, 0.0f};
     MpGameActor(-1, 0, nowhere, 0.0f, 0);
     MpGameCollisions(0, 0);
+    MpGameHandling(-1, NULL, NULL, 0);
+    MpGameHandlingFrame();
+    cameraTarget = -1;
+    MpGameCamera(MP_CAMERA_OWN, nowhere, nowhere, -1, 0.0f, 0);
+    MpGameCameraFade(0, 0, 0, 0, 0);
     // the vehicles made here for the world go with the connection; the game's own stay
     for (auto &entry : vehicles) {
         if (entry.second.handle >= 0 && !entry.second.owned)

@@ -142,6 +142,17 @@ pub enum PlayerEvent {
     Hold { on: bool, at: u32 },
     /// what this client's player can't do for now (`proto::controls`' bits)
     Controls { off: u8 },
+    /// where this client's game looks from (`proto::camera`'s modes)
+    Camera {
+        mode: u8,
+        position: [f32; 3],
+        look_at: [f32; 3],
+        target: u16,
+        fov: f32,
+        ms: u16,
+    },
+    /// this client's screen goes to a colour or comes back from it
+    CameraFade { out: bool, ms: u16, colour: [u8; 3] },
     /// somebody of the gamemode's that stands there for this client (`model` 0: taken away; `proto::actor`)
     Actor {
         id: u8,
@@ -223,6 +234,9 @@ pub struct Client {
     /// what this client's player looks like, as the server has it
     own_skin: u16,
     own_collisions: u8,
+    /// how vehicles handle, as the server said and the game hasn't taken yet: a model (0: the one driven) and
+    /// its fields
+    handlings: VecDeque<(u16, Vec<(u8, u32)>)>,
     own_pose: Pose,
     /// the world's clock and weather as the server last said, until taken
     world: Option<(u8, u8, u8)>,
@@ -276,6 +290,7 @@ impl Client {
             remotes: BTreeMap::new(),
             own_skin: 0,
             own_collisions: 0,
+            handlings: VecDeque::new(),
             own_pose: Pose::default(),
             world: None,
             scores: (0, Vec::new()),
@@ -465,6 +480,12 @@ impl Client {
     /// What this client's player looks like, as the server has it.
     pub fn own_skin(&self) -> u16 {
         self.own_skin
+    }
+
+    /// The next handling the server said: a model (0: the vehicle this client's player drives) and what differs
+    /// from the game's own (`proto::handling`'s numbers, each with its value's bits).
+    pub fn poll_handling(&mut self) -> Option<(u16, Vec<(u8, u32)>)> {
+        self.handlings.pop_front()
     }
 
     /// What this client's player goes through, as the server says (`proto::collisions`' bits).
@@ -948,6 +969,29 @@ impl Client {
             Message::Controls { off } => {
                 self.player_events.push_back(PlayerEvent::Controls { off })
             }
+            Message::Handling { model, fields } => {
+                if self.handlings.len() < 1024 {
+                    self.handlings.push_back((model, fields));
+                }
+            }
+            Message::Camera {
+                mode,
+                position,
+                look_at,
+                target,
+                fov,
+                ms,
+            } => self.player_events.push_back(PlayerEvent::Camera {
+                mode,
+                position,
+                look_at,
+                target,
+                fov,
+                ms,
+            }),
+            Message::CameraFade { out, ms, colour } => self
+                .player_events
+                .push_back(PlayerEvent::CameraFade { out, ms, colour }),
             Message::Collisions { player_id, off } => {
                 if self.player_id == Some(player_id) {
                     self.own_collisions = off;

@@ -73,6 +73,11 @@
 #include "../Core/ModelIds.h"
 #include "../Control/replay.h"
 
+#if defined(GTA_MP)
+// mp/client/src/game_bridge.cpp: the boat handling the gamemode gave a vehicle, or the game's own
+tBoatHandlingData *MpGameBoatHandling(CVehicle *pVehicle, tBoatHandlingData *pOwn);
+#endif
+
 // The file's own .rdata (870fd4-8710d0), after the header constants: cl writes it in definition order, and the
 // original's is Android's order of these definitions (Automobile.cpp:87-88, 500-513, 861-868, 2418, 2815-2819,
 // 3645-3648, 4328-4330, 4587-4588, 5655, 6863-6869, 7167-7168, 7246-7249, 7308-7312, 7751-7757, 8315), with PC's
@@ -3505,8 +3510,14 @@ void CAutomobile::ProcessControl()
         {
             CVehicleModelInfo *pModelInfo = (CVehicleModelInfo *)CModelInfo::GetModelInfo(GetModelIndex());
             int32 nHandlingIndex = pModelInfo->m_handlingId;
+#if defined(GTA_MP)
+            // mp/client: the one the gamemode gave this vehicle, when it gave one
+            ProcessBoatControl(MpGameBoatHandling(this, mod_HandlingManager.GetBoatPointer(nHandlingIndex)),
+                               GunOrientation, bHasHitWall, bGrounded);
+#else
             ProcessBoatControl(mod_HandlingManager.GetBoatPointer(nHandlingIndex), GunOrientation, bHasHitWall,
                                bGrounded);
+#endif
             if (m_nPhysicalFlags.bIsInWater)
                 m_nPhysicalFlags.bForceFullWaterCheck = true;
             else

@@ -383,6 +383,9 @@ struct Player {
     controls_off: u8,
     collisions_off: u8,
     actors: Vec<u8>,
+    /// the gamemode gave the vehicle it drives a handling of its own, or put its camera somewhere
+    own_handling: bool,
+    own_camera: bool,
     /// a knife from behind is being played on it: when it dies of it, and whose knife
     stealth: Option<(Instant, u16)>,
     /// where in the list of players its next `Far` starts
@@ -541,6 +544,8 @@ pub struct Server {
     scripts: Vec<(String, Vec<u8>)>,
     /// whether the players' games make their own people, and their own traffic: what one that joins is told
     population: (bool, bool),
+    /// how the vehicles of a model handle, as the gamemode said for everybody: what differs from the game's own
+    handling: HashMap<u16, Vec<(u8, u32)>>,
     pub stats: Stats,
     /// print joins, leaves and violations
     pub verbose: bool,
@@ -870,6 +875,7 @@ impl Server {
             gamemode: None,
             scripts: Vec::new(),
             population: (true, true),
+            handling: HashMap::new(),
             stats: Stats::default(),
             verbose: false,
         })
@@ -1123,6 +1129,8 @@ impl Server {
                 controls_off: 0,
                 collisions_off: 0,
                 actors: Vec::new(),
+                own_handling: false,
+                own_camera: false,
                 kills: 0,
                 deaths: 0,
                 last_scores: None,

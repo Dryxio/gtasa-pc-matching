@@ -3911,6 +3911,400 @@ bool MpGameNoCollision(CEntity *a, CEntity *b)
     return (off & (vehicle ? MP_COLLISIONS_VEHICLES : MP_COLLISIONS_PLAYERS)) != 0;
 }
 
+// How vehicles drive, as the gamemode says. The game keeps one handling for each line of handling.cfg, shared by
+// every vehicle of the models that name it; a vehicle the gamemode changed gets its own copy here, made from the
+// line as the file has it (its units: the game's own aren't turned back exactly) with the gamemode's fields over it.
+typedef std::vector<std::pair<uint8_t, uint32_t> > HandlingFields;
+static tHandlingData fileHandling[VT_MAX];
+static tBikeHandlingData fileBikeHandling[NUM_BIKE_HANDLING_DATA];
+static std::map<int, HandlingFields> modelHandling;  // by model
+static HandlingFields ownHandling;  // the local player's vehicle's, on top of its model's
+static uint32_t handlingStamp = 1;  // goes up with every change
+
+struct VehicleHandling {
+    tHandlingData car;
+    tBikeHandlingData bike;
+    tFlyingHandlingData flying;
+    tBoatHandlingData boat;
+    uint32_t stamp;
+    bool own;
+    bool hasBike;
+    bool suspension;  // its fields touch what SetupSuspensionLines reads
+    bool flags;  // its fields touch the handling flags the vehicle keeps a copy of
+};
+static std::map<int, VehicleHandling *> vehicleHandling;  // by the vehicle's handle
+
+// Called by cHandlingDataMgr::LoadHandlingData for each line, before it turns it into the game's units.
+void MpGameHandlingLoaded(const tHandlingData *pHand)
+{
+    int index = (int)(pHand - mod_HandlingManager.m_aHandlingData);
+    if (index >= 0 && index < VT_MAX)
+        fileHandling[index] = *pHand;
+}
+
+void MpGameBikeHandlingLoaded(const tBikeHandlingData *pBikeHand)
+{
+    int index = (int)(pBikeHand - mod_HandlingManager.m_aBikeHandlingData);
+    if (index >= 0 && index < NUM_BIKE_HANDLING_DATA)
+        fileBikeHandling[index] = *pBikeHand;
+}
+
+// The number a field's value goes in, for those that are numbers with a fraction: mp/core's handling numbers.
+static float *HandlingFloat(VehicleHandling &to, int id)
+{
+    tHandlingData &car = to.car;
+    switch (id) {
+    case 0: return &car.fMass;
+    case 1: return &car.fTurnMass;
+    case 2: return &car.fDragCoeff;
+    case 3: return &car.CentreOfMass.x;
+    case 4: return &car.CentreOfMass.y;
+    case 5: return &car.CentreOfMass.z;
+    case 7: return &car.fTractionMultiplier;
+    case 8: return &car.fTractionLoss;
+    case 9: return &car.fTractionBias;
+    case 11: return &car.Transmission.m_fMaxVelocity;
+    case 12: return &car.Transmission.m_fEngineAcceleration;
+    case 13: return &car.Transmission.m_fEngineInertia;
+    case 16: return &car.fBrakeDeceleration;
+    case 17: return &car.fBrakeBias;
+    case 19: return &car.fSteeringLock;
+    case 20: return &car.fSuspensionForce;
+    case 21: return &car.fSuspensionDamping;
+    case 22: return &car.fSuspensionHighSpdComDamp;
+    case 23: return &car.fSuspensionUpperLimit;
+    case 24: return &car.fSuspensionLowerLimit;
+    case 25: return &car.fSuspensionBias;
+    case 26: return &car.fSuspensionAntiDive;
+    case 27: return &car.fSeatOffsetDist;
+    case 28: return &car.fCollisionDamageMultiplier;
+    }
+    // the three other lines are numbers one after the other, in the file's order
+    if (id >= 40 && id <= 54)
+        return &to.bike.fLeanFwdCOMMult + (id - 40);
+    if (id >= 60 && id <= 80)
+        return &to.flying.fThrust + (id - 60);
+    if (id >= 90 && id <= 103)
+        return &to.boat.fThrustOffsetY + (id - 90);
+    return NULL;
+}
+
+static void PatchHandling(VehicleHandling &to, const HandlingFields &fields)
+{
+    for (size_t i = 0; i < fields.size(); i++) {
+        bool scale = (fields[i].first & MP_HANDLING_SCALE) != 0;
+        int id = fields[i].first & ~MP_HANDLING_SCALE;
+        uint32_t bits = fields[i].second;
+        if (id == 20 || id == 23 || id == 24 || id == 30)
+            to.suspension = true;
+        if (id == 31)
+            to.flags = true;
+        float *number = HandlingFloat(to, id);
+        if (number != NULL) {
+            float value;
+            memcpy(&value, &bits, sizeof(value));
+            if (scale)
+                *number *= value;
+            else
+                *number = id == 12 ? value * 0.4f : value;  // the engine's, as the file's reader takes it
+            continue;
+        }
+        tHandlingData &car = to.car;
+        switch (id) {
+        case 6: car.nPercentSubmerged = (uint8)(bits < 1 ? 1 : bits > 255 ? 255 : bits); break;
+        case 10: car.Transmission.m_nNumberOfGears = (uint8)(bits < 1 ? 1 : bits > 5 ? 5 : bits); break;
+        case 14: car.Transmission.m_nDriveType = (char)bits; break;
+        case 15: car.Transmission.m_nEngineType = (char)bits; break;
+        case 18: car.bABS = bits != 0; break;
+        case 29: car.nMonetaryValue = bits; break;
+        case 30: car.mFlags = bits; break;
+        case 31: car.hFlags = bits; break;
+        case 32: car.HeadLightType = (UInt8)bits; break;
+        case 33: car.RearLightType = (UInt8)bits; break;
+        case 34: car.AnimGroup = (UInt8)bits; break;
+        }
+    }
+}
+
+static int HandlingIdOf(CVehicle *vehicle)
+{
+    return ((CVehicleModelInfo *)CModelInfo::GetModelInfo(vehicle->GetModelIndex()))->GetHandlingId();
+}
+
+// A vehicle's own handling: the file's line, the model's fields, then the driver's.
+static void BuildHandling(CVehicle *vehicle, VehicleHandling &to, const HandlingFields *model, bool own)
+{
+    int id = HandlingIdOf(vehicle);
+    int bike = id - FIRST_BIKE_HANDLING;
+    to.car = fileHandling[id];
+    to.hasBike = bike >= 0 && bike < NUM_BIKE_HANDLING_DATA;
+    if (to.hasBike)
+        to.bike = fileBikeHandling[bike];
+    to.flying = *mod_HandlingManager.GetFlyingPointer((uint8)id);
+    to.boat = *mod_HandlingManager.GetBoatPointer((uint8)id);
+    to.suspension = to.flags = false;
+    if (model != NULL)
+        PatchHandling(to, *model);
+    if (own)
+        PatchHandling(to, ownHandling);
+    if (to.car.fMass < 1.0f)
+        to.car.fMass = 1.0f;
+    if (to.car.fTurnMass < 1.0f)
+        to.car.fTurnMass = 1.0f;
+    if (to.car.fSuspensionForce < 0.01f)
+        to.car.fSuspensionForce = 0.01f;
+    to.car.Transmission.m_nFlags = to.car.hFlags;
+    mod_HandlingManager.ConvertDataToGameUnits(&to.car);
+    if (to.hasBike)
+        mod_HandlingManager.ConvertBikeDataToGameUnits(&to.bike);
+}
+
+// Has the vehicle drive by `with`, or by the game's own with NULL, and what the vehicle keeps of its handling
+// follow, as its constructor sets it. `suspension` and `flags`: whether what goes or what comes touches those.
+static void PointHandling(CVehicle *vehicle, VehicleHandling *with, bool suspension, bool flags)
+{
+    int id = HandlingIdOf(vehicle);
+    int base = vehicle->GetBaseVehicleType();
+    vehicle->pHandling = with != NULL ? &with->car : mod_HandlingManager.GetPointer((uint8)id);
+    vehicle->pFlyingHandling = with != NULL ? &with->flying : mod_HandlingManager.GetFlyingPointer((uint8)id);
+    bool hasBike = id >= FIRST_BIKE_HANDLING && id < FIRST_BIKE_HANDLING + NUM_BIKE_HANDLING_DATA;
+    if (hasBike && base == VEHICLE_TYPE_BIKE)
+        ((CBike *)vehicle)->pBikeHandling = with != NULL ? &with->bike : mod_HandlingManager.GetBikePointer((uint8)id);
+    else if (hasBike && vehicle->GetVehicleType() == VEHICLE_TYPE_QUADBIKE)
+        ((CQuadBike *)vehicle)->pBikeHandling =
+            with != NULL ? &with->bike : mod_HandlingManager.GetBikePointer((uint8)id);
+    if (base == VEHICLE_TYPE_BOAT)
+        ((CBoat *)vehicle)->pBoatHandling = with != NULL ? &with->boat : mod_HandlingManager.GetBoatPointer((uint8)id);
+    tHandlingData *handling = vehicle->pHandling;
+    vehicle->m_fMass = handling->fMass;
+    vehicle->m_fTurnMass = handling->fTurnMass;
+    float z = vehicle->m_vecCOM.z;
+    vehicle->m_vecCOM = handling->CentreOfMass;
+    if (base == VEHICLE_TYPE_BIKE)
+        vehicle->m_vecCOM.z = z;  // a bike's is its own
+    vehicle->m_fBuoyancyConstant = handling->fBuoyancyConstant;
+    if (handling->fDragCoeff > 0.01f)
+        vehicle->m_fAirResistance = handling->fDragCoeff / GAME_AIR_RESISTANCE_MASS * 0.5f;
+    else
+        vehicle->m_fAirResistance = handling->fDragCoeff;
+    if (flags)
+        vehicle->hFlagsLocal = handling->hFlags;
+    if (suspension && (base == VEHICLE_TYPE_CAR || base == VEHICLE_TYPE_BIKE))
+        vehicle->SetupSuspensionLines();
+}
+
+void MpGameHandling(int model, const uint8_t *ids, const uint32_t *values, int count)
+{
+    HandlingFields fields;
+    for (int i = 0; i < count; i++)
+        fields.push_back(std::make_pair(ids[i], values[i]));
+    if (model < 0) {
+        modelHandling.clear();
+        ownHandling.clear();
+    } else if (model == 0)
+        ownHandling = fields;
+    else if (fields.empty())
+        modelHandling.erase(model);
+    else
+        modelHandling[model] = fields;
+    handlingStamp++;
+}
+
+void MpGameHandlingFrame(void)
+{
+    if (vehicleHandling.empty() && modelHandling.empty() && ownHandling.empty())
+        return;
+    // those whose vehicle is gone
+    for (std::map<int, VehicleHandling *>::iterator it = vehicleHandling.begin(); it != vehicleHandling.end();) {
+        if (CPools::GetVehiclePool().GetAt(it->first) == NULL) {
+            delete it->second;
+            vehicleHandling.erase(it++);
+        } else
+            ++it;
+    }
+    CPlayerPed *player = FindPlayerPed();
+    CVehicle *driven = FindPlayerVehicle();
+    if (driven != NULL && driven->pDriver != player)
+        driven = NULL;
+    for (int i = 0; i < CPools::GetVehiclePool().GetSize(); i++) {
+        CVehicle *vehicle = CPools::GetVehiclePool().GetSlot(i);
+        if (vehicle == NULL)
+            continue;
+        int base = vehicle->GetBaseVehicleType();
+        if (base != VEHICLE_TYPE_CAR && base != VEHICLE_TYPE_BIKE && base != VEHICLE_TYPE_BOAT)
+            continue;
+        int handle = CPools::GetVehiclePool().GetIndex(vehicle);
+        std::map<int, HandlingFields>::iterator model = modelHandling.find(vehicle->GetModelIndex());
+        bool own = vehicle == driven && !ownHandling.empty();
+        std::map<int, VehicleHandling *>::iterator had = vehicleHandling.find(handle);
+        if (!own && model == modelHandling.end()) {
+            if (had != vehicleHandling.end()) {
+                PointHandling(vehicle, NULL, had->second->suspension, had->second->flags);
+                delete had->second;
+                vehicleHandling.erase(had);
+            }
+            continue;
+        }
+        if (had != vehicleHandling.end() && had->second->stamp == handlingStamp && had->second->own == own)
+            continue;
+        VehicleHandling *with = had != vehicleHandling.end() ? had->second : new VehicleHandling;
+        bool suspension = had != vehicleHandling.end() && with->suspension;
+        bool flags = had != vehicleHandling.end() && with->flags;
+        BuildHandling(vehicle, *with, model == modelHandling.end() ? NULL : &model->second, own);
+        with->stamp = handlingStamp;
+        with->own = own;
+        vehicleHandling[handle] = with;
+        PointHandling(vehicle, with, suspension || with->suspension, flags || with->flags);
+    }
+}
+
+// Called by CAutomobile::ProcessControl for the one car that floats as a boat: its own boat handling, when the
+// gamemode gave it one.
+tBoatHandlingData *MpGameBoatHandling(CVehicle *pVehicle, tBoatHandlingData *pOwn)
+{
+    if (vehicleHandling.empty())
+        return pOwn;
+    std::map<int, VehicleHandling *>::iterator had = vehicleHandling.find(CPools::GetVehiclePool().GetIndex(pVehicle));
+    return had != vehicleHandling.end() ? &had->second->boat : pOwn;
+}
+
+// Where the local player looks from, as the gamemode says.
+static int cameraMode = MP_CAMERA_OWN;
+static int cameraSlot = -1;
+static CEntity *cameraEntity;  // who the game's camera was last told to look at; only ever compared
+static bool cameraPointed;  // whether it was told anything since the mode came
+static CVector cameraFrom, cameraTo, cameraLookFrom, cameraLookTo;
+static uint32 cameraMoveStart;
+static int cameraMoveMs;  // 0: no move going on
+static float cameraFov;  // 0: the game's
+
+// The player's vehicle when it is in one, or its body; NULL when it isn't in this game's world.
+static CEntity *CameraEntityOf(int slot)
+{
+    if (slot < 0 || slot >= WORLD_MAX_PLAYERS)
+        return NULL;
+    CPed *ped = CWorld::Players[slot].pPed;
+    if (ped == NULL)
+        return NULL;
+    if (ped->m_nPedFlags.bInVehicle && ped->m_pMyVehicle != NULL)
+        return ped->m_pMyVehicle;
+    return ped;
+}
+
+// The camera's place for this frame, and for FIXED where it looks: a move's, or where it ends.
+static void CameraPlace(void)
+{
+    float done = 1.0f;
+    if (cameraMoveMs > 0) {
+        done = (float)(CTimer::GetTimeInMilliseconds() - cameraMoveStart) / (float)cameraMoveMs;
+        if (done >= 1.0f) {
+            done = 1.0f;
+            cameraMoveMs = 0;
+        }
+        done = done * done * (3.0f - 2.0f * done);  // eased at both ends
+    }
+    CVector place = cameraFrom + (cameraTo - cameraFrom) * done;
+    TheCamera.SetCamPositionForFixedMode(place, CVector(0.0f, 0.0f, 0.0f));
+    if (cameraMode == MP_CAMERA_FIXED) {
+        CVector look = cameraLookFrom + (cameraLookTo - cameraLookFrom) * done;
+        TheCamera.TakeControlNoEntity(look, CCamera::TRANS_JUMP_CUT, 1);
+    }
+}
+
+// WATCH and FOLLOW: the game's camera told who to look at, when that changed.
+static void CameraPoint(void)
+{
+    CEntity *entity = CameraEntityOf(cameraSlot);
+    if (cameraPointed && entity == cameraEntity)
+        return;
+    if (cameraMode == MP_CAMERA_WATCH) {
+        if (entity != NULL)
+            TheCamera.TakeControl(entity, CCam::MODE_FIXED, CCamera::TRANS_JUMP_CUT, 1);
+        else
+            TheCamera.TakeControlNoEntity(cameraLookTo, CCamera::TRANS_JUMP_CUT, 1);
+    } else if (entity != NULL) {
+        TheCamera.TakeControl(entity, entity->GetIsTypeVehicle() ? CCam::MODE_CAM_ON_A_STRING : CCam::MODE_FOLLOWPED,
+                              CCamera::TRANS_JUMP_CUT, 1);
+    } else if (cameraPointed) {
+        // who it followed is out of sight: it stays where it was, looking there
+        CCam &cam = TheCamera.Cams[TheCamera.ActiveCam];
+        TheCamera.SetCamPositionForFixedMode(cam.Source, CVector(0.0f, 0.0f, 0.0f));
+        TheCamera.TakeControlNoEntity(cam.Source + cam.Front * 10.0f, CCamera::TRANS_JUMP_CUT, 1);
+    } else
+        return;  // nobody to follow yet
+    cameraEntity = entity;
+    cameraPointed = true;
+}
+
+void MpGameCamera(int mode, const float *position, const float *lookAt, int slot, float fov, int ms)
+{
+    if (mode == MP_CAMERA_SHAKE) {
+        CamShakeNoPos(&TheCamera, fov);
+        return;
+    }
+    CCam &cam = TheCamera.Cams[TheCamera.ActiveCam];
+    // the field of view: the gamemode's, moved to over the same time, or the game's back
+    if (fov > 0.0f) {
+        float from = ms > 0 ? (cameraFov > 0.0f ? cameraFov : cam.FOV) : fov;
+        TheCamera.LerpFOV(from, fov, ms > 0 ? (float)ms : 1.0f, true);
+        // the angle is set here and now: the game only sets it while the move lasts, and one that is over by the
+        // next frame would leave it at nothing (and the game looking for peds infinitely far)
+        TheCamera.ProcessFOVLerp(0.0f);
+        TheCamera.PersistFOV(true);
+    } else if (cameraFov > 0.0f)
+        TheCamera.PersistFOV(false);
+    cameraFov = fov > 0.0f ? fov : 0.0f;
+    if (mode == MP_CAMERA_OWN) {
+        if (cameraMode != MP_CAMERA_OWN) {
+            if (ms > 0)
+                TheCamera.Restore();
+            else
+                TheCamera.RestoreWithJumpCut();
+        }
+        cameraMode = MP_CAMERA_OWN;
+        cameraMoveMs = 0;
+        return;
+    }
+    CVector to(position[0], position[1], position[2]), look(lookAt[0], lookAt[1], lookAt[2]);
+    CVector from = cam.Source;
+    CVector lookFrom = cameraMode == MP_CAMERA_FIXED ? cameraLookTo : cam.Source + cam.Front * (look - to).Magnitude();
+    cameraMode = mode;
+    cameraSlot = slot;
+    cameraPointed = false;
+    cameraEntity = NULL;
+    cameraTo = to;
+    cameraLookTo = look;
+    cameraFrom = ms > 0 ? from : to;
+    cameraLookFrom = ms > 0 ? lookFrom : look;
+    cameraMoveStart = CTimer::GetTimeInMilliseconds();
+    cameraMoveMs = ms > 0 ? ms : 0;
+    if (mode == MP_CAMERA_FIXED || mode == MP_CAMERA_WATCH)
+        CameraPlace();
+    if (mode == MP_CAMERA_WATCH || mode == MP_CAMERA_FOLLOW)
+        CameraPoint();
+}
+
+void MpGameCameraTarget(int slot)
+{
+    cameraSlot = slot;
+}
+
+void MpGameCameraFrame(void)
+{
+    if (cameraMode == MP_CAMERA_OWN)
+        return;
+    if (cameraMoveMs > 0 && (cameraMode == MP_CAMERA_FIXED || cameraMode == MP_CAMERA_WATCH))
+        CameraPlace();
+    if (cameraMode == MP_CAMERA_WATCH || cameraMode == MP_CAMERA_FOLLOW)
+        CameraPoint();
+}
+
+void MpGameCameraFade(int out, int ms, int red, int green, int blue)
+{
+    TheCamera.SetFadeColour((UInt8)red, (UInt8)green, (UInt8)blue);
+    TheCamera.Fade((float)ms / 1000.0f, out ? CCamera::FADE_OUT : CCamera::FADE_IN);
+}
+
 // Called by CPad::UpdatePads once the local pad has its frame's state: a script's held values take the place of the
 // keyboard's and the controller's.
 void MpGamePadHook(CControllerState *state)
@@ -4086,6 +4480,20 @@ int MpGameTestCommand(const char *line)
         PortRequestScreenshot(path);
 #endif
         return 1;  // with no window there is nothing to draw: not an error
+    }
+    if (strncmp(line, "state", 5) == 0) {  // how fast the vehicle goes and drives, and where the camera is
+        CVehicle *vehicle = FindPlayerVehicle();
+        CCam &cam = TheCamera.Cams[TheCamera.ActiveCam];
+        if (vehicle != NULL)
+            fprintf(stderr, "mp: test state: %.1f km/h, mass %.0f, top %.4f, engine %.6f, drive %c, gears %d\n",
+                    vehicle->m_vecMoveSpeed.Magnitude() * 180.0f, vehicle->m_fMass,
+                    vehicle->pHandling->Transmission.m_fMaxVelocity,
+                    vehicle->pHandling->Transmission.m_fEngineAcceleration,
+                    vehicle->pHandling->Transmission.m_nDriveType,
+                    (int)vehicle->pHandling->Transmission.m_nNumberOfGears);
+        fprintf(stderr, "mp: test camera: at (%.1f, %.1f, %.1f), mode %d, fov %.1f, fading %d\n", cam.Source.x,
+                cam.Source.y, cam.Source.z, (int)cam.Mode, cam.FOV, (int)TheCamera.GetFading());
+        return 1;
     }
     if (strncmp(line, "quit", 4) == 0) {
         RsGlobal.quit = TRUE;

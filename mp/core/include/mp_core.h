@@ -246,6 +246,21 @@ enum {
     // somebody of the gamemode's that stands at position, facing heading, for this game alone: part is its number,
     // model its ped's model (0: taken away), placed its MP_ACTOR_*'s bits
     MP_PLAYER_ACTOR = 14,
+    // where this game looks from: part is MP_CAMERA_*, position where from, velocity the place looked at, player_id
+    // the player watched or followed, heading the angle in degrees (0: the game's own; with MP_CAMERA_SHAKE, how
+    // hard), time how long it takes to get there in ms
+    MP_PLAYER_CAMERA = 15,
+    // the screen goes to a colour (placed 1) or comes back from it (0) in time ms; health, weapon, armour are the
+    // colour's red, green and blue
+    MP_PLAYER_CAMERA_FADE = 16,
+};
+
+enum {
+    MP_CAMERA_OWN = 0,     // the game's own camera again
+    MP_CAMERA_FIXED = 1,   // at position, looking at a place
+    MP_CAMERA_WATCH = 2,   // at position, turning to keep a player in sight
+    MP_CAMERA_FOLLOW = 3,  // behind a player, as the game follows its own
+    MP_CAMERA_SHAKE = 4,
 };
 
 enum {
@@ -343,6 +358,14 @@ void mp_core_client_stealth(MpCoreClient *client, uint16_t victim);
 // What the client's player looks like (a ped's model): asked of the server, and as the server has it.
 void mp_core_client_set_skin(MpCoreClient *client, uint16_t skin);
 uint16_t mp_core_client_own_skin(const MpCoreClient *client);
+// The next handling the server said, and 1; or 0 when there is none: the model (0: the vehicle this client's player
+// drives) and what differs from the game's own, capacity fields at most (ids[i] a field's number, mp/core/src/proto.rs's
+// handling; values[i] its value's 32 bits). count is how many were written: 0 gives the game's own handling back.
+// A field's number with MP_HANDLING_SCALE added: its value multiplies what the vehicle has, where a bare one replaces it.
+#define MP_HANDLING_SCALE 0x80
+#define MP_HANDLING_FIELDS 192
+int32_t mp_core_client_poll_handling(MpCoreClient *client, uint16_t *model, uint8_t *ids, uint32_t *values,
+                                     size_t capacity, size_t *count);
 // What this client's player goes through, as the server says: MP_COLLISIONS_*'s bits.
 uint8_t mp_core_client_own_collisions(const MpCoreClient *client);
 // The world's clock (the game's hour and minute) and weather, when the server has said them since the last call:

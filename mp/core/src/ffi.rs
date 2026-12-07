@@ -363,6 +363,8 @@ const PLAYER_EVENT_POPULATION: i32 = 11;
 const PLAYER_EVENT_CONTROLS: i32 = 12;
 const PLAYER_EVENT_VEHICLE_CRASH: i32 = 13;
 const PLAYER_EVENT_ACTOR: i32 = 14;
+const PLAYER_EVENT_CAMERA: i32 = 15;
+const PLAYER_EVENT_CAMERA_FADE: i32 = 16;
 const PLAYER_EVENT_PROJECTILE: i32 = 4;
 const PLAYER_EVENT_BLAST: i32 = 5;
 const PLAYER_EVENT_VEHICLE_HIT: i32 = 6;
@@ -571,6 +573,30 @@ pub unsafe extern "C" fn mp_core_client_poll_player_event(
         PlayerEvent::Controls { off } => {
             written.kind = PLAYER_EVENT_CONTROLS;
             written.part = off;
+        }
+        PlayerEvent::Camera {
+            mode,
+            position,
+            look_at,
+            target,
+            fov,
+            ms,
+        } => {
+            written.kind = PLAYER_EVENT_CAMERA;
+            written.part = mode;
+            written.position = position;
+            written.velocity = look_at;
+            written.player_id = target;
+            written.heading = fov;
+            written.time = ms as u32;
+        }
+        PlayerEvent::CameraFade { out, ms, colour } => {
+            written.kind = PLAYER_EVENT_CAMERA_FADE;
+            written.placed = out as u8;
+            written.time = ms as u32;
+            written.health = colour[0];
+            written.weapon = colour[1];
+            written.armour = colour[2];
         }
         PlayerEvent::Actor {
             id,
@@ -826,6 +852,41 @@ pub unsafe extern "C" fn mp_core_client_poll_ghost(
     let count = frames.len().min(data_size);
     std::ptr::copy_nonoverlapping(frames.as_ptr(), data, count);
     *length = count;
+    1
+}
+
+/// The next handling the server said, and 1; or 0 when there is none: the model (0: the vehicle this client's
+/// player drives) and what differs from the game's own, `capacity` fields at most (`ids[i]` is a field's number in
+/// proto.rs's `handling`, `values[i]` its value's 32 bits); `count` is how many were written, 0 for the game's own
+/// handling back.
+///
+/// # Safety
+/// As `mp_core_client_free`; `ids` and `values` point to `capacity` values each, the others to one.
+#[no_mangle]
+pub unsafe extern "C" fn mp_core_client_poll_handling(
+    client: *mut Client,
+    model: *mut u16,
+    ids: *mut u8,
+    values: *mut u32,
+    capacity: usize,
+    count: *mut usize,
+) -> i32 {
+    let Some(client) = client.as_mut() else {
+        return 0;
+    };
+    if model.is_null() || ids.is_null() || values.is_null() || count.is_null() {
+        return 0;
+    }
+    let Some((what, fields)) = client.poll_handling() else {
+        return 0;
+    };
+    *model = what;
+    let written = fields.len().min(capacity);
+    for (index, (id, bits)) in fields.iter().take(written).enumerate() {
+        *ids.add(index) = *id;
+        *values.add(index) = *bits;
+    }
+    *count = written;
     1
 }
 

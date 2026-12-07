@@ -232,12 +232,154 @@ export class Player {
   hideActor(id: number) {
     return call("actor", { player: this.id, id });
   }
+  /**
+   * How the vehicle it drives handles, whatever its model, on top of what `server.setHandling` gave the model:
+   * `player.setHandling({ scale: { engineAcceleration: 1.07, maxVelocity: 1.04 } })`. It goes with the player
+   * from one vehicle to the next; `null` takes it away.
+   */
+  setHandling(handling: Handling | null) {
+    return call("setHandling", { player: this.id, handling: handling ?? undefined });
+  }
+  /**
+   * Where its game looks from. `{ position, lookAt }`: from a place, at a place. `{ position, watch }`: from a
+   * place, turning to keep a player in sight. `{ follow }`: behind a player, as the game follows its own. `fov` is
+   * the angle in degrees (alone, it changes the game's own camera's); `ms` how long the move from where it looks
+   * now takes, a cut if none.
+   */
+  setCamera(camera: {
+    position?: Vec3;
+    lookAt?: Vec3;
+    watch?: Player | number;
+    follow?: Player | number;
+    fov?: number;
+    ms?: number;
+  }) {
+    const id = (who?: Player | number) => (who instanceof Player ? who.id : who);
+    return call("camera", { player: this.id, ...camera, watch: id(camera.watch), follow: id(camera.follow) });
+  }
+  /** The game's own camera again (over `ms`, a cut if none). */
+  resetCamera(ms?: number) {
+    return call("camera", { player: this.id, ms });
+  }
+  /** Shakes its camera where it is: 0.1 is a nudge, 1 an explosion next to it. */
+  shakeCamera(strength = 0.3) {
+    return call("camera", { player: this.id, shake: strength });
+  }
+  /**
+   * Its screen goes to a colour (`out`, black unless `colour: [r, g, b]`) or comes back from it, over `ms`
+   * (a second if none). It stays there until told to come back.
+   */
+  fadeCamera(out: boolean, ms?: number, colour?: [number, number, number]) {
+    return call("fade", { player: this.id, out, ms, colour });
+  }
   /** Metres to another player or to a place. */
   distanceTo(other: Player | Vec3): number {
     const [x, y, z] = other instanceof Player ? other.position : other;
     return Math.hypot(this.position[0] - x, this.position[1] - y, this.position[2] - z);
   }
 }
+
+/** The numbers of a handling.cfg line that can be multiplied. */
+type HandlingNumbers = {
+  mass?: number;
+  turnMass?: number;
+  dragCoeff?: number;
+  centerOfMass?: Vec3;
+  tractionMultiplier?: number;
+  tractionLoss?: number;
+  tractionBias?: number;
+  /** km/h */
+  maxVelocity?: number;
+  engineAcceleration?: number;
+  engineInertia?: number;
+  brakeDeceleration?: number;
+  brakeBias?: number;
+  /** degrees */
+  steeringLock?: number;
+  suspensionForceLevel?: number;
+  suspensionDamping?: number;
+  suspensionHighSpeedDamping?: number;
+  suspensionUpperLimit?: number;
+  suspensionLowerLimit?: number;
+  suspensionFrontRearBias?: number;
+  suspensionAntiDiveMultiplier?: number;
+  seatOffsetDistance?: number;
+  collisionDamageMultiplier?: number;
+  /** Motorbikes' and bicycles' own line. */
+  bike?: {
+    leanForwardCOM?: number;
+    leanForwardForce?: number;
+    leanBackCOM?: number;
+    leanBackForce?: number;
+    maxLean?: number;
+    fullAnimLean?: number;
+    desLean?: number;
+    speedSteer?: number;
+    slipSteer?: number;
+    noPlayerCOMz?: number;
+    wheelieAngle?: number;
+    stoppieAngle?: number;
+    wheelieSteer?: number;
+    wheelieStabMult?: number;
+    stoppieStabMult?: number;
+  };
+  /** Planes' and helicopters' own line. */
+  flying?: {
+    thrust?: number;
+    thrustFallOff?: number;
+    yaw?: number;
+    yawStab?: number;
+    sideSlip?: number;
+    roll?: number;
+    rollStab?: number;
+    pitch?: number;
+    pitchStab?: number;
+    formLift?: number;
+    attackLift?: number;
+    gearUpResistance?: number;
+    gearDownLift?: number;
+    wind?: number;
+    moveResistance?: number;
+    turnResistance?: Vec3;
+    speedResistance?: Vec3;
+  };
+  /** Boats' own line. */
+  boat?: {
+    thrustY?: number;
+    thrustZ?: number;
+    thrustAppZ?: number;
+    aquaplaneForce?: number;
+    aquaplaneLimit?: number;
+    aquaplaneOffset?: number;
+    waveAudioMult?: number;
+    lookBehindCamHeight?: number;
+    moveResistance?: Vec3;
+    turnResistance?: Vec3;
+  };
+};
+
+/**
+ * How a vehicle handles: what differs from the game's own, by handling.cfg's columns and in its units. Under
+ * `scale`, the same names with a number that multiplies what the vehicle has (`scale: { maxVelocity: 1.1 }` is ten
+ * percent faster, whatever the vehicle).
+ */
+export type Handling = HandlingNumbers & {
+  percentSubmerged?: number;
+  numberOfGears?: 1 | 2 | 3 | 4 | 5;
+  /** Front, rear or four wheel drive. */
+  driveType?: "F" | "R" | "4";
+  /** Petrol, diesel or electric. */
+  engineType?: "P" | "D" | "E";
+  abs?: boolean;
+  monetary?: number;
+  /** handling.cfg's model flags and handling flags, as numbers (0x... in the file). */
+  modelFlags?: number;
+  handlingFlags?: number;
+  headLight?: number;
+  tailLight?: number;
+  animGroup?: number;
+  scale?: HandlingNumbers;
+};
 
 /** What a command's handler may give back: a line for the player that gave it, or nothing. */
 type Answer = string | void | Promise<string | void>;
@@ -338,6 +480,14 @@ class Server {
    */
   setPopulation(population: { peds?: boolean; vehicles?: boolean }) {
     return call("setPopulation", population);
+  }
+  /**
+   * How every vehicle of a model handles, in every game and for those who join later: what differs from the game's
+   * own handling.cfg. `server.setHandling(411, { mass: 1200, driveType: "4", scale: { maxVelocity: 1.2 } })`;
+   * `null` gives the game's own back.
+   */
+  setHandling(model: number, handling: Handling | null) {
+    return call("setHandling", { model, handling: handling ?? undefined });
   }
   /** The world's time of day, for everybody. */
   setClock(hour: number, minute = 0) {

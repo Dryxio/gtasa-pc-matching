@@ -903,6 +903,12 @@ void cHandlingDataMgr::Initialise()
 // Android's dead `veh = 0` initialiser flipped them back (docs/symptoms/*a-header-flips-two-reloads*).
 // Each section's `case`s are the columns of its handling.cfg lines, counted from the line's tag, and stay numbers as
 // Android writes them (#4452): the field each one fills says what it is
+#if defined(GTA_MP)
+// mp/client/src/game_bridge.cpp: a line of handling.cfg as read, before it is turned into the game's units
+void MpGameHandlingLoaded(const tHandlingData *pHand);
+void MpGameBikeHandlingLoaded(const tBikeHandlingData *pBikeHand);
+#endif
+
 void cHandlingDataMgr::LoadHandlingData()
 {
     s_native fid;
@@ -991,6 +997,9 @@ void cHandlingDataMgr::LoadHandlingData()
                 token = strtok(NULL, seps);
                 count++;
             } while (token);
+#if defined(GTA_MP)
+            MpGameBikeHandlingLoaded(pBikeHand);  // mp/client keeps the line as the file has it
+#endif
             ConvertBikeDataToGameUnits(pBikeHand);
         }
         else if (pLine[0] == '$')
@@ -1421,6 +1430,9 @@ void cHandlingDataMgr::LoadHandlingData()
                 token = strtok(NULL, seps);
                 count++;
             } while (token);
+#if defined(GTA_MP)
+            MpGameHandlingLoaded(pHand);  // mp/client keeps the line as the file has it
+#endif
             ConvertDataToGameUnits(pHand);
         }
     }

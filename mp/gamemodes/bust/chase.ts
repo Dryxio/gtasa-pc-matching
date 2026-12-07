@@ -16,6 +16,8 @@ import { actions, enterLobby, leaveLobby } from "./lobby.ts";
 export const rules = {
   roundMs: 210_000,
   countdownMs: 5000,
+  /** the chaser's car has a little more than the fugitive's, whatever the car: what it has, times these */
+  chaserHandling: { engineAcceleration: 1.07, maxVelocity: 1.04 },
   /** the fugitive is getting away from this far (metres), held this long; under `escapeLost` it starts again */
   escapeFrom: 300,
   escapeLost: 285,
@@ -165,9 +167,14 @@ async function start(first: Player, second: Player, before?: Duel) {
   }
   for (const player of [fugitive, chaser]) {
     const mine = player === fugitive ? where.fugitive : where.chaser;
+    // the screen is dark while the world changes around it
+    await player.fadeCamera(true, 0);
+    await player.resetCamera();
     await player.setWorld(2000 + duel.id);
     await player.mount(car.model, mine.position, mine.heading, player === fugitive ? FUGITIVE_COLOURS : CHASER_COLOURS);
+    await player.setHandling(player === chaser ? { scale: rules.chaserHandling } : null);
     await player.hold();
+    await player.fadeCamera(false, 600);
     await player.setControls({ exitVehicle: false, enterVehicle: false });
   }
   if (duels.get(fugitive.id) !== duel || duel.state !== "starting") return;
@@ -214,6 +221,8 @@ function end(duel: Duel, winner: Player, cause: Cause) {
     if (!player.connected) continue;
     const against = other(duel, player);
     player.hold();
+    // the one who lost watches the one who won
+    if (player !== winner && winner.connected) player.setCamera({ follow: winner });
     tellProfile(player);
     tellResult(duel, player, {
       id: duel.id, won: player === winner, cause, elapsedMs, vehicleName: duel.car.name, forMs: rules.resultMs,
@@ -234,6 +243,8 @@ async function back(duel: Duel) {
     duels.delete(player.id);
     if (!player.connected) continue;
     player.tell("chase:off");
+    await player.resetCamera();
+    await player.setHandling(null);
     await player.release();
     await player.dismount();
     await player.setWorld(0);

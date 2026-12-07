@@ -19,14 +19,14 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use sao_core::proto::{
-    action, actor as actor_flags, clean_chat, collisions, controls, is_ped_model, pose_flags,
-    Message, FULL_ARMOUR, FULL_HEALTH, MAX_SCRIPT_PART, MAX_WEATHER, PROTOCOL_VERSION,
+    action, actor as actor_flags, camera, clean_chat, collisions, controls, handling, is_ped_model,
+    pose_flags, Message, FULL_ARMOUR, FULL_HEALTH, MAX_SCRIPT_PART, MAX_WEATHER, PROTOCOL_VERSION,
 };
 
 use crate::{weapon, Server, EVERYBODY};
 
 /// Every call a gamemode can make, as mp/schema/api.json names them (a test holds the two together).
-pub const CALLS: [&str; 29] = [
+pub const CALLS: [&str; 32] = [
     "hello",
     "message",
     "giveWeapon",
@@ -54,6 +54,9 @@ pub const CALLS: [&str; 29] = [
     "setControls",
     "setCollisions",
     "actor",
+    "setHandling",
+    "camera",
+    "fade",
     "record",
     "ghost",
 ];
@@ -205,6 +208,82 @@ fn text<'a>(call: &'a Value, key: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("`{key}` has to be a text"))
 }
 
+/// A gamemode's handling as the wire has it: every field by its number with its value's bits. The fields go by
+/// handling.cfg's names; `bike`, `flying` and `boat` hold those vehicles' own, and three numbers together are an
+/// x, a y and a z.
+fn handling_fields(value: &Value) -> Result<Vec<(u8, u32)>, String> {
+    fn add(
+        fields: &mut Vec<(u8, u32)>,
+        name: &str,
+        value: &Value,
+        scale: bool,
+    ) -> Result<(), String> {
+        if let Some(numbers) = value.as_array() {
+            if numbers.len() != 3 {
+                return Err(format!("`{name}` has to be [x, y, z]"));
+            }
+            for (number, axis) in numbers.iter().zip(["X", "Y", "Z"]) {
+                add(fields, &format!("{name}{axis}"), number, scale)?;
+            }
+            return Ok(());
+        }
+        let Some(&(id, _, kind)) = handling::FIELDS.iter().find(|field| field.1 == name) else {
+            return Err(format!(
+                "`{name}` isn't a handling field (mp/core/src/proto.rs lists them)"
+            ));
+        };
+        let (id, bits) = match (scale, kind, value) {
+            (true, handling::Kind::Float, Value::Number(number)) => (
+                id | handling::SCALE,
+                (number.as_f64().unwrap_or(f64::NAN) as f32).to_bits(),
+            ),
+            (true, ..) => return Err(format!("`{name}` isn't a number to scale")),
+            (false, handling::Kind::Float, Value::Number(number)) => {
+                (id, (number.as_f64().unwrap_or(f64::NAN) as f32).to_bits())
+            }
+            (false, handling::Kind::Whole, Value::Bool(on)) => (id, *on as u32),
+            (false, handling::Kind::Whole, Value::Number(number)) => match number.as_u64() {
+                Some(whole) if whole <= u32::MAX as u64 => (id, whole as u32),
+                _ => return Err(format!("`{name}` has to be a whole number")),
+            },
+            (false, handling::Kind::Letter, Value::String(letter)) if letter.len() == 1 => {
+                (id, letter.as_bytes()[0].to_ascii_uppercase() as u32)
+            }
+            _ => return Err(format!("`{name}` isn't the kind of value that field takes")),
+        };
+        if !handling::valid(id, bits) {
+            return Err(format!("`{name}` can't be {value}"));
+        }
+        fields.retain(|field| field.0 != id);
+        fields.push((id, bits));
+        Ok(())
+    }
+    fn all(fields: &mut Vec<(u8, u32)>, value: &Value, scale: bool) -> Result<(), String> {
+        let Some(object) = value.as_object() else {
+            return Err("`handling` has to be an object of handling.cfg's fields".into());
+        };
+        // what is set goes first, what is scaled after it
+        for (name, value) in object {
+            match (name.as_str(), value.as_object()) {
+                ("scale", _) if !scale => {}
+                ("bike" | "flying" | "boat", Some(group)) => {
+                    for (inner, value) in group {
+                        add(fields, &format!("{name}.{inner}"), value, scale)?;
+                    }
+                }
+                _ => add(fields, name, value, scale)?,
+            }
+        }
+        if let (false, Some(scaled)) = (scale, object.get("scale")) {
+            all(fields, scaled, true)?;
+        }
+        Ok(())
+    }
+    let mut fields = Vec::new();
+    all(&mut fields, value, false)?;
+    Ok(fields)
+}
+
 /// `[x, y, z]`, in the world.
 fn place_of(value: Option<&Value>, key: &str) -> Result<[f32; 3], String> {
     let numbers: Vec<f64> = value
@@ -296,6 +375,15 @@ impl Server {
             for message in Self::script_parts(name, source) {
                 self.outbox.push((player_id, message));
             }
+        }
+        for (&model, fields) in &self.handling {
+            self.outbox.push((
+                player_id,
+                Message::Handling {
+                    model,
+                    fields: fields.clone(),
+                },
+            ));
         }
     }
 
@@ -460,9 +548,39 @@ impl Server {
                 ));
                 // nor anything the old one took from the players: their keys, their games' own people
                 self.population = (true, true);
+                for (model, _) in std::mem::take(&mut self.handling) {
+                    self.outbox.push((
+                        EVERYBODY,
+                        Message::Handling {
+                            model,
+                            fields: Vec::new(),
+                        },
+                    ));
+                }
                 let mut solid_again = Vec::new();
                 for player in self.players.values_mut() {
                     player.controls_off = 0;
+                    if std::mem::take(&mut player.own_handling) {
+                        player.connection.queue_reliable(&Message::Handling {
+                            model: 0,
+                            fields: Vec::new(),
+                        });
+                    }
+                    if std::mem::take(&mut player.own_camera) {
+                        player.connection.queue_reliable(&Message::Camera {
+                            mode: camera::OWN,
+                            position: [0.0; 3],
+                            look_at: [0.0; 3],
+                            target: 0,
+                            fov: 0.0,
+                            ms: 0,
+                        });
+                        player.connection.queue_reliable(&Message::CameraFade {
+                            out: false,
+                            ms: 0,
+                            colour: [0; 3],
+                        });
+                    }
                     if std::mem::take(&mut player.collisions_off) != 0 {
                         solid_again.push(player.id);
                     }
@@ -798,6 +916,109 @@ impl Server {
                     self.outbox
                         .push((EVERYBODY, Message::Collisions { player_id: id, off }));
                 }
+            }
+            "setHandling" => {
+                let fields = match call.get("handling") {
+                    None | Some(Value::Null) => Vec::new(),
+                    Some(value) => handling_fields(value)?,
+                };
+                match call.get("player") {
+                    None | Some(Value::Null) => {
+                        let model = whole(call, "model", 400, 611)? as u16;
+                        if fields.is_empty() {
+                            self.handling.remove(&model);
+                        } else {
+                            self.handling.insert(model, fields.clone());
+                        }
+                        self.outbox
+                            .push((EVERYBODY, Message::Handling { model, fields }));
+                    }
+                    Some(_) => {
+                        let id = player(self)?;
+                        if let Some(player) = self.player_by_id(id) {
+                            player.own_handling = !fields.is_empty();
+                        }
+                        self.outbox
+                            .push((id, Message::Handling { model: 0, fields }));
+                    }
+                }
+            }
+            "camera" => {
+                let id = player(self)?;
+                let given = |name: &str| !matches!(call.get(name), None | Some(Value::Null));
+                let other = |server: &mut Server, name: &str| -> Result<u16, String> {
+                    let other = whole(call, name, 1, u16::MAX as i64)? as u16;
+                    match server.player_by_id(other) {
+                        Some(_) => Ok(other),
+                        None => Err(format!("no player {other} (it left?)")),
+                    }
+                };
+                let (mode, target) = if given("shake") {
+                    (camera::SHAKE, 0)
+                } else if given("follow") {
+                    (camera::FOLLOW, other(self, "follow")?)
+                } else if given("watch") {
+                    (camera::WATCH, other(self, "watch")?)
+                } else if given("position") {
+                    (camera::FIXED, 0)
+                } else {
+                    (camera::OWN, 0)
+                };
+                let position = match mode {
+                    camera::FIXED | camera::WATCH => place_of(call.get("position"), "position")?,
+                    _ => [0.0; 3],
+                };
+                let look_at = match mode {
+                    camera::FIXED => place_of(call.get("lookAt"), "lookAt")?,
+                    _ => [0.0; 3],
+                };
+                let fov = if mode == camera::SHAKE {
+                    (number(call, "shake")? as f32).clamp(0.0, 100.0)
+                } else if given("fov") {
+                    (number(call, "fov")? as f32).clamp(1.0, 170.0)
+                } else {
+                    0.0
+                };
+                let ms = if given("ms") {
+                    whole(call, "ms", 0, u16::MAX as i64)? as u16
+                } else {
+                    0
+                };
+                if let Some(player) = self.player_by_id(id) {
+                    if mode != camera::SHAKE {
+                        player.own_camera = mode != camera::OWN;
+                    }
+                }
+                self.outbox.push((
+                    id,
+                    Message::Camera {
+                        mode,
+                        position,
+                        look_at,
+                        target,
+                        fov,
+                        ms,
+                    },
+                ));
+            }
+            "fade" => {
+                let id = player(self)?;
+                let out = call.get("out").and_then(Value::as_bool).unwrap_or(true);
+                let ms = match call.get("ms") {
+                    None | Some(Value::Null) => 1000,
+                    Some(_) => whole(call, "ms", 0, u16::MAX as i64)? as u16,
+                };
+                let mut colour = [0u8; 3];
+                if let Some(given) = call.get("colour").and_then(Value::as_array) {
+                    for (channel, value) in colour.iter_mut().zip(given) {
+                        *channel = value.as_u64().unwrap_or(0).min(255) as u8;
+                    }
+                }
+                if let Some(player) = self.player_by_id(id) {
+                    player.own_camera |= out;
+                }
+                self.outbox
+                    .push((id, Message::CameraFade { out, ms, colour }));
             }
             "actor" => {
                 let id = player(self)?;

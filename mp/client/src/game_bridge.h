@@ -136,6 +136,22 @@ void MpGameCollisions(int slot, int off);
 // MpGameActorsFrame makes those whose model has come, once a frame.
 void MpGameActor(int id, uint16_t model, const float *position, float heading, int flags);
 void MpGameActorsFrame(void);
+// How vehicles drive, as the gamemode says: `count` fields (ids[i] a field of handling.cfg by mp/core's numbers, with
+// MP_HANDLING_SCALE added when values[i] multiplies what the vehicle has; values[i] the value's 32 bits) for every
+// vehicle of `model`, or with model 0 for the one the local player drives, on top of its model's. No fields gives
+// the game's own back; model -1 forgets them all. MpGameHandlingFrame gives each vehicle its own, once a frame.
+void MpGameHandling(int model, const uint8_t *ids, const uint32_t *values, int count);
+void MpGameHandlingFrame(void);
+// Where the local player looks from (MP_CAMERA_*): its own camera back, a fixed place looking at a point, a fixed
+// place watching a player (`slot`: 0 the local one, a remote's handle, -1 nobody in sight: `lookAt` then), behind a
+// player, or a shake of `fov`'s strength. `fov` 0 leaves the game's; `ms` is how long the move from where the
+// camera is takes, 0 a cut. MpGameCameraTarget says who that player is in this game as it changes;
+// MpGameCameraFrame keeps it up once a frame.
+void MpGameCamera(int mode, const float *position, const float *lookAt, int slot, float fov, int ms);
+void MpGameCameraTarget(int slot);
+void MpGameCameraFrame(void);
+// The screen going to a colour (out) or coming back from it, over `ms`.
+void MpGameCameraFade(int out, int ms, int red, int green, int blue);
 // (CPhysical's collision loops ask game_bridge.cpp's MpGameNoCollision about the two that touch.)
 // Whether the game makes its own people on foot, and its own traffic and parked cars. The ones it has go when it
 // no longer makes them; the players and the server's vehicles (keep: their handles, count of them) stay.

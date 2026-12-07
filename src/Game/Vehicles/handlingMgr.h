@@ -467,6 +467,9 @@ private:
     int FindExactWord(char *szLine, char *szArray, int nWidth, int nMaxCount);
     void LoadHandlingData();
     void ConvertDataToWorldUnits(tHandlingData *pHand);
+#if defined(GTA_MP)
+public:  // mp/client makes a vehicle's own handling from handling.cfg's units
+#endif
     void ConvertDataToGameUnits(tHandlingData *pHand);
 public:
     cHandlingDataMgr();

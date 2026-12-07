@@ -4,7 +4,7 @@
 use crate::wire::{Reader, WireError, WireResult, Writer};
 
 /// Checked in the handshake: a client built from another version of this file is refused.
-pub const PROTOCOL_VERSION: u32 = 23;
+pub const PROTOCOL_VERSION: u32 = 24;
 /// The largest datagram either side sends, which fits any path's MTU.
 pub const MAX_DATAGRAM: usize = 1200;
 /// Server ticks, and the most a client sends its own state, a second.
@@ -867,6 +867,23 @@ pub enum Message {
         heading: f32,
         flags: u8,
     },
+    /// server to client: how vehicles handle in this client's game: those of `model`, or (0) the one its player
+    /// drives, whatever its model. `fields` are what differs from the game's own handling of the model
+    /// (`handling`'s numbers, each with its value's 32 bits: a float's, a whole number's, a letter's); none gives
+    /// the game's own back.
+    Handling { model: u16, fields: Vec<(u8, u32)> },
+    /// server to client: where this client's game looks from (`camera`'s modes). `ms` is how long it takes to get
+    /// there from where it looks now (0: at once), `fov` its angle in degrees (0: the game's own).
+    Camera {
+        mode: u8,
+        position: [f32; 3],
+        look_at: [f32; 3],
+        target: u16,
+        fov: f32,
+        ms: u16,
+    },
+    /// server to client: this client's screen goes to a colour (`out`) or comes back from it, in `ms`.
+    CameraFade { out: bool, ms: u16, colour: [u8; 3] },
     /// client to server: something one of the gamemode's display scripts says to the gamemode, by name, with what
     /// it says (JSON). A player's word, never a fact: the gamemode checks it as it checks a command.
     Signal { name: String, data: Vec<u8> },
@@ -966,6 +983,9 @@ const TYPE_CONTROLS: u8 = 60;
 const TYPE_GHOST: u8 = 61;
 const TYPE_COLLISIONS: u8 = 62;
 const TYPE_ACTOR: u8 = 63;
+const TYPE_HANDLING: u8 = 64;
+const TYPE_CAMERA: u8 = 65;
+const TYPE_CAMERA_FADE: u8 = 66;
 
 /// A frame of a recorded drive: u32 time (ms), 3 f32 place, 4 i16 rotation (a unit quaternion's x, y, z, w by
 /// 32767), little-endian.
@@ -995,6 +1015,162 @@ pub mod collisions {
     /// the other players' vehicles, and they its own; on foot, the other players' vehicles as well
     pub const VEHICLES: u8 = 2;
     pub const ALL: u8 = 3;
+}
+
+/// `Message::Camera::mode`.
+pub mod camera {
+    /// the game's own camera again, behind the player
+    pub const OWN: u8 = 0;
+    /// at `position`, looking at `look_at`
+    pub const FIXED: u8 = 1;
+    /// at `position`, turning to keep the player `target` in sight
+    pub const WATCH: u8 = 2;
+    /// behind the player `target`, as the game follows its own player
+    pub const FOLLOW: u8 = 3;
+    /// shakes where it is, `fov` being how hard
+    pub const SHAKE: u8 = 4;
+    pub const MAX: u8 = 4;
+}
+
+/// What `Message::Handling::fields` name: every number of the game's handling.cfg, by the names of its columns.
+/// The first group is every vehicle's; `bike.`, `flying.` and `boat.` are those vehicles' own lines.
+pub mod handling {
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub enum Kind {
+        /// a number
+        Float,
+        /// a whole number
+        Whole,
+        /// a letter
+        Letter,
+    }
+    /// The most fields in one message: all of them, set and scaled.
+    pub const MAX_FIELDS: usize = 192;
+    /// Added to a float field's number: the value multiplies what the vehicle has, where a bare number replaces it.
+    pub const SCALE: u8 = 0x80;
+    pub const FIELDS: &[(u8, &str, Kind)] = &[
+        (0, "mass", Kind::Float),
+        (1, "turnMass", Kind::Float),
+        (2, "dragCoeff", Kind::Float),
+        (3, "centerOfMassX", Kind::Float),
+        (4, "centerOfMassY", Kind::Float),
+        (5, "centerOfMassZ", Kind::Float),
+        (6, "percentSubmerged", Kind::Whole),
+        (7, "tractionMultiplier", Kind::Float),
+        (8, "tractionLoss", Kind::Float),
+        (9, "tractionBias", Kind::Float),
+        (10, "numberOfGears", Kind::Whole),
+        (11, "maxVelocity", Kind::Float),
+        (12, "engineAcceleration", Kind::Float),
+        (13, "engineInertia", Kind::Float),
+        (14, "driveType", Kind::Letter),
+        (15, "engineType", Kind::Letter),
+        (16, "brakeDeceleration", Kind::Float),
+        (17, "brakeBias", Kind::Float),
+        (18, "abs", Kind::Whole),
+        (19, "steeringLock", Kind::Float),
+        (20, "suspensionForceLevel", Kind::Float),
+        (21, "suspensionDamping", Kind::Float),
+        (22, "suspensionHighSpeedDamping", Kind::Float),
+        (23, "suspensionUpperLimit", Kind::Float),
+        (24, "suspensionLowerLimit", Kind::Float),
+        (25, "suspensionFrontRearBias", Kind::Float),
+        (26, "suspensionAntiDiveMultiplier", Kind::Float),
+        (27, "seatOffsetDistance", Kind::Float),
+        (28, "collisionDamageMultiplier", Kind::Float),
+        (29, "monetary", Kind::Whole),
+        (30, "modelFlags", Kind::Whole),
+        (31, "handlingFlags", Kind::Whole),
+        (32, "headLight", Kind::Whole),
+        (33, "tailLight", Kind::Whole),
+        (34, "animGroup", Kind::Whole),
+        (40, "bike.leanForwardCOM", Kind::Float),
+        (41, "bike.leanForwardForce", Kind::Float),
+        (42, "bike.leanBackCOM", Kind::Float),
+        (43, "bike.leanBackForce", Kind::Float),
+        (44, "bike.maxLean", Kind::Float),
+        (45, "bike.fullAnimLean", Kind::Float),
+        (46, "bike.desLean", Kind::Float),
+        (47, "bike.speedSteer", Kind::Float),
+        (48, "bike.slipSteer", Kind::Float),
+        (49, "bike.noPlayerCOMz", Kind::Float),
+        (50, "bike.wheelieAngle", Kind::Float),
+        (51, "bike.stoppieAngle", Kind::Float),
+        (52, "bike.wheelieSteer", Kind::Float),
+        (53, "bike.wheelieStabMult", Kind::Float),
+        (54, "bike.stoppieStabMult", Kind::Float),
+        (60, "flying.thrust", Kind::Float),
+        (61, "flying.thrustFallOff", Kind::Float),
+        (62, "flying.yaw", Kind::Float),
+        (63, "flying.yawStab", Kind::Float),
+        (64, "flying.sideSlip", Kind::Float),
+        (65, "flying.roll", Kind::Float),
+        (66, "flying.rollStab", Kind::Float),
+        (67, "flying.pitch", Kind::Float),
+        (68, "flying.pitchStab", Kind::Float),
+        (69, "flying.formLift", Kind::Float),
+        (70, "flying.attackLift", Kind::Float),
+        (71, "flying.gearUpResistance", Kind::Float),
+        (72, "flying.gearDownLift", Kind::Float),
+        (73, "flying.wind", Kind::Float),
+        (74, "flying.moveResistance", Kind::Float),
+        (75, "flying.turnResistanceX", Kind::Float),
+        (76, "flying.turnResistanceY", Kind::Float),
+        (77, "flying.turnResistanceZ", Kind::Float),
+        (78, "flying.speedResistanceX", Kind::Float),
+        (79, "flying.speedResistanceY", Kind::Float),
+        (80, "flying.speedResistanceZ", Kind::Float),
+        (90, "boat.thrustY", Kind::Float),
+        (91, "boat.thrustZ", Kind::Float),
+        (92, "boat.thrustAppZ", Kind::Float),
+        (93, "boat.aquaplaneForce", Kind::Float),
+        (94, "boat.aquaplaneLimit", Kind::Float),
+        (95, "boat.aquaplaneOffset", Kind::Float),
+        (96, "boat.waveAudioMult", Kind::Float),
+        (97, "boat.lookBehindCamHeight", Kind::Float),
+        (98, "boat.moveResistanceX", Kind::Float),
+        (99, "boat.moveResistanceY", Kind::Float),
+        (100, "boat.moveResistanceZ", Kind::Float),
+        (101, "boat.turnResistanceX", Kind::Float),
+        (102, "boat.turnResistanceY", Kind::Float),
+        (103, "boat.turnResistanceZ", Kind::Float),
+    ];
+
+    /// A field's kind, by its number.
+    pub fn kind(id: u8) -> Option<Kind> {
+        FIELDS
+            .iter()
+            .find(|field| field.0 == id)
+            .map(|field| field.2)
+    }
+
+    /// Whether a game can take that value for that field: a number that is one, and for the few a game divides
+    /// by or counts with, one it can.
+    pub fn valid(id: u8, bits: u32) -> bool {
+        let float = f32::from_bits(bits);
+        if id & SCALE != 0 {
+            return kind(id & !SCALE) == Some(Kind::Float)
+                && float.is_finite()
+                && (0.01..=100.0).contains(&float);
+        }
+        let Some(kind) = kind(id) else { return false };
+        match (id, kind) {
+            // mass, turn mass: divided by
+            (0 | 1, _) => float.is_finite() && (1.0..=1.0e6).contains(&float),
+            (6, _) => (1..=200).contains(&bits),
+            (10, _) => (1..=5).contains(&bits),
+            (11, _) => float.is_finite() && (0.1..=1.0e4).contains(&float),
+            (14, _) => [b'F', b'R', b'4'].contains(&(bits as u8)) && bits < 256,
+            (15, _) => [b'P', b'D', b'E'].contains(&(bits as u8)) && bits < 256,
+            (18, _) => bits <= 1,
+            // the suspension's force: divided by
+            (20, _) => float.is_finite() && (0.01..=1.0e3).contains(&float),
+            (32 | 33 | 34, _) => bits < 256,
+            (_, Kind::Float) => float.is_finite() && float.abs() <= 1.0e6,
+            (_, Kind::Whole) => true,
+            (_, Kind::Letter) => bits < 128,
+        }
+    }
 }
 
 /// `Message::Actor::flags`.
@@ -1079,6 +1255,9 @@ impl Message {
             Message::Ghost { .. } => TYPE_GHOST,
             Message::Collisions { .. } => TYPE_COLLISIONS,
             Message::Actor { .. } => TYPE_ACTOR,
+            Message::Handling { .. } => TYPE_HANDLING,
+            Message::Camera { .. } => TYPE_CAMERA,
+            Message::CameraFade { .. } => TYPE_CAMERA_FADE,
             Message::Scores { .. } => TYPE_SCORES,
         }
     }
@@ -1278,6 +1457,38 @@ impl Message {
             Message::Collisions { player_id, off } => {
                 writer.u16(*player_id);
                 writer.u8(*off);
+            }
+            Message::Handling { model, fields } => {
+                let fields = &fields[..fields.len().min(handling::MAX_FIELDS)];
+                writer.u16(*model);
+                writer.u8(fields.len() as u8);
+                for (id, bits) in fields {
+                    writer.u8(*id);
+                    writer.u32(*bits);
+                }
+            }
+            Message::Camera {
+                mode,
+                position,
+                look_at,
+                target,
+                fov,
+                ms,
+            } => {
+                writer.u8(*mode);
+                for value in position.iter().chain(look_at) {
+                    writer.f32(*value);
+                }
+                writer.u16(*target);
+                writer.f32(*fov);
+                writer.u16(*ms);
+            }
+            Message::CameraFade { out, ms, colour } => {
+                writer.u8(*out as u8);
+                writer.u16(*ms);
+                for value in colour {
+                    writer.u8(*value);
+                }
             }
             Message::Actor {
                 id,
@@ -1598,6 +1809,61 @@ impl Message {
                     return Err(WireError::Invalid);
                 }
                 Message::Collisions { player_id, off }
+            }
+            TYPE_HANDLING => {
+                let model = reader.u16()?;
+                let count = reader.u8()? as usize;
+                if count > handling::MAX_FIELDS {
+                    return Err(WireError::Invalid);
+                }
+                let mut fields = Vec::with_capacity(count);
+                for _ in 0..count {
+                    let id = reader.u8()?;
+                    let bits = reader.u32()?;
+                    if !handling::valid(id, bits) {
+                        return Err(WireError::Invalid);
+                    }
+                    fields.push((id, bits));
+                }
+                Message::Handling { model, fields }
+            }
+            TYPE_CAMERA => {
+                let mode = reader.u8()?;
+                let position = [reader.f32()?, reader.f32()?, reader.f32()?];
+                let look_at = [reader.f32()?, reader.f32()?, reader.f32()?];
+                let target = reader.u16()?;
+                let fov = reader.f32()?;
+                let ms = reader.u16()?;
+                let finite = position
+                    .iter()
+                    .chain(&look_at)
+                    .all(|value| value.is_finite());
+                if mode > camera::MAX
+                    || !finite
+                    || !fov.is_finite()
+                    || !(0.0..=170.0).contains(&fov)
+                {
+                    return Err(WireError::Invalid);
+                }
+                Message::Camera {
+                    mode,
+                    position,
+                    look_at,
+                    target,
+                    fov,
+                    ms,
+                }
+            }
+            TYPE_CAMERA_FADE => {
+                let out = reader.u8()?;
+                if out > 1 {
+                    return Err(WireError::Invalid);
+                }
+                Message::CameraFade {
+                    out: out == 1,
+                    ms: reader.u16()?,
+                    colour: [reader.u8()?, reader.u8()?, reader.u8()?],
+                }
             }
             TYPE_ACTOR => {
                 let id = reader.u8()?;
@@ -2070,6 +2336,23 @@ mod tests {
         round_trip(Message::Population {
             peds: false,
             vehicles: true,
+        });
+        round_trip(Message::Handling {
+            model: 560,
+            fields: vec![(0, 1400.0f32.to_bits()), (10, 5), (14, b'4' as u32)],
+        });
+        round_trip(Message::Camera {
+            mode: camera::WATCH,
+            position: [1.0, 2.0, 3.0],
+            look_at: [4.0, 5.0, 6.0],
+            target: 9,
+            fov: 70.0,
+            ms: 1500,
+        });
+        round_trip(Message::CameraFade {
+            out: true,
+            ms: 500,
+            colour: [0, 0, 0],
         });
         round_trip(Message::Collisions {
             player_id: 7,
