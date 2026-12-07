@@ -32,6 +32,7 @@
 
 #include "game_bridge.h"
 #include "ui.h"
+#include "script.h"
 #include "mp_core.h"
 
 namespace {
@@ -1130,6 +1131,25 @@ void MpClientFrame(void)
         }
     }
     MpGameHoldFrame();
+    // the gamemode's display scripts: what the server sent of them, and what they may read
+    {
+        static char data[300 * 1024];
+        char name[64];
+        int32_t kind = 0;
+        size_t length = 0;
+        while (mp_core_client_poll_script(client, &kind, name, sizeof(name), data, sizeof(data), &length)) {
+            if (kind == 0)
+                MpScriptReset();
+            else if (kind == 1)
+                MpScriptLoad(name, data, length);
+            else
+                MpScriptTell(name, data, length);
+        }
+        if (haveOwn)
+            MpScriptSetPlayer(own.position, own.velocity, own.heading, (own.flags & MP_STATE_VEHICLE) != 0,
+                              own.health, own.armour);
+        MpScriptSetClock((double)mp_core_client_server_time_ms(client));
+    }
     // the local player's health and weapon, said when they change
     static int saidHealth = -1, saidWeapon = -1;
     if (haveOwn && status == MP_STATUS_CONNECTED && (own.health != saidHealth || own.weapon != saidWeapon)) {

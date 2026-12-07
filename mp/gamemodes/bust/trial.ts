@@ -101,14 +101,14 @@ async function start(player: Player, session: Session) {
   session.startedAt = await player.release(course.countdownMs);
   session.state = "countdown";
   player.watch(0, course.checkpoints[0], course.radius);
-  const seconds = Math.floor(course.countdownMs / 1000);
-  for (let left = seconds; left >= 0; left--) {
-    session.timers.push(setTimeout(() => {
-      if (left > 0) return player.message(`${left}`);
-      session.state = "running";
-      player.message("GO!");
-    }, course.countdownMs - left * 1000));
-  }
+  // its screen (hud.ts) counts down to that moment and runs the clock from it
+  player.tell("trial:start", {
+    name: course.name, total: course.checkpoints.length, startAt: session.startedAt,
+    best: session.best?.timeMs ?? null,
+  });
+  session.timers.push(setTimeout(() => {
+    session.state = "running";
+  }, course.countdownMs));
 }
 
 function begin(player: Player, course: Course) {
@@ -136,6 +136,7 @@ export async function leave(player: Player, putBack = true) {
   if (!player.connected) return true;
   player.unwatch();
   player.unmark(NEXT);
+  player.tell("trial:off");
   await player.release();
   await player.dismount();
   await player.setWorld(0);
@@ -157,8 +158,7 @@ server.on("playerReached", (player, id, time) => {
   if (session.next < course.checkpoints.length) {
     player.watch(session.next, course.checkpoints[session.next], course.radius);
     showNext(player, session);
-    const versus = before === undefined ? "" : `  ${gap(elapsed - before)}`;
-    player.message(`${session.next}/${course.checkpoints.length}  ${clock(elapsed)}${versus}`);
+    player.tell("trial:split", { index: session.next, elapsed, gap: before === undefined ? null : elapsed - before });
     return;
   }
   // the last one: the run is over, and kept
@@ -169,12 +169,19 @@ server.on("playerReached", (player, id, time) => {
   storage.save(course.id, course.version, player.name, elapsed, session.splits);
   const rank = storage.rank(course.id, course.version, Math.min(elapsed, previous?.timeMs ?? elapsed));
   const won = medal(course, elapsed);
+  player.tell("trial:finish", {
+    elapsed, medal: won, rank, first: !previous, gap: previous ? elapsed - previous.timeMs : null,
+  });
   player.message(`Finished in ${clock(elapsed)}${won ? `  ${won}` : ""}`);
   if (!previous) player.message(`First time on this course. Rank ${rank}.`);
   else if (elapsed < previous.timeMs) player.message(`New best! ${gap(elapsed - previous.timeMs)}. Rank ${rank}.`);
   else player.message(`Your best stays ${clock(previous.timeMs)} (${gap(elapsed - previous.timeMs)}). Rank ${rank}.`);
   player.message("/restart to go again, /exit to leave.");
   server.log(`trial: ${player.name} finished ${course.id} in ${clock(elapsed)}`);
+});
+
+server.on("start", () => {
+  server.addDisplayScript(new URL("./hud.ts", import.meta.url));
 });
 
 server.on("playerLeave", (player) => {

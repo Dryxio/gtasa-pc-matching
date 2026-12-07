@@ -19,14 +19,14 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use sao_core::proto::{
-    action, clean_chat, is_ped_model, pose_flags, Message, FULL_ARMOUR, FULL_HEALTH, MAX_WEATHER,
-    PROTOCOL_VERSION,
+    action, clean_chat, is_ped_model, pose_flags, Message, FULL_ARMOUR, FULL_HEALTH,
+    MAX_SCRIPT_PART, MAX_WEATHER, PROTOCOL_VERSION,
 };
 
 use crate::{weapon, Server, EVERYBODY};
 
 /// Every call a gamemode can make, as mp/schema/api.json names them (a test holds the two together).
-pub const CALLS: [&str; 21] = [
+pub const CALLS: [&str; 23] = [
     "hello",
     "message",
     "giveWeapon",
@@ -48,6 +48,8 @@ pub const CALLS: [&str; 21] = [
     "watch",
     "unwatch",
     "mark",
+    "script",
+    "tell",
 ];
 
 /// Every event a gamemode is told, as mp/schema/api.json names them.
@@ -69,6 +71,9 @@ const CALLS_A_TICK: usize = 2000;
 const STATE_EVERY: u64 = 3;
 /// How long after its program ended the gamemode is started again.
 const RESTART_AFTER: Duration = Duration::from_secs(1);
+/// The most bytes of one display script, and of all of them.
+const MAX_SCRIPT: usize = 256 * 1024;
+const MAX_SCRIPTS: usize = 1024 * 1024;
 
 pub struct Host {
     entry: String,
@@ -225,6 +230,30 @@ impl Server {
         self.tell_gamemode(json!({"event": "playerChat", "player": player_id, "text": text}));
     }
 
+    /// The parts of a display script, for a player's game.
+    fn script_parts(name: &str, source: &[u8]) -> Vec<Message> {
+        let chunks: Vec<&[u8]> = source.chunks(MAX_SCRIPT_PART).collect();
+        chunks
+            .iter()
+            .enumerate()
+            .map(|(part, bytes)| Message::Script {
+                name: name.to_string(),
+                part: part as u16,
+                parts: chunks.len() as u16,
+                bytes: bytes.to_vec(),
+            })
+            .collect()
+    }
+
+    /// Sends a player that joined the gamemode's display scripts.
+    pub(crate) fn send_scripts(&mut self, player_id: u16) {
+        for (name, source) in &self.scripts {
+            for message in Self::script_parts(name, source) {
+                self.outbox.push((player_id, message));
+            }
+        }
+    }
+
     pub(crate) fn gamemode_reached(&self, player_id: u16, watch: u8, time: f64) {
         self.tell_gamemode(
             json!({"event": "playerReached", "player": player_id, "id": watch, "time": time}),
@@ -345,6 +374,17 @@ impl Server {
         };
         match name {
             "hello" => {
+                // a gamemode that starts (again) has no display script yet: the games forget the old ones
+                self.scripts.clear();
+                self.outbox.push((
+                    EVERYBODY,
+                    Message::Script {
+                        name: String::new(),
+                        part: 0,
+                        parts: 0,
+                        bytes: Vec::new(),
+                    },
+                ));
                 let start = self.gamemode_start();
                 self.tell_gamemode(start);
                 if self.verbose {
@@ -533,6 +573,56 @@ impl Server {
                     self.config.respawn_delay =
                         Duration::from_millis(whole(call, "respawnMs", 0, 600_000)? as u64);
                 }
+            }
+            "script" => {
+                let name = text(call, "name")?;
+                let source = text(call, "source")?.as_bytes();
+                if name.is_empty() || name.len() > 60 {
+                    return Err("a script's `name` is 1 to 60 letters".into());
+                }
+                let others: usize = self
+                    .scripts
+                    .iter()
+                    .filter(|(known, _)| known != name)
+                    .map(|(_, source)| source.len())
+                    .sum();
+                if source.is_empty()
+                    || source.len() > MAX_SCRIPT
+                    || others + source.len() > MAX_SCRIPTS
+                {
+                    return Err(format!(
+                        "a display script is at most {MAX_SCRIPT} bytes, and all of them {MAX_SCRIPTS}"
+                    ));
+                }
+                self.scripts.retain(|(known, _)| known != name);
+                self.scripts.push((name.to_string(), source.to_vec()));
+                for message in Self::script_parts(name, source) {
+                    self.outbox.push((EVERYBODY, message));
+                }
+            }
+            "tell" => {
+                let to = match call.get("player") {
+                    None | Some(Value::Null) => EVERYBODY,
+                    Some(_) => player(self)?,
+                };
+                let name = text(call, "name")?;
+                let data = call
+                    .get("data")
+                    .unwrap_or(&Value::Null)
+                    .to_string()
+                    .into_bytes();
+                if name.is_empty() || name.len() > 60 || data.len() > MAX_SCRIPT_PART {
+                    return Err(format!(
+                        "`name` is 1 to 60 letters, and `data` at most {MAX_SCRIPT_PART} bytes as JSON"
+                    ));
+                }
+                self.outbox.push((
+                    to,
+                    Message::Tell {
+                        name: name.to_string(),
+                        data,
+                    },
+                ));
             }
             "setWorld" => {
                 let id = player(self)?;

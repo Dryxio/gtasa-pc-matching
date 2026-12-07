@@ -1,6 +1,8 @@
 // The interface drawn over the game (ui.h), in one look: dark panels the game shows through, thin white text, and
 // colour only for the players' names. Sizes are those of a 900-pixel-high screen, scaled to the screen's height.
 #include "ui.h"
+#include "script.h"
+#include "ui_draw.h"
 
 #include "mp_client.h"
 
@@ -591,6 +593,8 @@ const MpUiQuad *MpUiBuild(int width, int height, int *count)
     quads.clear();
     if (started && width > 0 && height > 0) {
         float s = height / 900.0f;
+        MpScriptDraw(width, height);  // the gamemode's own, under the chat
+        fade = 1.0f;
         DrawTags(s);
         DrawKills(s, (float)width);
         DrawChat(s);
@@ -619,4 +623,33 @@ const unsigned char *MpUiPage(int page)
 int MpUiPageChanged(int page)
 {
     return MpTextPageChanged(page) ? 1 : 0;
+}
+
+// What a display script draws with (ui_draw.h), into the frame being built.
+static Colour ColourOfNumber(unsigned colour)
+{
+    Colour made = {(unsigned char)(colour >> 24), (unsigned char)(colour >> 16), (unsigned char)(colour >> 8)};
+    return made;
+}
+
+void MpUiDrawRect(float x0, float y0, float x1, float y1, int radius, unsigned colour)
+{
+    if (!started)
+        return;
+    fade = 1.0f;
+    Rounded(x0, y0, x1, y1, radius, ColourOfNumber(colour), (colour & 255) / 255.0f);
+}
+
+float MpUiDrawText(bool bold, int pixels, const char *text, float x, float y, unsigned colour)
+{
+    if (!started)
+        return 0.0f;
+    fade = 1.0f;
+    return Write(bold ? MP_TEXT_SEMIBOLD : MP_TEXT_REGULAR, pixels, text, x, y, 0.0f, ColourOfNumber(colour),
+                 (colour & 255) / 255.0f);
+}
+
+float MpUiTextWidth(bool bold, int pixels, const char *text)
+{
+    return started ? Width(bold ? MP_TEXT_SEMIBOLD : MP_TEXT_REGULAR, pixels, text) : 0.0f;
 }

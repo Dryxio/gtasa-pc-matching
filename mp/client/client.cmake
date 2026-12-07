@@ -15,7 +15,11 @@ add_custom_target(gtasa_mp_core
   VERBATIM)
 
 add_library(gtasa_mp_client STATIC ${ROOT}/mp/client/src/client.cpp ${ROOT}/mp/client/src/ui.cpp
-  ${ROOT}/mp/client/src/text.cpp)
+  ${ROOT}/mp/client/src/text.cpp ${ROOT}/mp/client/src/script.cpp
+  ${ROOT}/mp/client/thirdparty/quickjs/quickjs-amalgam.c)
+# QuickJS (mp/client/thirdparty/quickjs) is somebody else's: built without this module's warnings, and without its
+# library of files and processes (QJS_BUILD_LIBC), which a display script must not have
+set_source_files_properties(${ROOT}/mp/client/thirdparty/quickjs/quickjs-amalgam.c PROPERTIES COMPILE_OPTIONS "-w")
 # the interface's fonts (mp/client/assets), read where the sources are unless $GTASA_MP_ASSETS says otherwise
 target_compile_definitions(gtasa_mp_client PRIVATE MP_ASSETS_DIR="${ROOT}/mp/client/assets")
 # stb_truetype.h (mp/client/thirdparty) is somebody else's: built without this module's warnings

@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const schema = JSON.parse(readFileSync(join(here, "../../schema/api.json"), "utf8"));
 
-const simple = { player: "number", int: "number", number: "number", text: "string", bool: "boolean", position: "[number, number, number]" };
+const simple = { player: "number", int: "number", number: "number", text: "string", bool: "boolean", position: "[number, number, number]", any: "unknown" };
 
 // A schema type as TypeScript, and whether it may be left out.
 function typeOf(text) {

@@ -288,6 +288,11 @@ int32_t mp_core_client_take_world(MpCoreClient *client, uint8_t *hour, uint8_t *
 // them, and how many players are on). Returns the rows written.
 void mp_core_client_ask_scores(MpCoreClient *client);
 size_t mp_core_client_scores(const MpCoreClient *client, MpScore *rows, size_t capacity, uint16_t *total);
+// The next thing about the gamemode's display scripts, and 1; or 0 when there is none. kind is 0 (every script is
+// forgotten), 1 (a script: its name and its text) or 2 (something told to the scripts: its name and what it says,
+// JSON). data is given data_size bytes at most, a 0 after them; length is how many were written.
+int32_t mp_core_client_poll_script(MpCoreClient *client, int32_t *kind, char *name, size_t name_size, char *data,
+                                   size_t data_size, size_t *length);
 int32_t mp_core_client_poll_chat(MpCoreClient *client, uint16_t *player_id, char *name, size_t name_size, char *text,
                                  size_t text_size);
 // This game's player threw or launched this (a grenade, a rocket…): where it starts and how it moves, a second's.

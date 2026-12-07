@@ -203,6 +203,10 @@ pub struct Client {
     events: VecDeque<VehicleEvent>,
     player_events: VecDeque<PlayerEvent>,
     chat: VecDeque<(u16, String)>,
+    /// the gamemode's display scripts as their parts come, and what is ready for the game: a script whole (kind 1),
+    /// something told to the scripts (2), or all of them forgotten (0)
+    script_parts: std::collections::HashMap<String, Vec<Option<Vec<u8>>>>,
+    scripts: VecDeque<(u8, String, Vec<u8>)>,
     /// reliable messages asked for before the connection was up
     waiting: Vec<Message>,
     pub stats: ClientStats,
@@ -245,6 +249,8 @@ impl Client {
             events: VecDeque::new(),
             player_events: VecDeque::new(),
             chat: VecDeque::new(),
+            script_parts: Default::default(),
+            scripts: VecDeque::new(),
             waiting: Vec::new(),
             stats: ClientStats::default(),
         })
@@ -393,6 +399,12 @@ impl Client {
     /// The scores as the server last sent them: how many players are on, and the first of them.
     pub fn scores(&self) -> (u16, &[crate::proto::ScoreRow]) {
         (self.scores.0, &self.scores.1)
+    }
+
+    /// The next thing about the gamemode's display scripts: 0, every script is forgotten; 1, a script by its name
+    /// and its text; 2, something told to the scripts, by its name and what it says (JSON).
+    pub fn poll_script(&mut self) -> Option<(u8, String, Vec<u8>)> {
+        self.scripts.pop_front()
     }
 
     /// The next line of chat the server passed on: who said it (this client's own id for its own) and the line.
@@ -755,6 +767,33 @@ impl Client {
             Message::Stealth { killer, victim } => {
                 self.player_events
                     .push_back(PlayerEvent::Stealth { killer, victim });
+            }
+            Message::Script {
+                name,
+                part,
+                parts,
+                bytes,
+            } => {
+                if parts == 0 {
+                    self.script_parts.clear();
+                    self.scripts.push_back((0, String::new(), Vec::new()));
+                } else {
+                    let known = self.script_parts.entry(name.clone()).or_default();
+                    if known.len() != parts as usize {
+                        *known = vec![None; parts as usize];
+                    }
+                    known[part as usize] = Some(bytes);
+                    if known.iter().all(Option::is_some) {
+                        let whole = known.drain(..).flatten().flatten().collect();
+                        self.script_parts.remove(&name);
+                        self.scripts.push_back((1, name, whole));
+                    }
+                }
+            }
+            Message::Tell { name, data } => {
+                if self.scripts.len() < 1024 {
+                    self.scripts.push_back((2, name, data));
+                }
             }
             Message::Hidden { player_id } => {
                 for remote in self.remotes.values_mut() {

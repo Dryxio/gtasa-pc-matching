@@ -4,7 +4,7 @@
 use crate::wire::{Reader, WireError, WireResult, Writer};
 
 /// Checked in the handshake: a client built from another version of this file is refused.
-pub const PROTOCOL_VERSION: u32 = 14;
+pub const PROTOCOL_VERSION: u32 = 15;
 /// The largest datagram either side sends, which fits any path's MTU.
 pub const MAX_DATAGRAM: usize = 1200;
 /// Server ticks, and the most a client sends its own state, a second.
@@ -749,6 +749,17 @@ pub enum Message {
         toward: [f32; 3],
         size: f32,
     },
+    /// server to client: a part of one of the gamemode's display scripts (JavaScript, run by the game in a sandbox
+    /// that can draw and read, and change nothing): `parts` of them make the script, which then takes the place of
+    /// the one of the same name. `parts` 0: every script is forgotten (the gamemode started again).
+    Script {
+        name: String,
+        part: u16,
+        parts: u16,
+        bytes: Vec<u8>,
+    },
+    /// server to client: something the gamemode tells its display scripts, by name, with what it says (JSON).
+    Tell { name: String, data: Vec<u8> },
     /// client to server: the client wants the scores
     ScoresAsk,
     /// server to client: how many players are on, and the first of them by kills, the client's own among them
@@ -835,6 +846,13 @@ const TYPE_HIDDEN: u8 = 40;
 const TYPE_MOUNT: u8 = 41;
 const TYPE_HOLD: u8 = 42;
 const TYPE_MARK: u8 = 43;
+const TYPE_SCRIPT: u8 = 44;
+const TYPE_TELL: u8 = 45;
+
+/// The most bytes of a script in one `Message::Script`, and of what a `Message::Tell` says.
+pub const MAX_SCRIPT_PART: usize = 1000;
+/// The most parts a script is made of: 1 MB.
+pub const MAX_SCRIPT_PARTS: u16 = 1000;
 
 /// `Message::Mark::kind`.
 pub mod mark {
@@ -897,6 +915,8 @@ impl Message {
             Message::Mount { .. } => TYPE_MOUNT,
             Message::Hold { .. } => TYPE_HOLD,
             Message::Mark { .. } => TYPE_MARK,
+            Message::Script { .. } => TYPE_SCRIPT,
+            Message::Tell { .. } => TYPE_TELL,
             Message::Scores { .. } => TYPE_SCORES,
         }
     }
@@ -1030,6 +1050,25 @@ impl Message {
             Message::Stealth { killer, victim } => {
                 writer.u16(*killer);
                 writer.u16(*victim);
+            }
+            Message::Script {
+                name,
+                part,
+                parts,
+                bytes,
+            } => {
+                writer.short_string(name);
+                writer.u16(*part);
+                writer.u16(*parts);
+                let bytes = &bytes[..bytes.len().min(MAX_SCRIPT_PART)];
+                writer.u16(bytes.len() as u16);
+                writer.bytes(bytes);
+            }
+            Message::Tell { name, data } => {
+                writer.short_string(name);
+                let data = &data[..data.len().min(MAX_SCRIPT_PART)];
+                writer.u16(data.len() as u16);
+                writer.bytes(data);
             }
             Message::Hidden { player_id } => writer.u16(*player_id),
             Message::Mount {
@@ -1278,6 +1317,35 @@ impl Message {
                 killer: reader.u16()?,
                 victim: reader.u16()?,
             },
+            TYPE_SCRIPT => {
+                let name = reader.short_string()?;
+                let part = reader.u16()?;
+                let parts = reader.u16()?;
+                let length = reader.u16()? as usize;
+                if length > MAX_SCRIPT_PART
+                    || parts > MAX_SCRIPT_PARTS
+                    || (parts != 0 && part >= parts)
+                {
+                    return Err(WireError::Invalid);
+                }
+                Message::Script {
+                    name,
+                    part,
+                    parts,
+                    bytes: reader.bytes(length)?.to_vec(),
+                }
+            }
+            TYPE_TELL => {
+                let name = reader.short_string()?;
+                let length = reader.u16()? as usize;
+                if length > MAX_SCRIPT_PART {
+                    return Err(WireError::Invalid);
+                }
+                Message::Tell {
+                    name,
+                    data: reader.bytes(length)?.to_vec(),
+                }
+            }
             TYPE_HIDDEN => Message::Hidden {
                 player_id: reader.u16()?,
             },
@@ -1631,6 +1699,16 @@ mod tests {
             players: vec![(1, -3000, 2999), (65000, 0, -1)],
         });
         round_trip(Message::Hidden { player_id: 7 });
+        round_trip(Message::Script {
+            name: "hud".into(),
+            part: 1,
+            parts: 3,
+            bytes: b"sao.rect(0, 0, 10, 10)".to_vec(),
+        });
+        round_trip(Message::Tell {
+            name: "go".into(),
+            data: b"{\"at\":5}".to_vec(),
+        });
         round_trip(Message::Mount {
             model: 560,
             position: [1.0, -2.0, 3.5],

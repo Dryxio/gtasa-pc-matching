@@ -87,9 +87,19 @@ fn pump_at(
 
 /// Gives a command and waits for the lines it's answered with (the server's voice: nobody's).
 fn ask(clients: &mut [&mut Client], line: &str, answers: usize) -> Vec<String> {
+    ask_at(clients, &[[2495.0, -1668.0, 13.4]; 2], line, answers)
+}
+
+/// As `ask`, the clients saying they are at `places` meanwhile.
+fn ask_at(
+    clients: &mut [&mut Client],
+    places: &[[f32; 3]],
+    line: &str,
+    answers: usize,
+) -> Vec<String> {
     clients[0].chat(line);
     let mut heard = Vec::new();
-    pump(clients, Duration::from_secs(5), |clients| {
+    pump_at(clients, places, Duration::from_secs(5), |clients| {
         while let Some((speaker, text)) = clients[0].poll_chat() {
             assert_eq!(speaker, 0);
             heard.push(text);
@@ -238,7 +248,8 @@ fn a_gamemode_puts_players_in_worlds_holds_them_and_waits_for_them() {
         Duration::from_millis(300),
         |_| false,
     );
-    assert_eq!(ask(&mut clients, "/hold", 1), ["held"]);
+    let places = [there, [2495.0, -1668.0, 13.4]];
+    assert_eq!(ask_at(&mut clients, &places, "/hold", 1), ["held"]);
     let away = [2495.0, -1600.0, 13.4];
     pump_at(
         &mut clients,

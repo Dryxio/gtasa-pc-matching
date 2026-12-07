@@ -519,6 +519,8 @@ pub struct Server {
     next_far: Instant,
     /// the gamemode's program, when the server runs one (gamemode.rs)
     gamemode: Option<gamemode::Host>,
+    /// the gamemode's display scripts, by name: what every player's game is sent, those who join later too
+    scripts: Vec<(String, Vec<u8>)>,
     pub stats: Stats,
     /// print joins, leaves and violations
     pub verbose: bool,
@@ -823,6 +825,7 @@ impl Server {
             next_world: now,
             next_far: now,
             gamemode: None,
+            scripts: Vec::new(),
             stats: Stats::default(),
             verbose: false,
         })
@@ -1112,6 +1115,11 @@ impl Server {
         );
         self.by_key.insert(connect.client_public, connection_id);
         if let Some(player) = self.players.get(&connection_id) {
+            let id = player.id;
+            self.send_scripts(id);
+            let Some(player) = self.players.get(&connection_id) else {
+                return;
+            };
             self.gamemode_joined(player.id, &player.name);
             self.gamemode_spawned(player.id);
         }

@@ -167,7 +167,9 @@ clock and weather its game has. `say <text>` says a line in the chat, and `hud 0
     python3 mp/bench/play.py <game data folder> [<players>]
 
 starts a server with the freeroam gamemode (`mp/gamemodes/freeroam`; another with `$SAO_GAMEMODE`) and that many games (2) in windows side by side, named
-A, B…, at Grove Street. Click a window to play in it; the other goes on. T opens the chat, G gets in as a
+A, B…, at Grove Street. Each has a folder of its own that stays from one launch to the next
+(`~/Library/Application Support/San Andreas Online/play/<name>`, or `$SAO_PLAY_USERS`), so its settings and key
+bindings are kept; `$SAO_PLAY_WIDTH`, `$SAO_PLAY_HEIGHT` and `$SAO_PLAY_TOP` size the windows. Click a window to play in it; the other goes on. T opens the chat, G gets in as a
 passenger, Tab holds the scores. In the chat, a line that starts with a slash is a command:
 
 | Command | What it does | Whose |
@@ -226,8 +228,17 @@ server.command("heal", (player) => { player.setHealth(100); return "healed"; }, 
   (`$BUST_DB`, or `mp/gamemodes/bust/data/bust.sqlite`), with the best time, the gap to it at each checkpoint, the
   medal and the rank.
 - **A gamemode's code runs on the server's machine with its owner's rights**: it is the owner's own program, as the
-  server is. What a gamemode sends to the players' games to draw its own interface will run in a sandbox there (not
-  written yet).
+  server is. What it sends to the players' games is another matter: see below.
+- **Display scripts** (protocol 15): a gamemode draws its own screen. `server.addDisplayScript(file)` gives every
+  player's game a script (JavaScript, or TypeScript with its types taken out), which the game runs with QuickJS
+  (`mp/client/src/script.cpp`); `player.tell(name, data)` tells it things. The script has the language and one
+  object, `sao` (`mp/sdk/src/display.d.ts`): `sao.on("frame", ...)` to draw each frame with `sao.rect` and
+  `sao.text` (the chat's own rectangles and letters), `sao.on(name, ...)` for what the gamemode tells,
+  `sao.time()` (the server's clock), `sao.player` and `sao.screen`. **A sandbox**: no file, no network, no module,
+  nothing of the game to change; 64 MB, and 8 ms a call, after which a script is cut and the game goes on. A
+  gamemode that starts again has the games forget its scripts, so with `$SAO_GAMEMODE_WATCH=1` a screen is
+  redrawn as its file is saved. BUST's time trial is the first: `mp/gamemodes/bust/hud.ts` (the countdown, the
+  clock, the gap to the best at each checkpoint, the result).
 
 ## Status
 
@@ -236,6 +247,9 @@ Phase 2, first step. What works:
 - **Gamemodes** (mp/server/src/gamemode.rs, mp/sdk, mp/gamemodes): the server runs a TypeScript gamemode beside
   itself and the test commands are now one, `freeroam`. Run with two games: the poses' bench passes with the
   gamemode giving the jetpack and taking it off; the tick stayed at 0.1 ms.
+- **A gamemode's own screen** (protocol 15): BUST's time trial draws its countdown, clock, gaps and result
+  through a display script the server sends (QuickJS in the game). Seen in the driver's screenshots of the
+  `trial-*` run.
 - **BUST's time trials** (protocol 14): the first gamemode that is a game. Run with two games (`trial-*`): the
   car given and held, the start, three checkpoints, the time kept, a restart and the way out, twice over at
   7.515 s and 7.549 s; the player beside the start line never saw the car or its driver.
@@ -405,13 +419,16 @@ only the place's. Only cars were run this way: the bike and the helicopter of th
 
 Known gaps, next:
 
-- **Gamemodes, what's left.** A gamemode can't yet draw on the players' screens (what it says is lines of chat),
-  nor make objects or vehicles nobody drives. It learns where players are ten times a second, not each tick (the
+- **Gamemodes, what's left.** A display script draws rectangles and text: no image, no other font, no web page
+  (MTA's and FiveM's HTML interfaces would take a browser in the game). It gets no key and no mouse, and can
+  tell the gamemode nothing, so there are no menus yet. It reads the player's place and the clock, nothing else of
+  the game; it can't hide the game's own HUD. A script is sent a datagram a tick, 1 kB each: 256 kB takes 8 s.
+  A gamemode can't make objects or vehicles nobody drives. It learns where players are ten times a second, not each tick (the
   places it waits for them at are the server's to watch, each sample). It isn't told of vehicles at all. When it is
   started again, what it had in memory is lost (the players are told to it again; what it kept in a file is still
   there).
-- **Time trials, what's left.** No screen of its own: the countdown, the splits and the result are lines of chat,
-  and there is no clock on screen. No ghost of the best run, no medals shown, no menu. A player is its name: there
+- **Time trials, what's left.** No ghost of the best run, no menu (the commands are typed), no sound at the
+  countdown. A player is its name: there
   are no accounts, so anybody with the name has its times. The player can get out of the car (the run then can't
   go on: a checkpoint counts only from a vehicle). A game that didn't hold its car at the start would be seen where
   it was held until the start, then anywhere the server's speed checks allow, which is further than a car gets
@@ -490,3 +507,4 @@ Known gaps, next:
 | Inter (Regular, SemiBold), the interface's letters | `mp/client/assets/Inter-*.ttf` | SIL Open Font License 1.1 (`Inter-LICENSE.txt`) |
 | Noto Color Emoji, the interface's emoji | `mp/client/assets/NotoColorEmoji.ttf` | SIL Open Font License 1.1 (`NotoColorEmoji-LICENSE.txt`) |
 | stb_truetype.h 1.28, which reads the letters' outlines | `mp/client/thirdparty/stb_truetype.h` | MIT or public domain (in the file) |
+| QuickJS-ng 0.18.0 (the release's `quickjs-amalgam.zip`), which runs the gamemodes' display scripts | `mp/client/thirdparty/quickjs/` | MIT (in the files) |

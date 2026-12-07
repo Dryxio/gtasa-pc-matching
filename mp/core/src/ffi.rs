@@ -637,6 +637,41 @@ pub unsafe extern "C" fn mp_core_client_poll_chat(
     1
 }
 
+/// The next thing about the gamemode's display scripts, and 1; or 0 when there is none. `kind` is 0 (every script
+/// is forgotten), 1 (a script: its name and its text) or 2 (something told to the scripts: its name and what it
+/// says, JSON). `data` is given `data_size` bytes at most, a 0 after them; `length` is how many were written.
+///
+/// # Safety
+/// As `mp_core_client_free`; `name` and `data` point to `name_size` and `data_size` bytes, `kind` and `length` to
+/// one value each.
+#[no_mangle]
+pub unsafe extern "C" fn mp_core_client_poll_script(
+    client: *mut Client,
+    kind: *mut i32,
+    name: *mut c_char,
+    name_size: usize,
+    data: *mut c_char,
+    data_size: usize,
+    length: *mut usize,
+) -> i32 {
+    let Some(client) = client.as_mut() else {
+        return 0;
+    };
+    if kind.is_null() || data.is_null() || length.is_null() || data_size == 0 {
+        return 0;
+    }
+    let Some((what, called, bytes)) = client.poll_script() else {
+        return 0;
+    };
+    *kind = what as i32;
+    copy_text(&called, name, name_size);
+    let count = bytes.len().min(data_size - 1);
+    std::ptr::copy_nonoverlapping(bytes.as_ptr(), data as *mut u8, count);
+    *data.add(count) = 0;
+    *length = count;
+    1
+}
+
 /// Asks the server for this client's player to look like that (a ped's model).
 ///
 /// # Safety

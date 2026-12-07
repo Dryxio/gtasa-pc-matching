@@ -176,4 +176,15 @@ export interface Calls {
     toward?: [number, number, number];
     size?: number;
   };
+  /** Gives every player's game a display script, by name: JavaScript that the game runs in a sandbox, where it can draw on the screen and read (the player's place, the server's clock, what the gamemode tells it) and can change nothing. A script of the same name takes its place. Players that join later get it too. 256 kB at most. */
+  script: {
+    name: string;
+    source: string;
+  };
+  /** Tells a player's display scripts (everybody's, with no player) something by name, with any data that fits in 1000 bytes of JSON: the scripts' sao.on(name, ...) handlers get it. */
+  tell: {
+    player?: number;
+    name: string;
+    data?: unknown;
+  };
 }

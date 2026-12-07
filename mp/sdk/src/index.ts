@@ -10,6 +10,10 @@
 //
 // Erasable TypeScript only (no enum, no namespace, no parameter properties): Node runs these files directly.
 
+import { readFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
+import { basename } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
 import type { Calls, Events } from "./protocol.ts";
 
@@ -155,6 +159,10 @@ export class Player {
   unmark(id: number) {
     return call("mark", { player: this.id, id, kind: 0 });
   }
+  /** Tells this player's display scripts something: their `sao.on(name, ...)` handlers get `data` (JSON, 1000 bytes). */
+  tell(name: string, data?: unknown) {
+    return call("tell", { player: this.id, name, data });
+  }
   /** Metres to another player or to a place. */
   distanceTo(other: Player | Vec3): number {
     const [x, y, z] = other instanceof Player ? other.position : other;
@@ -205,6 +213,21 @@ class Server {
     for (const name of list) this.commands.set(name, { handler, help, names: list });
   }
 
+  /**
+   * Gives every player's game a display script: a file of JavaScript or TypeScript (its types are taken out) that
+   * the game runs in a sandbox. It draws with `sao` (see mp/sdk/src/display.d.ts) and can change nothing.
+   * `server.addDisplayScript(new URL("./hud.ts", import.meta.url))`
+   */
+  addDisplayScript(file: URL | string) {
+    const path = file instanceof URL ? fileURLToPath(file) : file;
+    let source = readFileSync(path, "utf8");
+    if (path.endsWith(".ts")) source = stripTypeScriptTypes(source);
+    return call("script", { name: basename(path).replace(/\.[a-z]+$/, ""), source });
+  }
+  /** Tells everybody's display scripts something. */
+  tell(name: string, data?: unknown) {
+    return call("tell", { name, data });
+  }
   /** A line in everybody's chat, in the server's voice. */
   broadcast(text: string) {
     return call("message", { text });

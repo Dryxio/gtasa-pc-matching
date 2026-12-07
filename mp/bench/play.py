@@ -30,16 +30,19 @@ def main():
     game = os.path.join(root, "build", "macos-mp", "gtasa-pc.app", "Contents", "MacOS", "gtasa-pc")
     screen = int(os.environ.get("SAO_PLAY_WIDTH", "1512"))
     width = screen // count
-    height = width * 3 // 4
+    height = int(os.environ.get("SAO_PLAY_HEIGHT", width * 3 // 4))
+    top = int(os.environ.get("SAO_PLAY_TOP", "60"))
     games = []
     for index in range(count):
         name = chr(ord("A") + index)
-        user = os.path.join(run, name)
-        os.makedirs(user)
+        # each player's own folder, kept from one launch to the next: its settings and key bindings stay
+        user = os.path.join(os.environ.get("SAO_PLAY_USERS", os.path.expanduser(
+            "~/Library/Application Support/San Andreas Online/play")), name)
+        os.makedirs(user, exist_ok=True)
         environment = dict(
             os.environ, GTASA_MP_SERVER=address, GTASA_MP_NAME=name, GTASA_USER_DIR=user, GTASA_PORT_SELECT="skip",
             GTASA_PORT_WINDOWED="1", GTASA_PORT_PLAY="1", GTASA_PORT_NO_MESSAGE_BOX="1",
-            GTASA_PORT_WINDOW="%d,60,%d,%d" % (index * width, width, height))
+            GTASA_PORT_WINDOW="%d,%d,%d,%d" % (index * width, top, width, height))
         if index:  # one game's sound is enough
             environment["ALSOFT_DRIVERS"] = "null"
         games.append(subprocess.Popen([game, "--data", data], env=environment,
