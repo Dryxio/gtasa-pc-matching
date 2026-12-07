@@ -255,6 +255,7 @@ fn weapon(weapon: u8) -> Option<Weapon> {
         35 | 36 => blast(250, 300.0), // rockets
         38 => bullet(140, 75.0, 100.0, 1), // minigun
         39 => blast(250, 300.0), // satchel charge
+        46 => melee(0, 4.0),    // parachute: worn, and hurts nobody
         _ => return None,
     })
 }
@@ -366,6 +367,13 @@ struct Player {
     kills: u16,
     deaths: u16,
     last_scores: Option<Instant>,
+    /// what it is at because the server said so: the action, and the animation that lasts (its flags, its file's
+    /// name and its own)
+    pose: (u8, u8, String, String),
+    /// a knife from behind is being played on it: when it dies of it, and whose knife
+    stealth: Option<(Instant, u16)>,
+    /// where in the list of players its next `Far` starts
+    far_from: usize,
     address: SocketAddr,
     public_key: [u8; 32],
     connection: Connection,
@@ -491,6 +499,8 @@ pub struct Server {
     /// the world's weather as last told, and when the world is next told to everybody
     weather_told: u8,
     next_world: Instant,
+    /// when the players are next told where the far ones are
+    next_far: Instant,
     pub stats: Stats,
     /// print joins, leaves and violations
     pub verbose: bool,
@@ -701,6 +711,11 @@ fn spawn(config: &Config, player: &mut Player, at: Option<([f32; 3], f32)>, turn
 
 /// How long the place where something went off is good for: its blast's hits come right after.
 const BLAST_FRESH: Duration = Duration::from_secs(3);
+/// The knife, as the game numbers weapons; how far apart a knife from behind can be, and how long it is played
+/// before its victim dies of it.
+const KNIFE: u8 = 4;
+const STEALTH_REACH: f32 = 3.5;
+const STEALTH_TIME: Duration = Duration::from_millis(1800);
 /// How far from a vehicle's middle a hit on it can be.
 const VEHICLE_REACH: f32 = 12.0;
 /// What a blast up close takes from a vehicle, as the game's does (a new one has 1000).
@@ -788,6 +803,7 @@ impl Server {
             next_tick: now,
             weather_told: u8::MAX,
             next_world: now,
+            next_far: now,
             stats: Stats::default(),
             verbose: false,
         })
@@ -874,6 +890,19 @@ impl Server {
                 let world = self.world();
                 self.outbox.push((EVERYBODY, world));
             }
+        }
+        if started >= self.next_far {
+            self.next_far = started + Duration::from_secs(2);
+            self.tell_far();
+        }
+        let dying: Vec<(u16, u16)> = self
+            .players
+            .values_mut()
+            .filter(|player| player.stealth.is_some_and(|(when, _)| started >= when))
+            .filter_map(|player| player.stealth.take().map(|(_, killer)| (player.id, killer)))
+            .collect();
+        for (victim, killer) in dying {
+            self.kill(victim, killer, KNIFE, started);
         }
         self.run_tick(started);
         let took = started.elapsed();
@@ -995,6 +1024,15 @@ impl Server {
                 name: name.clone(),
                 skin: 0,
             });
+            if other.pose != (0, 0, String::new(), String::new()) {
+                connection.queue_reliable(&Message::Pose {
+                    player_id: other.id,
+                    action: other.pose.0,
+                    flags: other.pose.1,
+                    library: other.pose.2.clone(),
+                    name: other.pose.3.clone(),
+                });
+            }
         }
         if self.verbose {
             println!(
@@ -1012,6 +1050,9 @@ impl Server {
                 kills: 0,
                 deaths: 0,
                 last_scores: None,
+                pose: (0, 0, String::new(), String::new()),
+                stealth: None,
+                far_from: 0,
                 address: from,
                 public_key: connect.client_public,
                 connection,
@@ -1105,6 +1146,8 @@ impl Server {
         let mut said: Vec<String> = Vec::new();
         let mut new_skin: Option<u16> = None;
         let mut asked_scores = false;
+        let mut ended_pose = false;
+        let mut knifed: Option<u16> = None;
         let mut thrown: Vec<Message> = Vec::new();
         let mut died = false;
         // the player it pulled out of a driver's seat, and the vehicle
@@ -1372,6 +1415,17 @@ impl Server {
                     }
                     None
                 }
+                Message::Pose { action, name, .. } => {
+                    // its own to end, never to start
+                    if action == 0 && name.is_empty() {
+                        ended_pose = true;
+                    }
+                    None
+                }
+                Message::Stealth { victim, .. } => {
+                    knifed = Some(victim);
+                    None
+                }
                 Message::ScoresAsk => {
                     // answered twice a second at most
                     let often = player.last_scores.map_or(false, |when| {
@@ -1583,6 +1637,12 @@ impl Server {
             let scores = self.scores(thrower);
             self.outbox.push((thrower, scores));
         }
+        if ended_pose {
+            self.set_pose(thrower, 0, 0, "", "");
+        }
+        if let Some(victim) = knifed {
+            self.stealth(thrower, victim, now);
+        }
         for (victim, by, weapon) in hurts {
             self.hurt(victim, by, weapon, now);
         }
@@ -1669,7 +1729,7 @@ impl Server {
     /// A line of chat that started with a slash, without it: a command, answered to the player that gave it (a
     /// line of chat that is nobody's).
     fn command(&mut self, player_id: u16, line: &str, now: Instant) {
-        const PLACES: [(&str, [f32; 3], f32); 8] = [
+        const PLACES: [(&str, [f32; 3], f32); 10] = [
             ("grove", [2495.0, -1668.0, 13.4], 0.0),
             ("airport", [1600.0, -2494.0, 13.6], 4.71),
             ("sea", [720.0, -2000.0, 1.0], 3.14),
@@ -1678,10 +1738,17 @@ impl Server {
             ("sf", [-2026.0, 156.0, 28.9], 4.71),
             ("lv", [2027.0, 1343.0, 10.9], 4.71),
             ("chiliad", [-2330.0, -1640.0, 483.8], 3.14),
+            ("tower", [1544.0, -1353.0, 330.5], 3.14),
+            ("sky", [1544.0, -1500.0, 900.0], 3.14),
         ];
         const KIT: [u8; 8] = [8, 24, 25, 28, 31, 34, 35, 16];
         const HELP: &str = "/weapon <n> [rounds], /weapons, /heal, /armour [n], /kill, /tp <x y z | player | place>, \
-                            /places, /pos, /time <h[:m]>, /weather <n>, /veh <model or name>, /skin <n>";
+                            /places, /pos, /time <h[:m]>, /weather <n>, /veh <model or name>, /skin <n>, /jetpack, /parachute, \
+                            /action <name>, /anim <file> <name> [loop freeze moves upper], /stop";
+        const ACTIONS: [&str; 16] = [
+            "none", "jetpack", "handsup", "cuffed", "phone", "sit", "smoke", "beer", "wine",
+            "sprunk", "dance1", "dance2", "dance3", "dance4", "carry", "piss",
+        ];
         let mut words = line.split_whitespace();
         let name = words.next().unwrap_or("").to_lowercase();
         let rest: Vec<&str> = words.collect();
@@ -1740,6 +1807,11 @@ impl Server {
                     self.put(player_id, None);
                     "a blade, a pistol, a shotgun, an uzi, an M4, a sniper rifle, rockets, grenades".into()
                 }
+                "parachute" | "para" => {
+                    give(self, 46, 1);
+                    self.put(player_id, None);
+                    "a parachute: jump from high (/tp tower, /tp sky), fire opens it".into()
+                }
                 "heal" | "vie" | "armour" | "armure" | "armor" => {
                     let armour = name.starts_with("arm");
                     let amount = number(0).map_or(100.0, |amount| amount.clamp(0.0, 100.0)) as u8;
@@ -1757,6 +1829,50 @@ impl Server {
                         "healed".into()
                     }
                 }
+                "stop" => {
+                    self.set_pose(player_id, 0, 0, "", "");
+                    "stopped".into()
+                }
+                "jetpack" | "action" | "handsup" | "cuffed" | "phone" | "sit" | "smoke" | "beer" | "wine"
+                | "sprunk" | "dance1" | "dance2" | "dance3" | "dance4" | "carry" | "piss" => {
+                    let wanted = if name == "action" {
+                        rest.first().map_or(String::new(), |text| text.to_lowercase())
+                    } else {
+                        name.clone()
+                    };
+                    let known = ACTIONS
+                        .iter()
+                        .position(|action| *action == wanted)
+                        .or_else(|| wanted.parse::<usize>().ok().filter(|n| *n < ACTIONS.len()));
+                    match known {
+                        Some(action) => {
+                            // asked again, an action ends
+                            let now_at = self.player_by_id(player_id).map_or(0, |player| player.pose.0);
+                            let action = if now_at == action as u8 { 0 } else { action as u8 };
+                            self.set_pose(player_id, action, 0, "", "");
+                            ACTIONS[action as usize].into()
+                        }
+                        None => format!("/action <{}>", ACTIONS.join(" | ")),
+                    }
+                }
+                "anim" => match (rest.first(), rest.get(1)) {
+                    (Some(library), Some(anim)) if library.len() < 24 && anim.len() < 32 => {
+                        use sao_core::proto::pose_flags;
+                        let flags = rest[2..].iter().fold(0, |flags, word| {
+                            flags
+                                | match word.to_lowercase().as_str() {
+                                    "loop" => pose_flags::LOOP,
+                                    "freeze" => pose_flags::FREEZE,
+                                    "moves" => pose_flags::MOVES,
+                                    "upper" => pose_flags::UPPER_BODY,
+                                    _ => 0,
+                                }
+                        });
+                        self.set_pose(player_id, 0, flags, library, anim);
+                        format!("{library} {anim}")
+                    }
+                    _ => "/anim <file> <name> [loop freeze moves upper], as /anim DANCING dnce_M_b loop".into(),
+                },
                 "kill" | "suicide" => {
                     self.kill(player_id, 0, 0, now);
                     "dead".into()
@@ -2065,7 +2181,100 @@ impl Server {
     }
 
     /// The player is dead from now, and put back in the world after the delay. Everybody is told.
+    /// What a player is at from now: told to everybody, and kept for those that join while it lasts (an
+    /// animation played once isn't kept).
+    fn set_pose(&mut self, player_id: u16, action: u8, flags: u8, library: &str, name: &str) {
+        use sao_core::proto::pose_flags;
+        let Some(player) = self.player_by_id(player_id) else {
+            return;
+        };
+        let lasts = flags & (pose_flags::LOOP | pose_flags::FREEZE) != 0 && !name.is_empty();
+        let kept = if lasts {
+            (action, flags, library.to_string(), name.to_string())
+        } else {
+            (action, 0, String::new(), String::new())
+        };
+        if player.pose == kept && name.is_empty() {
+            return;
+        }
+        player.pose = kept;
+        self.outbox.push((
+            EVERYBODY,
+            Message::Pose {
+                player_id,
+                action,
+                flags,
+                library: library.to_string(),
+                name: name.to_string(),
+            },
+        ));
+    }
+
+    /// `killer`'s game says it takes a knife to `victim` from behind: if it holds one and they are within reach
+    /// as the server has them, both on foot and alive, everybody is told and the victim dies of it once it
+    /// has been played.
+    fn stealth(&mut self, killer: u16, victim: u16, now: Instant) {
+        let place = |server: &mut Self, id: u16| {
+            server
+                .player_by_id(id)
+                .filter(|player| player.alive && player.seat.is_none() && player.stealth.is_none())
+                .and_then(|player| player.sample.map(|(state, _, _)| state.position))
+        };
+        let holds = self
+            .player_by_id(killer)
+            .is_some_and(|player| player.weapons.contains(&KNIFE));
+        let (Some(from), Some(to)) = (place(self, killer), place(self, victim)) else {
+            return;
+        };
+        let apart = (0..3)
+            .map(|i| (from[i] - to[i]).powi(2))
+            .sum::<f32>()
+            .sqrt();
+        if !holds || killer == victim || apart > STEALTH_REACH {
+            self.stats.hits_refused += 1;
+            return;
+        }
+        if let Some(player) = self.player_by_id(victim) {
+            player.stealth = Some((now + STEALTH_TIME, killer));
+        }
+        self.outbox
+            .push((EVERYBODY, Message::Stealth { killer, victim }));
+    }
+
+    /// Tells each player where some of the others are on the map, a few at a time and in turn: for the players
+    /// too far from it to be sent as they move.
+    fn tell_far(&mut self) {
+        let places: Vec<(u16, i16, i16)> = self
+            .players
+            .values()
+            .filter(|player| player.alive)
+            .filter_map(|player| {
+                player.sample.map(|(state, _, _)| {
+                    let whole = |value: f32| value.clamp(-32000.0, 32000.0) as i16;
+                    (
+                        player.id,
+                        whole(state.position[0]),
+                        whole(state.position[1]),
+                    )
+                })
+            })
+            .collect();
+        if places.len() < 2 {
+            return;
+        }
+        for player in self.players.values_mut() {
+            let count = places.len().min(sao_core::proto::MAX_FAR);
+            let players = (0..count)
+                .map(|index| places[(player.far_from + index) % places.len()])
+                .filter(|(id, _, _)| *id != player.id)
+                .collect();
+            player.far_from = (player.far_from + count) % places.len();
+            player.connection.queue_reliable(&Message::Far { players });
+        }
+    }
+
     fn kill(&mut self, player_id: u16, killer: u16, weapon: u8, now: Instant) {
+        self.set_pose(player_id, 0, 0, "", "");
         let delay = self.config.respawn_delay;
         let Some(player) = self.player_by_id(player_id) else {
             return;

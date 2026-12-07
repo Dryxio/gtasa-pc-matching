@@ -47,7 +47,7 @@ This folder is not part of the upstream project (Almamu/gtasa-pc-matching). It l
 | `src/Game/Core/Pad.cpp` | `CPad::UpdatePads`, after the pads' update | `MpGamePadHook()`: a test script's hold on the local pad |
 | `port/linux/platform/window_sdl2.cpp`, `platform.h` | beside `PortTakeScreenshotRequest` | `PortRequestScreenshot()`: a test script's `shot` |
 | `port/linux/platform/window_sdl2.cpp` | the events' loop, at `SDL_KEYDOWN` and a new `SDL_TEXTINPUT` | `MpClientKeyDown()`, `MpClientKeyUp()`, `MpClientTyped()`, `MpClientTyping()`: the chat takes the key that opens it and, while a line is typed, every key; `Tab` held shows the scores |
-| `src/Game/Control/script.cpp` | the top of `CTheScripts::Process` | `MpGameWorldIsServers()`: given a server, the story's script doesn't run and the player is made by the module |
+| `src/Game/Control/script.cpp` | the top of `CTheScripts::Process` | `MpGameWorldIsServers()`: given a server, the player is made by the module and the story's scripts are taken off the list; only the streamed scripts the module starts itself run (the player's parachute) |
 | `src/Game/Core/main.cpp` | the end of `Render2dStuffAfterFade` | `MpGameDrawUi()`: the chat, the kill feed and the players' names, drawn over the game's own display |
 | `src/Game/Peds/PlayerPed.cpp` | where the player's group of movement animations is chosen | under a server every player walks as its model does, as the game's second player already did |
 | `src/Game/Vehicles/Vehicle.cpp` | the top of `CVehicle::ProcessSirenAndHorn` | `MpGameVehicleHornHook()`: a remote player's vehicle has its horn and siren from its own game, not from the local pad |
@@ -73,6 +73,7 @@ This folder is not part of the upstream project (Almamu/gtasa-pc-matching). It l
 | `port/linux/platform/window_sdl2.cpp` | the events' loop, at `SDL_KEYDOWN` | the G key is `MP_KEY_PASSENGER` |
 | `port/linux/platform/osw_linux.cpp` | `HandleEvent`, `PORT_EVENT_FOCUS`, and where the main loop holds the mouse | with a server the game goes on while its window is away: it only lets go of the mouse and the keys |
 | `port/linux/platform/window_sdl2.cpp` | where a windowed mode's window is sized, and `PortWindowGetMouseState` | `$GTASA_PORT_WINDOW=x,y,width,height` places the window; a window that isn't typed into reads no mouse |
+| `src/Game/Task/TaskJumpFall.h`, `TaskJumpFall.cpp` | `CTaskSimpleJetPack`, and the top of its `ProcessControlInput` | `MpGetThrust()`, `MpSetThrust()`, `MpFinish()`, `MpGameJetpackHook()`: a remote player's jetpack takes its thrust from its own game's, and the server can take a jetpack off |
 
 In the engine, for remote players that are players of the game (docs/architecture.md, decision 5):
 
@@ -171,7 +172,11 @@ passenger, Tab holds the scores. In the chat, a line that starts with a slash is
 |---|---|---|
 | `/weapons`, `/weapon <n> [rounds]` | a kit (blade, pistol, shotgun, uzi, M4, sniper rifle, rockets, grenades), or one weapon by the game's number | the server's |
 | `/heal`, `/armour [n]`, `/kill` | full health, armour, death | the server's |
-| `/tp <x y z>`, `/tp <player>`, `/tp <place>`, `/places`, `/pos` | puts the player there; the places are grove, airport, sea, beach, downtown, sf, lv, chiliad | the server's |
+| `/tp <x y z>`, `/tp <player>`, `/tp <place>`, `/places`, `/pos` | puts the player there; the places are grove, airport, sea, beach, downtown, sf, lv, chiliad, tower (the roof to jump from) and sky (900 m up) | the server's |
+| `/jetpack` | a jetpack, and off again | the server's |
+| `/parachute` | a parachute: the game's own, once falling from high enough; the fire key opens it | the server gives it, the game's script flies it |
+| `/action <name>`, or the name alone: `/handsup`, `/cuffed`, `/phone`, `/sit`, `/smoke`, `/beer`, `/wine`, `/sprunk`, `/dance1` to `/dance4`, `/carry`, `/piss` | what SA-MP calls a special action; asked again, or the key that gets out of a vehicle, ends it | the server's |
+| `/anim <file> <name> [loop] [freeze] [moves] [upper]`, `/stop` | any animation of the game by its file's and its own names (`/anim PED handsup freeze`), and its end | the server's |
 | `/time <h[:m]>`, `/weather <n>` | the world's clock and weather, for everybody | the server's |
 | `/veh <model or name>` | a vehicle in front of the player, sat at its wheel (`/veh infernus`, `/veh 522`) | the game's, then registered as any vehicle |
 | `/skin <n>` | what the player looks like | the game asks, the server decides |
@@ -193,6 +198,17 @@ Phase 2, first step. What works:
   pad. Its state carries its commands (the heading steered to, how far the stick is pushed, sprinting, ducking,
   jumping), which are put on that pad, so the game moves and animates it as it does the local player; what gap is
   left to where its own game has it is closed a share each frame. All look like the local CJ.
+- **The rest of what a player does** (protocol 13). A **pose** is the server's: one of sixteen actions (the
+  jetpack, hands up, a phone, a seat, a smoke, a drink, four dances, a carry…) or any animation of the game by its
+  names, told to everybody and to who joins later, ended by the server or by its player. A **jetpack** flies in
+  the other games with its own game's thrust. The **parachute** is the game's own script for it
+  (`player_parachute` in script.img), run in its player's game with the story's settings, so the fall, the
+  opening, the steering and the landing are the story's; the other games play the same animations and give the
+  player a canopy from the opening on. A player **stood on a vehicle** says which and where on it, and is carried
+  by that vehicle in the other games. A **kill by stealth** (a knife, from behind, locked on) is asked of the
+  server, which checks the knife and the reach, has both games play it and takes the victim's life when the blow
+  lands. **Far players** (beyond the 150 units a player is shown within) are told every two seconds, 120 at a
+  time, and are white marks on the radar and the map.
 - **Vehicles are things of the world**, each with an id of the server's and one game that simulates it (its
   owner): the driver's, or the last driver's while that player stays near, then the nearest player's. A vehicle of
   the game becomes the world's when a player gets into it. Its owner sends where it is; the other games make it,
@@ -302,6 +318,10 @@ Measured the same way with the bench (2026-12-07), headless:
 | `leanshot-*` (with `lean-driver`) | a passenger leans out of its window; a third player fires an M4 at its head from 6 m | 60 a bullet, dead in 2 |
 | `move-*`, `swim-*`, `hit-*`, `ram-*`, `ride-*`, `jack-*` (each script's first lines say its `--spawn`) | a jump, a fall and a climb; a swim with a dive; hits and a knock-down by a car; the passenger's key; a driver pulled out | the jump, the fall and the climb 1 to 6 cm off the path, 100 ms behind; the swim 2 cm (median), 4 cm for 95% |
 | `lean-*` | a passenger leans out of its window and fires a submachine gun at a third player 6 m away, then over the roof | the driver's game and the target's see it; dead in 5 bullets, also at 120 ms, 30 ms, 3% |
+| `pose-*` (with `$SAO_COMMANDS=1`) | a dance, an animation by name, a seat ended by its player's key, a jetpack flown and taken off | each seen by the other game; the jetpack 5 cm off its path, 100 ms behind |
+| `surf-*` | a player stood on the bed of a pickup another drives | carried 60 m; 1 cm from its place at rest, the usual delay (a metre at that speed) while the pickup accelerates |
+| `knife-*` | a knife, the lock-on from behind, the blow | asked, checked, played in both games; the death is the killer's (weapon 4) |
+| `parachute-*` (with `$SAO_COMMANDS=1`) | 200 m up with a parachute: the fall at 30 m/s, the opening, a turn, a brake, the landing | the same animations in the other game, in the same order; 5 cm off its path, 90 ms behind |
 
 With a bad network (2026-12-07), a car another game drives to 180 km/h (`driving-*`), as the watcher's game
 showed it against where the driver's game had it at that moment:
@@ -369,8 +389,7 @@ Known gaps, next:
   player is that player's own game saying its health dropped, as for a fall: the kill is credited, but a cheat
   doesn't burn. Only the flamethrower's credit was run; a molotov's, the gas's and the spray's go the same way
   and weren't. Two charges set off together count as one blast, the nearest. A player sat in a vehicle takes
-  nothing from a blast until the vehicle blows up, as in the game, and is shot only in the head. No kill by
-  stealth between players. A heat-seeking rocket
+  nothing from a blast until the vehicle blows up, as in the game, and is shot only in the head. A heat-seeking rocket
   flies straight in the other games. A pistol-whip counts as that gun's bullet. Ammunition is counted from hits
   and throws, not from shots that missed. The server has no map, so a hit through a wall counts, and the piece
   of the body hit is the claim's. What a weapon takes is a table in the server's code (mp/server/src/lib.rs,
@@ -384,6 +403,15 @@ Known gaps, next:
   as the story's player with a rifle, a bat, a rocket launcher or a chainsaw (only the story's player has those
   stances); the server can't yet choose a player's walk apart from its model. The server doesn't keep a player's looks from
   one visit to the next.
+- **Poses, the jetpack, the parachute, standing on a vehicle**: who may fly a jetpack or play what is the test
+  commands' only; a gamemode will say. Cuffed has no animation yet, and a smoke or a drink has nothing in the
+  hand. The server takes a player's word for the vehicle it stands on (it only checks that it's one it knows) and
+  for its parachute: it doesn't know one was used, so the player has it again the next time it is put in the
+  world, and the fall's speed isn't held to anything. The parachute needs the game's script.img (as the story
+  does); its settings are copied from the story's first lines in the module (`OwnParachute`). The other games
+  show a canopy from the opening on, not the pack's own animation before, and only within the 150 units a
+  player is shown at: further, it is a mark on the radar. A kill by stealth is checked for the knife and the
+  reach, not for being behind the victim. The far players' marks are all white, with no name on the map.
 - **The game's pause menu** still stops the game it is opened in (Escape): the others see that player stand
   still. It will go: a game with a server never pauses, and the settings get a menu of ours that leaves the world
   running. A game goes on when its window loses the focus, but not when it's minimised.

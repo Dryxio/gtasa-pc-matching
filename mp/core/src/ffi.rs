@@ -26,6 +26,76 @@ pub struct MpRemotePlayer {
     pub name: [c_char; 64],
     /// what it looks like: a ped's model
     pub skin: u16,
+    pub pose: MpPose,
+    /// 1 when `far` holds where it is on the map, said not long ago
+    pub has_far: u16,
+    pub far: [f32; 2],
+}
+
+/// `MpPose` in mp_core.h
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct MpPose {
+    pub action: u8,
+    pub flags: u8,
+    pub serial: u16,
+    pub library: [c_char; 24],
+    pub name: [c_char; 32],
+}
+
+fn pose_of(pose: &crate::client::Pose) -> MpPose {
+    let mut written = MpPose {
+        action: pose.action,
+        flags: pose.flags,
+        serial: pose.serial,
+        library: [0; 24],
+        name: [0; 32],
+    };
+    for (to, from) in written
+        .library
+        .iter_mut()
+        .take(23)
+        .zip(pose.library.bytes())
+    {
+        *to = from as c_char;
+    }
+    for (to, from) in written.name.iter_mut().take(31).zip(pose.name.bytes()) {
+        *to = from as c_char;
+    }
+    written
+}
+
+/// What the server last said this client's player is at.
+///
+/// # Safety
+/// As `mp_core_client_free`; `out` points to an `MpPose`.
+#[no_mangle]
+pub unsafe extern "C" fn mp_core_client_own_pose(client: *const Client, out: *mut MpPose) {
+    if let (Some(client), false) = (client.as_ref(), out.is_null()) {
+        out.write(pose_of(client.own_pose()));
+    }
+}
+
+/// This client's player ended what it was at by itself.
+///
+/// # Safety
+/// As `mp_core_client_free`.
+#[no_mangle]
+pub unsafe extern "C" fn mp_core_client_end_pose(client: *mut Client) {
+    if let Some(client) = client.as_mut() {
+        client.end_pose();
+    }
+}
+
+/// This client's player takes a knife to `victim` from behind.
+///
+/// # Safety
+/// As `mp_core_client_free`.
+#[no_mangle]
+pub unsafe extern "C" fn mp_core_client_stealth(client: *mut Client, victim: u16) {
+    if let Some(client) = client.as_mut() {
+        client.stealth(victim);
+    }
 }
 
 /// `MpScore` in mp_core.h
@@ -165,6 +235,12 @@ pub unsafe extern "C" fn mp_core_client_remotes(
                 state,
                 name,
                 skin: remote.skin,
+                pose: pose_of(&remote.pose),
+                has_far: remote
+                    .far
+                    .is_some_and(|(_, when)| when.elapsed() < std::time::Duration::from_secs(20))
+                    as u16,
+                far: remote.far.map_or([0.0; 2], |(place, _)| place),
             });
         }
     }
@@ -276,6 +352,7 @@ pub unsafe extern "C" fn mp_core_client_poll_event(
 const PLAYER_EVENT_SPAWN: i32 = 1;
 const PLAYER_EVENT_HEALTH: i32 = 2;
 const PLAYER_EVENT_DEATH: i32 = 3;
+const PLAYER_EVENT_STEALTH: i32 = 7;
 const PLAYER_EVENT_PROJECTILE: i32 = 4;
 const PLAYER_EVENT_BLAST: i32 = 5;
 const PLAYER_EVENT_VEHICLE_HIT: i32 = 6;
@@ -428,6 +505,11 @@ pub unsafe extern "C" fn mp_core_client_poll_player_event(
             written.player_id = player_id;
             written.by = killer;
             written.weapon = weapon;
+        }
+        PlayerEvent::Stealth { killer, victim } => {
+            written.kind = PLAYER_EVENT_STEALTH;
+            written.player_id = killer;
+            written.by = victim;
         }
     }
     out.write(written);

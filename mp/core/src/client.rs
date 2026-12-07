@@ -37,6 +37,21 @@ pub struct Remote {
     pub skin: u16,
     /// its last sample and the server's time for it; `None` until one comes
     pub sample: Option<(PlayerState, u32)>,
+    /// what the server last said it is at
+    pub pose: Pose,
+    /// where it is on the map, as last said for the players too far to be shown, and when
+    pub far: Option<([f32; 2], Instant)>,
+}
+
+/// What a player is at because the server said so (`Message::Pose`), and how many times it was said: each is
+/// played once.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Pose {
+    pub action: u8,
+    pub flags: u8,
+    pub library: String,
+    pub name: String,
+    pub serial: u16,
 }
 
 /// A vehicle another game simulates (or nobody's), as the server last told this client.
@@ -114,6 +129,8 @@ pub enum PlayerEvent {
         killer: u16,
         weapon: u8,
     },
+    /// `killer` takes a knife to `victim` from behind (either can be this client's player)
+    Stealth { killer: u16, victim: u16 },
 }
 
 /// A vehicle this client simulates: what the game last said of it, and what was last sent.
@@ -160,6 +177,7 @@ pub struct Client {
     remotes: BTreeMap<u16, Remote>,
     /// what this client's player looks like, as the server has it
     own_skin: u16,
+    own_pose: Pose,
     /// the world's clock and weather as the server last said, until taken
     world: Option<(u8, u8, u8)>,
     /// the scores as last sent: how many players are on, and the rows
@@ -203,6 +221,7 @@ impl Client {
             player_id: None,
             remotes: BTreeMap::new(),
             own_skin: 0,
+            own_pose: Pose::default(),
             world: None,
             scores: (0, Vec::new()),
             vehicles: BTreeMap::new(),
@@ -317,6 +336,27 @@ impl Client {
     /// Asks the server for this client's player to look like that (a ped's model).
     pub fn set_skin(&mut self, skin: u16) {
         self.send_reliable(Message::Skin { player_id: 0, skin });
+    }
+
+    /// What the server last said this client's player is at.
+    pub fn own_pose(&self) -> &Pose {
+        &self.own_pose
+    }
+
+    /// This client's player ended what it was at by itself.
+    pub fn end_pose(&mut self) {
+        self.send_reliable(Message::Pose {
+            player_id: 0,
+            action: 0,
+            flags: 0,
+            library: String::new(),
+            name: String::new(),
+        });
+    }
+
+    /// This client's player takes a knife to `victim` from behind, in its game.
+    pub fn stealth(&mut self, victim: u16) {
+        self.send_reliable(Message::Stealth { killer: 0, victim });
     }
 
     /// What this client's player looks like, as the server has it.
@@ -528,6 +568,8 @@ impl Client {
                         name,
                         skin,
                         sample: None,
+                        pose: Pose::default(),
+                        far: None,
                     },
                 );
             }
@@ -670,6 +712,42 @@ impl Client {
                 killer,
                 weapon,
             }),
+            Message::Pose {
+                player_id,
+                action,
+                flags,
+                library,
+                name,
+            } => {
+                let pose = if self.player_id == Some(player_id) {
+                    Some(&mut self.own_pose)
+                } else {
+                    self.remotes
+                        .get_mut(&player_id)
+                        .map(|remote| &mut remote.pose)
+                };
+                if let Some(pose) = pose {
+                    *pose = Pose {
+                        action,
+                        flags,
+                        library,
+                        name,
+                        serial: pose.serial.wrapping_add(1),
+                    };
+                }
+            }
+            Message::Stealth { killer, victim } => {
+                self.player_events
+                    .push_back(PlayerEvent::Stealth { killer, victim });
+            }
+            Message::Far { players } => {
+                let now = Instant::now();
+                for (player_id, x, y) in players {
+                    if let Some(remote) = self.remotes.get_mut(&player_id) {
+                        remote.far = Some(([x as f32, y as f32], now));
+                    }
+                }
+            }
             Message::Chat { player_id, text } => {
                 if self.chat.len() < 256 {
                     self.chat.push_back((player_id, text));

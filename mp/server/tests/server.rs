@@ -199,7 +199,8 @@ fn a_teleport_is_refused_and_a_run_is_not() {
 
     // commands no game sends, at a place that would otherwise pass
     cheat.set_state(PlayerState {
-        flags: 0x8000,
+        // stood on a vehicle and sat in one
+        flags: sao_core::proto::state_flags::SURF | sao_core::proto::state_flags::VEHICLE,
         ..at(3.2, 0.0)
     });
     pump(
@@ -1540,4 +1541,37 @@ fn a_command_in_the_chat_is_the_servers_to_take_and_answered_to_its_player_only(
         let stats = server.stop();
         assert_eq!((stats.chat_lines, stats.violations()), (0, 0));
     }
+}
+
+#[test]
+fn a_pose_is_the_servers_and_the_far_players_are_told() {
+    let (server, mut a, mut b) = with_two_armed(Config {
+        commands: true,
+        ..Config::default()
+    });
+    let dancer = a.player_id().unwrap();
+    a.chat("/dance2");
+    pump(&mut [&mut a, &mut b], Duration::from_millis(2500), |_| {
+        false
+    });
+    assert_eq!(a.own_pose().action, sao_core::proto::action::DANCE_2);
+    let seen = b.remotes().find(|remote| remote.id == dancer).unwrap();
+    assert_eq!(
+        (seen.pose.action, seen.pose.serial),
+        (sao_core::proto::action::DANCE_2, 1)
+    );
+    assert!(seen.far.is_some());
+    // its own to end, not to start
+    a.end_pose();
+    pump(&mut [&mut a, &mut b], Duration::from_millis(300), |_| false);
+    assert_eq!(a.own_pose().action, 0);
+    assert_eq!(
+        b.remotes()
+            .find(|remote| remote.id == dancer)
+            .unwrap()
+            .pose
+            .action,
+        0
+    );
+    assert_eq!(server.stop().violations(), 0);
 }

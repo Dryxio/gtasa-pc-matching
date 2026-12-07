@@ -1,0 +1,12 @@
+# A kill by stealth, with knife-victim.txt and
+#   --spawn "1600,-2494,13.6,4.71;1601.3,-2494,13.6,4.71" --loadout "4:1"
+# the killer: behind the other, a knife, the lock-on and the blow
+3.0  weapon 4
+4.0  look player
+5.0  pad RightShoulder1 255
+6.5  pad ButtonCircle 255
+6.8  pad ButtonCircle 0
+8.0  pad ButtonCircle 255
+8.3  pad ButtonCircle 0
+9.0  pad RightShoulder1 0
+16.0 quit

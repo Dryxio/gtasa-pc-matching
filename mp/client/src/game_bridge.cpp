@@ -14,6 +14,11 @@
 #include "Core/Pad.h"
 #include "Core/Pools.h"
 #include "Frontend/Frontend.h"
+#include "FrontEnd/Radar.h"
+#include "Animation/AnimManager.h"
+#include "Renderer/Streaming.h"
+#include "Task/TaskAnims.h"
+#include "Task/TaskSecondary.h"
 #include "Core/Timer.h"
 #include "Core/World.h"
 #include "Core/Wanted.h"
@@ -50,6 +55,8 @@
 #include "Vehicles/Planes.h"
 #include "Vehicles/QuadBike.h"
 #include "Vehicles/Vehicle.h"
+#include "Core/ModelIds.h"
+#include "Objects/CutsceneObject.h"
 #include "Objects/Projectile.h"
 #include "Weapons/ProjectileInfo.h"
 #include "Weapons/Weapon.h"
@@ -665,12 +672,20 @@ bool MpGameDetonatorHook(CEntity *user)
 // Called by CTaskSimplePlayerOnFoot::ProcessPlayerWeapon with the command the local player gives its fight this
 // frame (0 for none): kept for the other games, which play it. Another player isn't killed by stealth: what a blow
 // does to it is the server's to decide. Returns the command to give.
+static int stealthTarget = -1;  // the remote player the local one takes a knife to from behind, until told
+
 int MpGameFightHook(CPlayerPed *ped, CPed *target, int command)
 {
     if (!online || command == 0 || ped != FindPlayerPed())
         return command;
-    if (command == MCOMMAND_STEALTH_KILL && target != NULL && target->IsPlayer())
-        command = MCOMMAND_ATTACK_1;
+    // a knife from behind on another player is asked of the server, which has everybody play it
+    if (command == MCOMMAND_STEALTH_KILL && target != NULL && target->IsPlayer()) {
+        for (int i = MP_FIRST_REMOTE_PLAYER; i < WORLD_MAX_PLAYERS; i++) {
+            if (CWorld::Players[i].pPed == target)
+                stealthTarget = i;
+        }
+        return 0;
+    }
     fightCommand = (uint8_t)command;
     fightStrike++;
     return command;
@@ -1035,10 +1050,43 @@ void MpGameReactionHook(CPed *ped, int group, int anim)
 }
 
 // What a player's body is at beyond walking, as the bench's trace names it.
+// The animations the game's parachute script plays on its player, as `MP_BODY_PARACHUTE` numbers them (from 1), and
+// whether each goes round. From the sixth on the canopy is out: it plays the animation of the same name with _O.
+static const struct { const char *name; bool loops; } kParachute[] = {
+    {NULL, false},
+    {"FALL_SKYDIVE", true}, {"FALL_SKYDIVE_L", true}, {"FALL_SKYDIVE_R", true}, {"FALL_SKYDIVE_ACCEL", true},
+    {"FALL_SKYDIVE_DIE", false},
+    {"PARA_OPEN", false}, {"PARA_FLOAT", true}, {"PARA_DECEL", true}, {"PARA_STEERL", true}, {"PARA_STEERR", true},
+    {"PARA_LAND", false}, {"PARA_LAND_WATER", false},
+};
+static const int kParachuteAnims = (int)(sizeof(kParachute) / sizeof(kParachute[0]));
+static const int kParachuteOpen = 6;
+
+// Which of them the body plays most, 0 for none.
+static int ParachuteOf(CPed *ped)
+{
+    if (ped == NULL || ped->m_pRwObject == NULL)
+        return 0;
+    int most = 0;
+    float amount = 0.0f;
+    for (int i = 1; i < kParachuteAnims; i++) {
+        CAnimBlendAssociation *playing = RpAnimBlendClumpGetAssociation((RpClump *)ped->m_pRwObject, kParachute[i].name);
+        if (playing != NULL && playing->GetBlendAmount() > amount) {
+            amount = playing->GetBlendAmount();
+            most = i;
+        }
+    }
+    return most;
+}
+
 static const char *BodyOf(CPed *ped)
 {
+    if (ParachuteOf(ped) != 0)
+        return "chute";
     CTask *task = ped->GetPedIntelligence()->GetTaskActiveSimplest();
     int type = task != NULL ? task->GetTaskType() : -1;
+    if (ped->GetPedIntelligence()->GetTaskJetPack() != NULL)
+        return "jet";
     if (type == CTaskTypes::TASK_SIMPLE_CLIMB)
         return "climb";
     if (type == CTaskTypes::TASK_SIMPLE_SWIM)
@@ -1208,7 +1256,18 @@ int MpGameLocalPlayer(MpPlayerState *state, int *vehicleHandle)
     if (!ped->m_nPedFlags.bInVehicle) {
         CTask *simplest = ped->GetPedIntelligence()->GetTaskActiveSimplest();
         int type = simplest != NULL ? simplest->GetTaskType() : -1;
-        if (type == CTaskTypes::TASK_SIMPLE_SWIM) {
+        if (int parachute = ParachuteOf(ped)) {
+            // the parachute's script has it: the animation it plays says where it's at
+            state->flags |= MP_STATE_BODY;
+            state->flags &= ~(MP_STATE_SPRINT | MP_STATE_DUCK | MP_STATE_JUMP);
+            state->body = MP_BODY_PARACHUTE;
+            state->move_amount = (uint16_t)parachute;
+            static int said = 0;
+            if (said != parachute) {
+                said = parachute;
+                fprintf(stderr, "mp: own parachute %s\n", kParachute[parachute].name);
+            }
+        } else if (type == CTaskTypes::TASK_SIMPLE_SWIM) {
             CTaskSimpleSwim *swim = (CTaskSimpleSwim *)simplest;
             int swimming = swim->m_nSwimState >= SWIM_IDLE && swim->m_nSwimState <= SWIM_JUMP ? swim->m_nSwimState : SWIM_IDLE;
             state->flags |= MP_STATE_BODY;
@@ -1218,6 +1277,17 @@ int MpGameLocalPlayer(MpPlayerState *state, int *vehicleHandle)
             state->pitch = (int8_t)(lean * 127.0f);
             float stroke = CMaths::Max(0.0f, CMaths::Min(1.0f, ped->GetPlayerData()->m_moveBlendRatio));
             state->move_amount = (uint16_t)(stroke * MP_MOVE_AMOUNT_FULL);
+        } else if (CTaskSimpleJetPack *jetpack = ped->GetPedIntelligence()->GetTaskJetPack()) {
+            // the jetpack: its thrust as the commands left it, for the other games' copy
+            int8 stop = 0, forward = 0;
+            float strafe = 0.0f, lean = 0.0f;
+            jetpack->MpGetThrust(&stop, &forward, &strafe, &lean);
+            state->flags |= MP_STATE_BODY;
+            state->flags &= ~(MP_STATE_SPRINT | MP_STATE_DUCK | MP_STATE_JUMP);
+            state->body = MP_BODY_JETPACK;
+            state->pitch = (int8_t)(CMaths::Max(-1.0f, CMaths::Min(1.0f, lean)) * 127.0f);
+            int side = (int)(CMaths::Max(-1.0f, CMaths::Min(1.0f, strafe)) * 10.0f + 10.5f);
+            state->move_amount = (uint16_t)((forward ? 1 : 0) | (stop ? 2 : 0) | (side << 2));
         } else if (type == CTaskTypes::TASK_SIMPLE_CLIMB) {
             state->flags |= MP_STATE_BODY;
             state->body = MP_BODY_CLIMB;
@@ -2321,6 +2391,418 @@ bool MpGameSwimHook(CPlayerPed *ped, CTaskSimpleSwim *swim)
     return true;
 }
 
+// ---- What the server says a player is at: actions and animations by name
+
+static MpPose poseNow[WORLD_MAX_PLAYERS];
+static int poseSerial[WORLD_MAX_PLAYERS];
+static bool poseSerialsSet = false;
+static bool poseEnded = false, ownJetpackSeen = false;
+static int remoteSurf[WORLD_MAX_PLAYERS];
+
+static int SlotOf(CPed *ped)
+{
+    for (int i = 0; i < WORLD_MAX_PLAYERS; i++) {
+        if (CWorld::Players[i].pPed == ped)
+            return i;
+    }
+    return -1;
+}
+
+static const struct { const char *library, *name; int flags; } kActionPose[] = {
+    {NULL, NULL, 0},                                  // none
+    {NULL, NULL, 0},                                  // the jetpack: a task of the game's
+    {"PED", "handsup", MP_POSE_FREEZE},               // hands up
+    {NULL, NULL, 0},                                  // cuffed: the game has no animation for it
+    {NULL, NULL, 0},                                  // the phone: a task of the game's
+    {"PED", "SEAT_idle", MP_POSE_LOOP},               // sat
+    {"SMOKING", "M_smklean_loop", MP_POSE_LOOP},      // smoking
+    {"BAR", "dnk_stndM_loop", MP_POSE_LOOP},          // drinking: a beer, wine, a can
+    {"BAR", "dnk_stndM_loop", MP_POSE_LOOP},
+    {"BAR", "dnk_stndM_loop", MP_POSE_LOOP},
+    {"DANCING", "dnce_M_a", MP_POSE_LOOP},            // the four dances
+    {"DANCING", "dnce_M_b", MP_POSE_LOOP},
+    {"DANCING", "dnce_M_c", MP_POSE_LOOP},
+    {"DANCING", "dnce_M_d", MP_POSE_LOOP},
+    {"CARRY", "crry_prtial", MP_POSE_LOOP | MP_POSE_UPPER_BODY},  // carrying
+    {"PAULNMAC", "Piss_loop", MP_POSE_LOOP},          // pissing
+};
+
+static const int kPoseHolds = 1 << 8;  // beside MP_POSE_*, for PlayNamed
+
+// Plays an animation of the game's by its file's and its own names, as the script's TASK_PLAY_ANIM does
+// (Control/script11.cpp). False when the game has no such animation.
+static bool PlayNamed(CPed *ped, const char *library, const char *name, int flags)
+{
+    CAnimBlock *block = CAnimManager::GetAnimationBlock(library);
+    if (block == NULL)
+        return false;
+    if (!block->m_loaded) {
+        CStreaming::RequestAnimations(CAnimManager::GetAnimationBlockIndex(library), STRFLAG_MISSION_REQUIRED);
+        CStreaming::LoadAllRequestedModels(false);
+    }
+    if (!block->m_loaded || CAnimManager::GetAnimation(name, block) == NULL)
+        return false;
+    int32 play = ABA_FLAG_ISPARTIAL;
+    if (flags & MP_POSE_LOOP)
+        play |= ABA_FLAG_ISLOOPED;
+    if (flags & MP_POSE_MOVES)
+        play |= ABA_FLAG_CANEXTRACTVELOCITY | ABA_FLAG_CANEXTRACTXVELOCITY;
+    if (!(flags & MP_POSE_FREEZE))
+        play |= ABA_FLAG_ISFINISHAUTOREMOVE;
+    if (flags & MP_POSE_UPPER_BODY)
+        play |= ABA_FLAG_USER3;
+    // (kPoseHolds: nothing of the game's own takes it off, as the script's TASK_PLAY_ANIM_NON_INTERRUPTABLE: a body
+    // in the air would otherwise go back to its fall)
+    CTask *task = new CTaskSimpleRunNamedAnim(name, library, play, 4.0f, -1, (flags & kPoseHolds) != 0, false, false, false);
+    if (flags & MP_POSE_UPPER_BODY)
+        task = new CTaskSimpleAffectSecondaryBehaviour(true, TASK_SECONDARY_PARTIAL_ANIM, task);
+    CEventScriptCommand event(TASK_PRIORITY_PRIMARY, task, false);
+    ped->GetPedIntelligence()->AddEvent(event, false);
+    return true;
+}
+
+static void StopPose(CPed *ped)
+{
+    CPedIntelligence *mind = ped->GetPedIntelligence();
+    if (CTaskSimpleJetPack *jetpack = mind->GetTaskJetPack())
+        jetpack->MpFinish();
+    static const int kinds[] = {CTaskTypes::TASK_SIMPLE_NAMED_ANIM, CTaskTypes::TASK_COMPLEX_USE_MOBILE_PHONE};
+    for (int kind : kinds) {
+        if (CTask *task = mind->FindTaskActiveByType(kind))
+            task->MakeAbortable(ped, CTaskComplex::ABORT_PRIORITY_IMMEDIATE, NULL);
+    }
+    if (CTask *partial = mind->GetTaskSecondary(TASK_SECONDARY_PARTIAL_ANIM))
+        partial->MakeAbortable(ped, CTaskComplex::ABORT_PRIORITY_IMMEDIATE, NULL);
+}
+
+static bool PoseLasts(const MpPose *pose)
+{
+    return pose->action != MP_ACTION_NONE || (pose->name[0] != '\0' && (pose->flags & (MP_POSE_LOOP | MP_POSE_FREEZE)));
+}
+
+void MpGamePose(int slot, const MpPose *pose)
+{
+    if (!poseSerialsSet) {
+        for (int i = 0; i < WORLD_MAX_PLAYERS; i++)
+            poseSerial[i] = -1;
+        poseSerialsSet = true;
+    }
+    CPlayerPed *ped = slot == 0 ? FindPlayerPed() : RemotePed(slot);
+    if (slot < 0 || slot >= WORLD_MAX_PLAYERS || ped == NULL || poseSerial[slot] == (int)pose->serial)
+        return;
+    if (ped->m_nPedFlags.bInVehicle || IsDying(ped) || (slot == 0 && localDead))
+        return;  // once it's on its feet
+    bool fresh = poseSerial[slot] < 0;
+    poseSerial[slot] = pose->serial;
+    poseNow[slot] = *pose;
+    if (fresh && !PoseLasts(pose))
+        return;  // just come into view: what was played once is over
+    StopPose(ped);
+    if (slot == 0)
+        ownJetpackSeen = false;
+    const char *library = pose->library, *name = pose->name;
+    int flags = pose->flags;
+    if (name[0] == '\0' && pose->action < sizeof(kActionPose) / sizeof(kActionPose[0]) &&
+        kActionPose[pose->action].name != NULL) {
+        library = kActionPose[pose->action].library;
+        name = kActionPose[pose->action].name;
+        flags = kActionPose[pose->action].flags;
+    }
+    if (pose->action == MP_ACTION_JETPACK) {
+        CTask *task = new CTaskSimpleJetPack(NULL, 10.0f, 0, NULL);
+        CEventScriptCommand event(TASK_PRIORITY_PRIMARY, task, false);
+        ped->GetPedIntelligence()->AddEvent(event, false);
+    } else if (pose->action == MP_ACTION_PHONE) {
+        CTask *task = new CTaskComplexUseMobilePhone(-1);
+        CEventScriptCommand event(TASK_PRIORITY_PRIMARY, task, false);
+        ped->GetPedIntelligence()->AddEvent(event, false);
+    } else if (name[0] != '\0' && !PlayNamed(ped, library, name, flags)) {
+        fprintf(stderr, "mp: no animation %s %s\n", library, name);
+    }
+    fprintf(stderr, "mp: pose slot %d action %u animation %s %s\n", slot, (unsigned)pose->action, library, name);
+}
+
+int MpGameTakePoseEnded(void)
+{
+    bool ended = poseEnded;
+    poseEnded = false;
+    return ended ? 1 : 0;
+}
+
+// The local player's part of a pose, each frame: the keys that end it, and what it can't do meanwhile.
+// The parachute is the game's own script for it (data/script/script.img's player_parachute, which the story starts
+// when its player is given one): the fall, the opening, the steering and the landing are exactly the story's. It's
+// started here for a player that has a parachute and none running, with the two variables of the story's it reads:
+// the player ($2) and its character ($3).
+static void OwnParachute(CPlayerPed *ped)
+{
+    static int index = -2;
+    static CRunningScript *running;
+    if (index < 0) {
+        // (not known while the game is still loading: asked again until it is)
+        index = CTheScripts::StreamedScripts.FindStreamedScriptQuiet("player_parachute");
+        if (index >= 0)
+            fprintf(stderr, "mp: parachute script %d\n", index);
+    }
+    if (index < 0 || ped == NULL)
+        return;
+    if (running != NULL) {
+        for (CRunningScript *script = CTheScripts::pActiveScripts; script != NULL; script = script->pNext)
+            if (script == running && script->bIsThisAStreamedScript)
+                return;
+        running = NULL;
+        fprintf(stderr, "mp: parachute script ended\n");
+    }
+    if (!ped->DoWeHaveWeaponAvailable(WEAPONTYPE_PARACHUTE) || ped->m_nHealth <= 0.0f)
+        return;
+    if (!CStreaming::HasScriptLoaded(index)) {
+        CStreaming::RequestScript(index, STRFLAG_MISSION_REQUIRED);
+        return;
+    }
+    Int32 *variables = (Int32 *)CTheScripts::ScriptSpace;
+    variables[2] = 0;
+    variables[3] = CPools::GetPedPool().GetIndex(ped);
+    // The script's own settings ($1497 to $1513: its speeds falling and under the canopy) are given their values by
+    // the story's first lines, which don't run here: the same values (main.scm, where it sets $1500)
+    for (int variable = 1497; variable <= 1513; variable++)
+        variables[variable] = 0;
+    float *settings = (float *)variables;
+    settings[1500] = 5.0f;
+    settings[1501] = -5.0f;
+    settings[1502] = 8.5f;
+    settings[1503] = -1.5f;
+    settings[1504] = -30.0f;
+    settings[1505] = 32.0f;
+    variables[1510] = 1;
+    running = CTheScripts::StreamedScripts.StartNewStreamedScript(index);
+    fprintf(stderr, "mp: parachute script started %p\n", (void *)running);
+}
+
+// A remote player with a parachute: its body plays what its own game's does, and from the opening on it has a
+// canopy of its own here, which plays the same. Its fall is its own game's: it moves here at the speed it has there.
+static int remoteParachute[WORLD_MAX_PLAYERS];
+static CObject *remoteCanopy[WORLD_MAX_PLAYERS];
+static int remoteCanopyPlays[WORLD_MAX_PLAYERS];
+
+static void RemoveCanopy(int slot)
+{
+    if (CObject *canopy = remoteCanopy[slot]) {
+        // (still the one made here: the game may have taken it out of the world with everything else)
+        bool there = false;
+        for (int i = 0; i < CPools::GetObjectPool().GetSize(); i++)
+            there = there || CPools::GetObjectPool().GetSlot(i) == canopy;
+        if (there) {
+            CWorld::Remove(canopy);
+            CWorld::RemoveReferencesToDeletedObject(canopy);
+            delete canopy;
+        }
+    }
+    remoteCanopy[slot] = NULL;
+    remoteCanopyPlays[slot] = 0;
+}
+
+static bool RemoteParachute(int slot, CPlayerPed *ped, const MpPlayerState *state)
+{
+    int theirs = (state->flags & MP_STATE_BODY) && state->body == MP_BODY_PARACHUTE && state->move_amount >= 1 &&
+                         state->move_amount < kParachuteAnims
+                     ? state->move_amount
+                     : 0;
+    if (theirs != remoteParachute[slot]) {
+        remoteParachute[slot] = theirs;
+        fprintf(stderr, "mp: player in slot %d parachute %s\n", slot, theirs ? kParachute[theirs].name : "over");
+        if (theirs == 0) {
+            RemoveCanopy(slot);
+        } else {
+            PlayNamed(ped, "PARACHUTE", kParachute[theirs].name,
+                      (kParachute[theirs].loops ? MP_POSE_LOOP : MP_POSE_FREEZE) | kPoseHolds);
+        }
+    }
+    if (theirs == 0) {
+        // over: whatever of it the body still plays goes (each frame: one asked for late would stay for good)
+        if (ParachuteOf(ped) != 0) {
+            if (CTask *task = ped->GetPedIntelligence()->FindTaskActiveByType(CTaskTypes::TASK_SIMPLE_NAMED_ANIM))
+                task->MakeAbortable(ped, CTaskComplex::ABORT_PRIORITY_IMMEDIATE, NULL);
+            for (int i = 1; i < kParachuteAnims; i++) {
+                CAnimBlendAssociation *playing =
+                    RpAnimBlendClumpGetAssociation((RpClump *)ped->m_pRwObject, kParachute[i].name);
+                if (playing != NULL) {
+                    playing->SetBlendDelta(-8.0f);
+                    playing->SetFlag(ABA_FLAG_ISBLENDAUTOREMOVE);
+                }
+            }
+        }
+        return false;
+    }
+    if (theirs >= kParachuteOpen) {
+        if (remoteCanopy[slot] == NULL) {
+            if (!CStreaming::HasModelLoaded(MODEL_PARACHUTE)) {
+                CStreaming::RequestModel(MODEL_PARACHUTE, STRFLAG_MISSION_REQUIRED);
+                CStreaming::LoadAllRequestedModels(false);
+            }
+            if (CStreaming::HasModelLoaded(MODEL_PARACHUTE)) {
+                // as the script makes its own (CREATE_OBJECT, ATTACH_OBJECT_TO_CHAR)
+                CObject *canopy = CObject::Create(MODEL_PARACHUTE, false);
+                canopy->ObjectCreatedBy = MISSION_OBJECT;
+                canopy->SetPosition(ped->GetPosition());
+                canopy->SetOrientation(0.0f, 0.0f, 0.0f);
+                canopy->UpdateRwMatrix();
+                canopy->UpdateRwFrame();
+                CWorld::Add(canopy);
+                canopy->AttachEntityToEntity(ped, CVector(0.0f, 0.0f, 0.0f), CVector(0.0f, 0.0f, 0.0f));
+                remoteCanopy[slot] = canopy;
+                remoteCanopyPlays[slot] = 0;
+            }
+        }
+        CObject *canopy = remoteCanopy[slot];
+        if (canopy != NULL && remoteCanopyPlays[slot] != theirs && canopy->m_pRwObject != NULL) {
+            // as its PLAY_OBJECT_ANIM (Control/script10.cpp); the object has a body once the game has drawn it
+            char name[32];
+            snprintf(name, sizeof(name), "%s_O", kParachute[theirs].name);
+            CAnimBlock *block = CAnimManager::GetAnimationBlock("PARACHUTE");
+            CAnimBlendHierarchy *animation = block != NULL ? CAnimManager::GetAnimation(name, block) : NULL;
+            if (animation != NULL) {
+                if (!RpAnimBlendClumpIsInitialized((RpClump *)canopy->m_pRwObject))
+                    RpAnimBlendClumpInit((RpClump *)canopy->m_pRwObject);
+                CAnimManager::BlendAnimation((RpClump *)canopy->m_pRwObject, animation,
+                                             kParachute[theirs].loops ? ABA_FLAG_ISLOOPED : 0,
+                                             kParachute[theirs].loops ? 1.0f : 1000.0f);
+                remoteCanopyPlays[slot] = theirs;
+            }
+        }
+    }
+    ped->SetMoveSpeed(CVector(state->velocity[0], state->velocity[1], state->velocity[2]) / kStepsPerSecond);
+    ped->SetHeading(state->heading);
+    ped->SetCurrentHeading(state->heading);
+    ped->SetDesiredHeading(state->heading);
+    return true;
+}
+
+static void OwnPose(CPlayerPed *ped, CControllerState *state)
+{
+    const MpPose &pose = poseNow[0];
+    if (!PoseLasts(&pose) || ped == NULL)
+        return;
+    if (pose.action == MP_ACTION_JETPACK) {
+        // taken off by the game's own key
+        bool flying = ped->GetPedIntelligence()->GetTaskJetPack() != NULL;
+        if (ownJetpackSeen && !flying) {
+            poseEnded = true;
+            poseNow[0] = MpPose();
+        }
+        ownJetpackSeen = flying;
+        return;
+    }
+    if (state->ButtonTriangle && pose.action != MP_ACTION_HANDS_UP && pose.action != MP_ACTION_CUFFED) {
+        poseEnded = true;  // the server ends it for everybody, this game included
+        poseNow[0] = MpPose();
+    }
+    // nothing in its hands, and no getting into a vehicle
+    state->ButtonCircle = 0;
+    state->RightShoulder1 = 0;
+    state->ButtonTriangle = 0;
+}
+
+bool MpGameJetpackHook(CPlayerPed *ped, CTaskSimpleJetPack *jetpack)
+{
+    if (!ped->IsRemote())
+        return false;
+    int slot = SlotOf(ped);
+    if (slot < 0)
+        return true;
+    const MpPlayerState &state = remoteState[slot];
+    ped->SetDesiredHeading(state.heading);
+    if ((state.flags & MP_STATE_BODY) && state.body == MP_BODY_JETPACK) {
+        int said = state.move_amount;
+        jetpack->MpSetThrust((said & 2) ? 1 : 0, (said & 1) ? 1 : 0, ((said >> 2) - 10) / 10.0f, state.pitch / 127.0f);
+    } else {
+        jetpack->MpSetThrust(0, 0, 0.0f, 0.0f);
+    }
+    return true;
+}
+
+int MpGameLocalSurf(float *offset)
+{
+    CPlayerPed *ped = FindPlayerPed();
+    if (ped == NULL || ped->m_nPedFlags.bInVehicle)
+        return -1;
+    CEntity *under = ped->m_pEntityStandingOn != NULL ? ped->m_pEntityStandingOn : (CEntity *)ped->m_pGroundPhysical;
+    if (under == NULL || !under->GetIsTypeVehicle())
+        return -1;
+    CVehicle *vehicle = (CVehicle *)under;
+    CVector from = ped->GetPosition() - vehicle->GetPosition();
+    const CMatrix &matrix = vehicle->GetMatrix();
+    offset[0] = DotProduct(from, matrix.GetRight());
+    offset[1] = DotProduct(from, matrix.GetForward());
+    offset[2] = DotProduct(from, matrix.GetUp());
+    return CPools::GetVehiclePool().GetIndex(vehicle);
+}
+
+void MpGameRemoteSurf(int slot, int vehicleHandle)
+{
+    if (slot >= 0 && slot < WORLD_MAX_PLAYERS)
+        remoteSurf[slot] = vehicleHandle + 1;  // 0: none
+}
+
+// ---- The knife from behind
+
+
+int MpGameTakeStealth(int *handle)
+{
+    if (stealthTarget < 0)
+        return 0;
+    *handle = stealthTarget;
+    stealthTarget = -1;
+    return 1;
+}
+
+void MpGameStealth(int killerSlot, int victimSlot)
+{
+    CPlayerPed *killer = killerSlot == 0 ? FindPlayerPed() : RemotePed(killerSlot);
+    CPlayerPed *victim = victimSlot == 0 ? FindPlayerPed() : RemotePed(victimSlot);
+    if (killer == NULL || victim == NULL || killer == victim)
+        return;
+    AssocGroupId group = CWeaponInfo::GetWeaponInfo(WEAPONTYPE_KNIFE, WEAPONSKILL_STD)->GetStealthAnimGroup();
+    killer->GetPedIntelligence()->AddTaskPrimary(new CTaskSimpleStealthKill(true, victim, group), false);
+    victim->GetPedIntelligence()->AddTaskPrimary(new CTaskSimpleStealthKill(false, killer, group), false);
+    fprintf(stderr, "mp: stealth kill, slot %d on slot %d\n", killerSlot, victimSlot);
+}
+
+// ---- The other players on the radar and the map
+
+void MpGameBlips(const MpBlip *blips, int count)
+{
+    static std::map<unsigned, int> shown;  // a player's id to its blip
+    static int said = -1;
+    if (count != said) {
+        said = count;
+        fprintf(stderr, "mp: %d players on the radar\n", count);
+    }
+    for (auto entry = shown.begin(); entry != shown.end();) {
+        bool listed = false;
+        for (int i = 0; i < count && !listed; i++)
+            listed = blips[i].id == entry->first;
+        if (!listed) {
+            CRadar::ClearBlip(entry->second);
+            entry = shown.erase(entry);
+        } else {
+            ++entry;
+        }
+    }
+    for (int i = 0; i < count; i++) {
+        CVector place(blips[i].position[0], blips[i].position[1], blips[i].position[2]);
+        auto found = shown.find(blips[i].id);
+        if (found == shown.end()) {
+            int blip = CRadar::SetCoordBlip(BLIPTYPE_COORDS, place, BLIP_COLOUR_WHITE, BLIPDISPLAY_BLIPONLY, NULL);
+            CRadar::ChangeBlipScale(blip, 2);
+            shown[blips[i].id] = blip;
+        } else {
+            int index = CRadar::GetActualBlipArrayIndex(found->second);
+            if (index >= 0)
+                CRadar::ms_RadarTrace[index].position = place;
+        }
+    }
+}
+
 // A remote player is a player of the game: a CPlayerPed in a slot of its own, made as the script's CREATE_PLAYER
 // makes one (Control/script.cpp), with the on-foot task that reads its pad.
 int MpGameRemoteCreate(const MpPlayerState *state)
@@ -2410,17 +2892,30 @@ int MpGameRemoteUpdate(int slot, const MpPlayerState *state, int vehicleHandle)
     SetGun(slot, ped, state);
     SetFight(slot, ped, state);
     ped->m_nArmour = state->armour;
+    RemoteParachute(slot, ped, state);
 
     // The commands move it as the game moves a player; this closes what gap is left to where its own game has it.
-    CVector gap = CVector(state->position[0], state->position[1], state->position[2]) - ped->GetPosition();
+    CVector there(state->position[0], state->position[1], state->position[2]);
     // (on the ground the game finds its height itself; in the water and on a wall its height is its own game's)
     bool heightIsTheirs = (state->flags & MP_STATE_BODY) && state->body != MP_BODY_DOWN;
+    // stood on a vehicle, it is where it stands on the vehicle as this game has it, not where the world had both
+    CVehicle *under = (state->flags & MP_STATE_SURF) && remoteSurf[slot] > 0 ? VehicleAt(remoteSurf[slot] - 1) : NULL;
+    if (under != NULL) {
+        const CMatrix &matrix = under->GetMatrix();
+        there = under->GetPosition() + matrix.GetRight() * state->surf_offset[0] +
+                matrix.GetForward() * state->surf_offset[1] + matrix.GetUp() * state->surf_offset[2];
+        heightIsTheirs = true;
+    }
+    CVector gap = there - ped->GetPosition();
     if (!heightIsTheirs && CMaths::Abs(gap.z) < kHeightDeadZone)
         gap.z = 0.0f;
     float distance = gap.Magnitude();
     if (distance > kJumpDistance) {
-        ped->Teleport(CVector(state->position[0], state->position[1], state->position[2]), false);
+        ped->Teleport(there, false);
         Place(ped, state);
+    } else if (under != NULL) {
+        ped->SetPosition(there);  // carried: no gap to close a share of
+        ped->SetMoveSpeed(under->GetMoveSpeed());
     } else if (distance > kCorrectionDeadZone) {
         float seconds = CTimer::GetTimeStep() / kStepsPerSecond;
         float share = kCorrectionRate * seconds;
@@ -2436,6 +2931,10 @@ void MpGameRemoteRemove(int slot)
     CPlayerPed *ped = RemotePed(slot);
     if (ped == NULL)
         return;
+    poseSerial[slot] = -1;  // the next one in this slot is given what lasts of its own
+    remoteSurf[slot] = 0;
+    remoteParachute[slot] = 0;
+    RemoveCanopy(slot);
     if (ped->m_nPedFlags.bInVehicle && ped->m_pMyVehicle != NULL) {
         if (ped->m_pMyVehicle->pDriver == ped)
             ped->m_pMyVehicle->SetCarDoorLocks(CARLOCK_UNLOCKED);
@@ -2748,6 +3247,9 @@ void MpGamePadHook(CControllerState *state)
         state->ButtonCross = kButtonDown;
         padPressCross = false;
     }
+    if (online)
+        OwnPose(FindPlayerPed(), state);
+        OwnParachute(FindPlayerPed());
 }
 
 int MpGameInPlay(void)

@@ -4,7 +4,7 @@
 use crate::wire::{Reader, WireError, WireResult, Writer};
 
 /// Checked in the handshake: a client built from another version of this file is refused.
-pub const PROTOCOL_VERSION: u32 = 12;
+pub const PROTOCOL_VERSION: u32 = 13;
 /// The largest datagram either side sends, which fits any path's MTU.
 pub const MAX_DATAGRAM: usize = 1200;
 /// Server ticks, and the most a client sends its own state, a second.
@@ -63,6 +63,8 @@ pub mod state_flags {
     pub const BODY: u16 = 1 << 13;
     /// it reacted to a hit not long ago: `reaction`, `reaction_group` and `reaction_count` say how
     pub const REACTION: u16 = 1 << 14;
+    /// on foot, standing on a vehicle: `surf_vehicle` says which and `surf_offset` where on it
+    pub const SURF: u16 = 1 << 15;
     pub const ALL: u16 = SPRINT
         | DUCK
         | JUMP
@@ -77,7 +79,8 @@ pub mod state_flags {
         | LOOK_LEFT
         | LOOK_RIGHT
         | BODY
-        | REACTION;
+        | REACTION
+        | SURF;
 }
 
 /// `PlayerState::move_amount` at a stick pushed all the way.
@@ -140,6 +143,10 @@ pub struct PlayerState {
     pub reaction_group: u8,
     /// with `reaction`: counts its reactions, so that each is played once
     pub reaction_count: u8,
+    /// when `flags` has SURF (not on the wire otherwise): the vehicle it stands on, and where from the vehicle's
+    /// middle, in the vehicle's own axes
+    pub surf_vehicle: u32,
+    pub surf_offset: [f32; 3],
 }
 
 /// `PlayerState::body`: what a body is at beyond walking, running, ducking and jumping.
@@ -153,9 +160,51 @@ pub mod body {
     pub const SWIM_JUMP: u8 = 7;
     /// knocked over: on the ground or getting up from it
     pub const DOWN: u8 = 8;
+    /// flying a jetpack
+    pub const JETPACK: u8 = 9;
+    /// falling with a parachute on, or under its canopy: `move_amount` is which of the game's animations for it
+    /// its body plays (1 to 12: the fall and its turns, the opening, the canopy's float, brake and turns, the
+    /// landings)
+    pub const PARACHUTE: u8 = 10;
 }
 /// The last of `body`'s.
-pub const MAX_BODY: u8 = 8;
+pub const MAX_BODY: u8 = 10;
+
+/// `Message::Pose::action`: what a player is at because the server said so, until the server or the player ends
+/// it (SA-MP's special actions).
+pub mod action {
+    pub const NONE: u8 = 0;
+    pub const JETPACK: u8 = 1;
+    pub const HANDS_UP: u8 = 2;
+    pub const CUFFED: u8 = 3;
+    pub const PHONE: u8 = 4;
+    pub const SIT: u8 = 5;
+    pub const SMOKE: u8 = 6;
+    pub const DRINK_BEER: u8 = 7;
+    pub const DRINK_WINE: u8 = 8;
+    pub const DRINK_SPRUNK: u8 = 9;
+    pub const DANCE_1: u8 = 10;
+    pub const DANCE_2: u8 = 11;
+    pub const DANCE_3: u8 = 12;
+    pub const DANCE_4: u8 = 13;
+    pub const CARRY: u8 = 14;
+    pub const PISS: u8 = 15;
+    pub const MAX: u8 = 15;
+}
+/// `Message::Pose::flags`, for its animation.
+pub mod pose_flags {
+    /// played again and again until the pose ends
+    pub const LOOP: u8 = 1 << 0;
+    /// the last frame is held until the pose ends
+    pub const FREEZE: u8 = 1 << 1;
+    /// the animation moves the player, as a walk does
+    pub const MOVES: u8 = 1 << 2;
+    /// the upper body only: the legs go on walking
+    pub const UPPER_BODY: u8 = 1 << 3;
+    pub const ALL: u8 = LOOP | FREEZE | MOVES | UPPER_BODY;
+}
+/// The most players a `Message::Far` carries.
+pub const MAX_FAR: usize = 120;
 /// In `PlayerState::reaction`: the player went down with it.
 pub const REACTION_FALLS: u16 = 1 << 15;
 
@@ -182,6 +231,8 @@ impl Default for PlayerState {
             aim: [0.0; 3],
             body: 0,
             pitch: 0,
+            surf_vehicle: 0,
+            surf_offset: [0.0; 3],
             reaction: 0,
             reaction_group: 0,
             reaction_count: 0,
@@ -216,6 +267,12 @@ impl PlayerState {
     pub const BODY_WIRE_LENGTH: usize = 2;
     /// what a reaction adds
     pub const REACTION_WIRE_LENGTH: usize = 4;
+    /// what standing on a vehicle adds
+    pub const SURF_WIRE_LENGTH: usize = 4 + 6;
+
+    pub fn has_surf(&self) -> bool {
+        self.flags & state_flags::SURF != 0
+    }
 
     pub fn has_body(&self) -> bool {
         self.flags & state_flags::BODY != 0
@@ -265,6 +322,11 @@ impl PlayerState {
             } else {
                 0
             }
+            + if self.has_surf() {
+                Self::SURF_WIRE_LENGTH
+            } else {
+                0
+            }
     }
 
     pub fn write(&self, writer: &mut Writer) {
@@ -295,6 +357,12 @@ impl PlayerState {
             writer.u16(self.reaction);
             writer.u8(self.reaction_group);
             writer.u8(self.reaction_count);
+        }
+        if self.has_surf() {
+            writer.u32(self.surf_vehicle);
+            for value in self.surf_offset {
+                writer.u16((value * 100.0).clamp(-32000.0, 32000.0) as i16 as u16);
+            }
         }
         if self.has_vehicle() {
             writer.u32(self.vehicle_id);
@@ -335,6 +403,12 @@ impl PlayerState {
             state.reaction_group = reader.u8()?;
             state.reaction_count = reader.u8()?;
         }
+        if state.has_surf() {
+            state.surf_vehicle = reader.u32()?;
+            for value in state.surf_offset.iter_mut() {
+                *value = reader.u16()? as i16 as f32 / 100.0;
+            }
+        }
         if state.has_vehicle() {
             state.vehicle_id = reader.u32()?;
             state.seat = reader.u8()?;
@@ -374,6 +448,7 @@ impl PlayerState {
             && self.fight <= MAX_FIGHT_COMMAND
             && (!self.has_body() || (1..=MAX_BODY).contains(&self.body))
             && (self.flags & state_flags::BODY == 0 || self.flags & state_flags::VEHICLE == 0)
+            && (self.flags & state_flags::SURF == 0 || self.flags & state_flags::VEHICLE == 0)
             && (!self.has_vehicle() || (self.seat < MAX_SEATS && self.vehicle_id != 0))
     }
 }
@@ -634,6 +709,23 @@ pub enum Message {
     /// server to client: the world's clock (the game's hour and minute, which then runs a minute a second) and
     /// its weather, as the game numbers them. When the client joins, when the weather changes, and now and then.
     World { hour: u8, minute: u8, weather: u8 },
+    /// What a player is at beyond what its game plays by itself: one of `action`'s, and an animation of the game's
+    /// by its file's and its own names (none: no animation), with `pose_flags`. Server to client: `player_id` is
+    /// at that now (the client's own player too); it takes the place of what it was at. Client to server: the
+    /// client's player ended its own (`action` NONE, no animation): nothing else is a client's to ask.
+    Pose {
+        player_id: u16,
+        action: u8,
+        flags: u8,
+        library: String,
+        name: String,
+    },
+    /// A knife from behind. Client to server: the client's player does it to `victim` (`killer` 0). Server to
+    /// client: `killer` does it to `victim`, and both are played; the death follows.
+    Stealth { killer: u16, victim: u16 },
+    /// server to client: where some players are on the map (the game's units, whole), a few at a time, for those
+    /// too far to be shown
+    Far { players: Vec<(u16, i16, i16)> },
     /// client to server: the client wants the scores
     ScoresAsk,
     /// server to client: how many players are on, and the first of them by kills, the client's own among them
@@ -713,6 +805,9 @@ const TYPE_SKIN: u8 = 33;
 const TYPE_SCORES_ASK: u8 = 34;
 const TYPE_SCORES: u8 = 35;
 const TYPE_WORLD: u8 = 36;
+const TYPE_POSE: u8 = 37;
+const TYPE_STEALTH: u8 = 38;
+const TYPE_FAR: u8 = 39;
 
 /// the game's weathers are numbered 0 to this
 pub const MAX_WEATHER: u8 = 22;
@@ -758,6 +853,9 @@ impl Message {
             Message::Skin { .. } => TYPE_SKIN,
             Message::ScoresAsk => TYPE_SCORES_ASK,
             Message::World { .. } => TYPE_WORLD,
+            Message::Pose { .. } => TYPE_POSE,
+            Message::Stealth { .. } => TYPE_STEALTH,
+            Message::Far { .. } => TYPE_FAR,
             Message::Scores { .. } => TYPE_SCORES,
         }
     }
@@ -875,6 +973,32 @@ impl Message {
                 writer.u16(*skin);
             }
             Message::ScoresAsk => {}
+            Message::Pose {
+                player_id,
+                action,
+                flags,
+                library,
+                name,
+            } => {
+                writer.u16(*player_id);
+                writer.u8(*action);
+                writer.u8(*flags);
+                writer.short_string(library);
+                writer.short_string(name);
+            }
+            Message::Stealth { killer, victim } => {
+                writer.u16(*killer);
+                writer.u16(*victim);
+            }
+            Message::Far { players } => {
+                let count = players.len().min(MAX_FAR);
+                writer.u8(count as u8);
+                for (player_id, x, y) in &players[..count] {
+                    writer.u16(*player_id);
+                    writer.u16(*x as u16);
+                    writer.u16(*y as u16);
+                }
+            }
             Message::World {
                 hour,
                 minute,
@@ -1061,6 +1185,39 @@ impl Message {
                 skin: reader.u16()?,
             },
             TYPE_SCORES_ASK => Message::ScoresAsk,
+            TYPE_POSE => {
+                let (player_id, action, flags) = (reader.u16()?, reader.u8()?, reader.u8()?);
+                let (library, name) = (reader.short_string()?, reader.short_string()?);
+                if action > action::MAX
+                    || flags & !pose_flags::ALL != 0
+                    || library.len() > 23
+                    || name.len() > 31
+                {
+                    return Err(WireError::Invalid);
+                }
+                Message::Pose {
+                    player_id,
+                    action,
+                    flags,
+                    library,
+                    name,
+                }
+            }
+            TYPE_STEALTH => Message::Stealth {
+                killer: reader.u16()?,
+                victim: reader.u16()?,
+            },
+            TYPE_FAR => {
+                let count = reader.u8()? as usize;
+                if count > MAX_FAR {
+                    return Err(WireError::Invalid);
+                }
+                let mut players = Vec::with_capacity(count);
+                for _ in 0..count {
+                    players.push((reader.u16()?, reader.u16()? as i16, reader.u16()? as i16));
+                }
+                Message::Far { players }
+            }
             TYPE_WORLD => {
                 let (hour, minute, weather) = (reader.u8()?, reader.u8()?, reader.u8()?);
                 if hour > 23 || minute > 59 || weather > MAX_WEATHER {
@@ -1347,6 +1504,27 @@ mod tests {
             skin: 105,
         });
         round_trip(Message::ScoresAsk);
+        round_trip(Message::Pose {
+            player_id: 7,
+            action: action::DANCE_2,
+            flags: pose_flags::LOOP | pose_flags::UPPER_BODY,
+            library: "DANCING".into(),
+            name: "dnce_M_b".into(),
+        });
+        round_trip(Message::Stealth {
+            killer: 3,
+            victim: 9,
+        });
+        round_trip(Message::Far {
+            players: vec![(1, -3000, 2999), (65000, 0, -1)],
+        });
+        round_trip(Message::State(PlayerState {
+            flags: state_flags::SURF | state_flags::BODY,
+            body: body::JETPACK,
+            surf_vehicle: 77,
+            surf_offset: [0.5, -1.25, 1.0],
+            ..PlayerState::default()
+        }));
         round_trip(Message::World {
             hour: 22,
             minute: 30,

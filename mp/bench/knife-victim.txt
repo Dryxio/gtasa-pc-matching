@@ -1,0 +1,2 @@
+# The one that knife-killer.txt comes up behind: it stands there.
+16.0 quit

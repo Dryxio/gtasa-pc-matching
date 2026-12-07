@@ -4055,7 +4055,22 @@ void CTheScripts::Process()
     // Under a server the world is the server's: the story's script (its missions, markers, pickups, money) doesn't
     // run, and the player is made here instead of by it (mp/client/src/game_bridge.cpp)
     if (MpGameWorldIsServers())
-        return;
+    {
+        // ...but for the scripts the server's game starts itself, which are streamed ones (the player's parachute):
+        // the story's own are taken off the list, and with nothing left there's nothing to run
+        for (pCurrent = pActiveScripts; pCurrent; pCurrent = pNextOne)
+        {
+            pNextOne = pCurrent->pNext;
+            if (!pCurrent->bIsThisAStreamedScript)
+            {
+                pCurrent->RemoveScriptFromList(&pActiveScripts);
+                pCurrent->AddScriptToList(&pIdleScripts);
+                pCurrent->ShutdownThisScript();
+            }
+        }
+        if (pActiveScripts == NULL)
+            return;
+    }
 #endif
 
     CommandsExecuted = 0;

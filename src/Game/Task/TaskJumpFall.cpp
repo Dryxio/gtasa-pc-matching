@@ -3121,8 +3121,18 @@ bool CTaskSimpleJetPack::ProcessAnims(CPed *pPed)
 
 // PC's, written from the asm: Android's reads touch input. PC steers with the mouse when m_bUseMouse3rdPerson is
 // set, hovers with the look-behind button, strafes with the look buttons and drops the jet pack on the exit button
+#if defined(GTA_MP)
+// A remote player's jetpack thrusts as its own game says: says whether it set the thrust in the pad's place
+bool MpGameJetpackHook(CPlayerPed *pPlayerPed, CTaskSimpleJetPack *pJetPack);
+#endif
+
 void CTaskSimpleJetPack::ProcessControlInput(CPlayerPed *pPlayerPed)
 {
+#if defined(GTA_MP)
+    // (mp/client/src/game_bridge.cpp)
+    if (MpGameJetpackHook(pPlayerPed, this))
+        return;
+#endif
     CPad *pPad = pPlayerPed->GetPadFromPlayer();
     CWeaponInfo *pWeaponInfo =
         CWeaponInfo::GetWeaponInfo(pPlayerPed->GetWeapon()->GetWeaponType(), pPlayerPed->GetWeaponSkill());

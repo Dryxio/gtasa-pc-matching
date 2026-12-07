@@ -108,6 +108,28 @@ void MpGameLocalSpawn(int placed, const float *position, float heading, uint8_t 
 // The local player's health and armour are these now, as the server has them, by this weapon: at 0 it dies.
 // The local player sets out for the nearest free passenger seat near it. 1 if there is one.
 int MpGameEnterAsPassenger(void);
+
+// What a player is at because the server said so (an action, an animation by name): slot 0 is the local player, the
+// others a remote player's handle. Played when its serial changes; a player that has just come into view is given
+// only what lasts.
+void MpGamePose(int slot, const MpPose *pose);
+// 1 once when the local player ended what it was at by itself (the key that gets out of a vehicle; the jetpack
+// taken off).
+int MpGameTakePoseEnded(void);
+// The vehicle the local player stands on (its handle) and where on it, in the vehicle's axes; -1 when on none.
+int MpGameLocalSurf(float *offset);
+// The vehicle a remote player stands on, as this game has it (-1: none), said before its update.
+void MpGameRemoteSurf(int slot, int vehicleHandle);
+// 1 and the remote player (its handle) the local player takes a knife to from behind, once.
+int MpGameTakeStealth(int *handle);
+// The knife from behind, played on both: slot 0 is the local player.
+void MpGameStealth(int killerSlot, int victimSlot);
+// The other players' places on the radar and the map: all of them, each frame.
+typedef struct MpBlip {
+    unsigned id;
+    float position[3];
+} MpBlip;
+void MpGameBlips(const MpBlip *blips, int count);
 void MpGameLocalHealth(uint8_t health, uint8_t armour, int weapon, int bySlot, int part);
 
 // ---- test scripts ($GTASA_MP_SCRIPT, client.cpp) ----

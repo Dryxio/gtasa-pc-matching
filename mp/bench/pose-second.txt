@@ -1,0 +1,2 @@
+# The one that watches pose-first.txt.
+30.0 quit

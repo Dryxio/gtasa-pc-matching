@@ -1,0 +1,3 @@
+# the one stood on it: put on the pickup's bed once the car is there
+8.0  warp 1605.44 -2495.6 15.3 0
+27.0 quit

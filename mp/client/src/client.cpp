@@ -76,6 +76,9 @@ struct RemoteView {
     int shown = -1;  // its handle in the game, or -1
     int skin = 0;       // what it looks like, as the server says
     int skinShown = 0;  // and as the game shows it
+    MpPose pose = {};   // what the server says it is at
+    bool hasFar = false;  // where it is on the map, for one too far to be sent as it moves
+    float far[2] = {0.0f, 0.0f};
     bool listed = false;
     // how far the game had it, the last frame, from where its own game had it at the instant shown; -1 before
     float gap = -1.0f;
@@ -546,6 +549,21 @@ void TakePlayerEvents(int playerId)
             MpGameVehicleHit(vehicle->second.handle, shooter, event.weapon, event.part, event.damage, event.position);
             break;
         }
+        case MP_PLAYER_STEALTH: {
+            // both are played, where this game shows them
+            int slots[2] = {-1, -1};
+            unsigned ids[2] = {event.player_id, event.by};
+            for (int i = 0; i < 2; i++) {
+                if ((int)ids[i] == playerId)
+                    slots[i] = 0;
+                else if (views.count(ids[i]) && views[ids[i]].shown >= 0)
+                    slots[i] = views[ids[i]].shown;
+            }
+            fprintf(stderr, "mp: player %u knifes player %u from behind\n", ids[0], ids[1]);
+            if (slots[0] >= 0 && slots[1] >= 0)
+                MpGameStealth(slots[0], slots[1]);
+            break;
+        }
         case MP_PLAYER_DEATH:
             fprintf(stderr, "mp: player %u died, by player %u's weapon %u\n", (unsigned)event.player_id,
                     (unsigned)event.by, (unsigned)event.weapon);
@@ -570,6 +588,14 @@ void TakePlayerEvents(int playerId)
         mp_core_client_blast(client, weapon, position);
         fprintf(stderr, "mp: weapon %u went off at (%.1f, %.1f, %.1f)\n", (unsigned)weapon, position[0], position[1],
                 position[2]);
+    }
+    while (MpGameTakeStealth(&handle)) {
+        for (auto &entry : views) {
+            if (entry.second.shown == handle) {
+                mp_core_client_stealth(client, entry.first);
+                fprintf(stderr, "mp: knife from behind on player %u\n", (unsigned)entry.first);
+            }
+        }
     }
     while (MpGameTakeHit(&handle, &weapon, &part)) {
         for (auto &entry : views) {
@@ -712,6 +738,10 @@ void UpdateRemotes(size_t count, bool haveOwn, const MpPlayerState &own)
         RemoteView &view = views[remote.id];
         view.listed = true;
         view.skin = remote.skin;
+        view.pose = remote.pose;
+        view.hasFar = remote.has_far != 0;
+        view.far[0] = remote.far[0];
+        view.far[1] = remote.far[1];
         if (remote.has_state && (view.samples.empty() || After(remote.time_ms, view.samples.back().time))) {
             if (remote.state.health != view.health) {
                 view.health = remote.state.health;
@@ -762,6 +792,11 @@ void UpdateRemotes(size_t count, bool haveOwn, const MpPlayerState &own)
         uint32_t time = serverTime >= 0 ? (uint32_t)serverTime - kInterpolationDelayMs : view.samples.back().time;
         MpPlayerState state = StateAt(view.samples, time);
         float distance = Distance(state.position, own.position);
+        // the vehicle it stands on, as this game has it
+        if (view.shown >= 0) {
+            auto under = (state.flags & MP_STATE_SURF) ? vehicles.find(state.surf_vehicle) : vehicles.end();
+            MpGameRemoteSurf(view.shown, under != vehicles.end() ? under->second.handle : -1);
+        }
         // the vehicle it's in or getting into, as this game has it
         int vehicle = -1;
         if (state.flags & (MP_STATE_VEHICLE | MP_STATE_ENTERING)) {
@@ -1006,6 +1041,23 @@ void MpClientFrame(void)
     bool haveOwn = joined && MpGameLocalPlayer(&own, &ownVehicle) != 0;
     if (haveOwn) {
         NameOwnVehicle(own, ownVehicle);
+        // stood on a vehicle of the world: which, and where on it
+        float onIt[3];
+        int under = MpGameLocalSurf(onIt);
+        if (under >= 0 && !(own.flags & MP_STATE_VEHICLE)) {
+            for (auto &entry : vehicles) {
+                if (entry.second.handle == under) {
+                    own.flags |= MP_STATE_SURF;
+                    static uint32_t saidUnder = 0;
+                    if (saidUnder != entry.first) {
+                        saidUnder = entry.first;
+                        fprintf(stderr, "mp: stands on vehicle %u\n", (unsigned)entry.first);
+                    }
+                    own.surf_vehicle = entry.first;
+                    memcpy(own.surf_offset, onIt, sizeof(onIt));
+                }
+            }
+        }
         mp_core_client_set_state(client, &own);
     }
     // what the local player is to vehicles, said when it changes
@@ -1101,6 +1153,36 @@ void MpClientFrame(void)
         }
         MpGameSetWorld(hour, minute, weather);
     }
+    // what the players are at, as the server says; and what the local one ended by itself
+    if (haveOwn) {
+        MpPose pose;
+        mp_core_client_own_pose(client, &pose);
+        MpGamePose(0, &pose);
+        if (MpGameTakePoseEnded())
+            mp_core_client_end_pose(client);
+    }
+    // the other players on the radar: where the game shows them, or where the server last said
+    static std::vector<MpBlip> blips;
+    blips.clear();
+    for (auto &entry : views) {
+        RemoteView &view = entry.second;
+        MpBlip blip = {entry.first, {0.0f, 0.0f, own.position[2]}};
+        if (view.shown >= 0) {
+            MpGamePose(view.shown, &view.pose);
+            if (!MpGameRemotePlace(view.shown, blip.position))
+                continue;
+        } else if (!view.samples.empty()) {
+            memcpy(blip.position, view.samples.back().state.position, sizeof(blip.position));
+        } else if (view.hasFar) {
+            blip.position[0] = view.far[0];
+            blip.position[1] = view.far[1];
+        } else {
+            continue;
+        }
+        blips.push_back(blip);
+    }
+    if (haveOwn)
+        MpGameBlips(blips.data(), (int)blips.size());
     // what the players look like, as the server says
     static int ownSkin = 0;
     int skin = mp_core_client_own_skin(client);

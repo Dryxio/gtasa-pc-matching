@@ -628,6 +628,25 @@ public:
     // the strafe test is the inline's (the DWARF's GetThrust covers it), where Android has it in DoJetPackEffect
     int8 GetThrust() { return m_nThrustFwd || m_fThrustStrafe != 0.0f; }
     void DropJetPack(CPed *pPed);
+#if defined(GTA_MP)
+    // the thrust as the player's commands left it (the angle as a share of the most it leans), for the other games
+    // to give their copy of the player (mp/client/src/game_bridge.cpp)
+    void MpGetThrust(int8 *stop, int8 *fwd, float *strafe, float *lean) const
+    {
+        *stop = m_nThrustStop;
+        *fwd = m_nThrustFwd;
+        *strafe = m_fThrustStrafe;
+        *lean = THRUST_MAX_ANGLE != 0.0f ? m_fThrustAngle / THRUST_MAX_ANGLE : 0.0f;
+    }
+    void MpSetThrust(int8 stop, int8 fwd, float strafe, float lean)
+    {
+        m_nThrustStop = stop;
+        m_nThrustFwd = fwd;
+        m_fThrustStrafe = strafe;
+        m_fThrustAngle = lean * THRUST_MAX_ANGLE;
+    }
+    void MpFinish() { m_bIsFinished = true; }
+#endif
 private:
     void ProcessControlInput(CPlayerPed *pPlayerPed);
     void ProcessControlAI(CPed *pPed);

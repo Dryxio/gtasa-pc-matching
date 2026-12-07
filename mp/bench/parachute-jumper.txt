@@ -1,0 +1,13 @@
+# The parachute, with the server's test commands ($SAO_COMMANDS=1) and parachute-watcher.txt,
+#   --spawn "1600,-2494,13.6,4.71;1604,-2494,13.6,1.57"
+# given one, put 200 m up: the fall, the opening (the fire key, which the game's script takes after two seconds of
+# fall), a turn to the left, a brake, and the landing some 20 s later.
+3.0  say /parachute
+5.0  say /tp 1600 -2494 200
+7.6  pad ButtonCircle 255
+7.9  pad ButtonCircle 0
+12.0 pad LeftStickX -128
+14.0 pad LeftStickX 0
+16.0 pad LeftStickY 127
+19.0 pad LeftStickY 0
+34.0 quit

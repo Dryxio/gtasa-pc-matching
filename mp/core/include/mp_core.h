@@ -35,6 +35,7 @@ enum {
     MP_STATE_LOOK_LEFT = 1 << 11,   // with MP_STATE_VEHICLE: it looks out of its left side, where it fires from there
     MP_STATE_LOOK_RIGHT = 1 << 12,  // with MP_STATE_VEHICLE: out of its right side
     MP_STATE_BODY = 1 << 13,      // its body is at something walking doesn't cover: body and pitch say what
+    MP_STATE_SURF = 1 << 15,      // on foot, standing on a vehicle: surf_vehicle, surf_offset
     MP_STATE_REACTION = 1 << 14,  // it reacted to a hit not long ago: reaction, reaction_group, reaction_count
 };
 #define MP_MOVE_AMOUNT_FULL 128
@@ -69,7 +70,26 @@ typedef struct MpPlayerState {
     uint16_t reaction;    // with MP_STATE_REACTION: the game's animation, MP_REACTION_FALLS set when it went down
     uint8_t reaction_group;  // the game's group of animations it is of
     uint8_t reaction_count;  // counts its reactions, so that each is played once
+    uint32_t surf_vehicle;   // with MP_STATE_SURF: the vehicle it stands on
+    float surf_offset[3];    // where on it, from the vehicle's middle, in the vehicle's own axes
 } MpPlayerState;
+
+// What a player is at because the server said so: one of MP_ACTION_*, and an animation of the game's by its file's
+// and its own names (none: no animation) with MP_POSE_* flags. serial counts the times it was said.
+typedef struct MpPose {
+    uint8_t action;
+    uint8_t flags;
+    uint16_t serial;
+    char library[24];
+    char name[32];
+} MpPose;
+enum {
+    MP_ACTION_NONE = 0, MP_ACTION_JETPACK = 1, MP_ACTION_HANDS_UP = 2, MP_ACTION_CUFFED = 3, MP_ACTION_PHONE = 4,
+    MP_ACTION_SIT = 5, MP_ACTION_SMOKE = 6, MP_ACTION_DRINK_BEER = 7, MP_ACTION_DRINK_WINE = 8,
+    MP_ACTION_DRINK_SPRUNK = 9, MP_ACTION_DANCE_1 = 10, MP_ACTION_DANCE_2 = 11, MP_ACTION_DANCE_3 = 12,
+    MP_ACTION_DANCE_4 = 13, MP_ACTION_CARRY = 14, MP_ACTION_PISS = 15,
+};
+enum { MP_POSE_LOOP = 1 << 0, MP_POSE_FREEZE = 1 << 1, MP_POSE_MOVES = 1 << 2, MP_POSE_UPPER_BODY = 1 << 3 };
 enum {
     MP_BODY_CLIMB = 1,
     MP_BODY_SWIM_IDLE = 2,
@@ -79,6 +99,8 @@ enum {
     MP_BODY_SWIM_UNDERWATER = 6,
     MP_BODY_SWIM_JUMP = 7,
     MP_BODY_DOWN = 8,  // knocked over: on the ground or getting up from it
+    MP_BODY_JETPACK = 9,  // flying a jetpack
+    MP_BODY_PARACHUTE = 10,  // falling with a parachute on or under its canopy: move_amount is which animation
 };
 #define MP_REACTION_FALLS (1 << 15)
 #define MP_FULL_HEALTH 100
@@ -92,6 +114,9 @@ typedef struct MpRemotePlayer {
     MpPlayerState state;
     char name[64];       // UTF-8, always ended by a 0
     uint16_t skin;       // what it looks like: a ped's model, as the game numbers them
+    MpPose pose;         // what the server last said it is at
+    uint16_t has_far;    // 1 when far holds where it is on the map, said not long ago
+    float far[2];
 } MpRemotePlayer;
 
 // A player's line of the scores.
@@ -161,6 +186,7 @@ enum {
     MP_PLAYER_BLAST = 5,   // what player_id threw (weapon) went off at position, in its game
     // player_id's bullet or blast (weapon) hit a vehicle this game simulates, at position, on part: it takes damage
     MP_PLAYER_VEHICLE_HIT = 6,
+    MP_PLAYER_STEALTH = 7,  // player_id takes a knife to the player by from behind
 };
 
 typedef struct MpPlayerEvent {
@@ -231,6 +257,11 @@ void mp_core_client_hurt(MpCoreClient *client, uint16_t by, uint8_t weapon);
 void mp_core_client_chat(MpCoreClient *client, const char *text);
 // The next line of chat: who said it, its name and the line (UTF-8, ended by a 0, cut to the buffers' sizes), and
 // 1; or 0 when there is none left.
+// What the server last said the client's player is at; that it ended it by itself; that it takes a knife to victim
+// from behind.
+void mp_core_client_own_pose(const MpCoreClient *client, MpPose *out);
+void mp_core_client_end_pose(MpCoreClient *client);
+void mp_core_client_stealth(MpCoreClient *client, uint16_t victim);
 // What the client's player looks like (a ped's model): asked of the server, and as the server has it.
 void mp_core_client_set_skin(MpCoreClient *client, uint16_t skin);
 uint16_t mp_core_client_own_skin(const MpCoreClient *client);

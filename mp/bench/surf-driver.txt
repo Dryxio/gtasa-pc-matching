@@ -1,0 +1,11 @@
+# Stood on a vehicle, with surf-rider.txt and
+#   --spawn "1600,-2494,13.6,4.71;1600,-2497,13.6,4.71"
+# the driver: a slow car, the other stands on its roof
+2.0  car 422
+14.0 pad ButtonCross 170
+19.0 pad ButtonCross 0
+19.5 pad LeftStickX 90
+20.0 pad ButtonCross 170
+24.0 pad ButtonCross 0
+24.0 pad LeftStickX 0
+27.0 quit

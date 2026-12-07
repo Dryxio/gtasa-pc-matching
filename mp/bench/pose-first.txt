@@ -1,0 +1,18 @@
+# Poses, with the server's test commands ($SAO_COMMANDS=1) and pose-second.txt,
+#   --spawn "1600,-2494,13.6,4.71;1604,-2494,13.6,1.57"
+# a dance, an animation by its names, a seat ended by the key that gets out (triangle), then the jetpack: up, forward,
+# and taken off.
+3.0  say /dance1
+7.0  say /stop
+8.0  say /anim PED handsup freeze
+11.0 say /stop
+12.0 say /sit
+14.5 pad ButtonTriangle 255
+14.7 pad ButtonTriangle 0
+16.0 say /jetpack
+17.5 pad ButtonCross 255
+19.5 pad LeftStickY -128
+22.0 pad LeftStickY 0
+22.5 pad ButtonCross 0
+27.0 say /jetpack
+30.0 quit
