@@ -683,6 +683,19 @@ static void GiveLoadout(CPlayerPed *ped)
     loadoutPending = false;
 }
 
+// The story's player has no body until it's given clothes and built from them, which the story's script does
+// first: the same ones here (its vest, jeans and trainers).
+static void Dress(CPlayerPed *ped, bool build)
+{
+    CPedClothesDesc *clothes = ped->GetPlayerData()->m_pClothes;
+    clothes->SetTextureAndModel("VEST", "VEST", 0);
+    clothes->SetTextureAndModel("PLAYER_FACE", "HEAD", 1);
+    clothes->SetTextureAndModel("JEANSDENIM", "JEANS", 2);
+    clothes->SetTextureAndModel("SNEAKERBINCBLK", "SNEAKER", 3);
+    if (build)
+        CClothes::RebuildPlayer(ped, false);
+}
+
 // Called by the game where it would run the story's script (CTheScripts::Process): true when this game was given a
 // server, and the script doesn't run then. What the script's first lines did that a game can't do without is done
 // here: the player is made, at a place it stands on until the server puts it somewhere.
@@ -713,6 +726,7 @@ bool MpGameWorldIsServers()
         CPlayerPed::ReactivatePlayerPed(0);
         ped->GetPedIntelligence()->AddTaskDefault(new CTaskSimplePlayerOnFoot(), false);
         ped->SetHeading(0.0f);
+        Dress(ped, true);
         TheCamera.Fade(1.0f, CCamera::FADE_IN);
     }
     return true;
@@ -1894,6 +1908,7 @@ int MpGameRemoteCreate(const MpPlayerState *state)
     if (ped == NULL)
         return -1;
     ped->GetPlayerData()->m_bMpRemote = true;
+    Dress(ped, false);  // its body is the local player's, built already
     ped->SetCharCreatedBy(MISSION_CHAR);
     CPlayerPed::DeactivatePlayerPed(slot);
     Place(ped, state);
@@ -2029,7 +2044,7 @@ static void SetSkin(CPlayerPed *ped, uint16_t model)
     ped->SetModelIndex(model);
     ped->m_motionAnimGroup = (AssocGroupId)group;
     if (model == 0)
-        CClothes::RebuildPlayer(ped, false);
+        Dress(ped, true);
     else
         CStreaming::SetMissionDoesntRequireModel(model);  // the ped holds it from now
     if (gun > 0)
