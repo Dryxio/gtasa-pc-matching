@@ -1,0 +1,361 @@
+// The gamemode's side of San Andreas Online: import `server` and write what the mode does.
+//
+//   import { server, Weapon } from "../../sdk/src/index.ts";
+//   server.on("playerSpawn", (player) => player.giveWeapon(Weapon.M4));
+//   server.command("heal", (player) => { player.setHealth(100); return "healed"; }, "full health");
+//
+// A gamemode is a program of its own that the server runs (Node, TypeScript as it is). The server tells it what
+// happens and it asks the server to do things; every ask is checked by the server, and one it refuses comes back
+// as an error that says why (logged, and thrown to whoever awaited it). Nothing here can block the server.
+//
+// Erasable TypeScript only (no enum, no namespace, no parameter properties): Node runs these files directly.
+
+import { createInterface } from "node:readline";
+import type { Calls, Events } from "./protocol.ts";
+
+export type { Calls, Events } from "./protocol.ts";
+export type Vec3 = [number, number, number];
+
+/** The game's numbers for the weapons the server knows. */
+export const Weapon = {
+  Fists: 0, BrassKnuckles: 1, GolfClub: 2, Nightstick: 3, Knife: 4, Bat: 5, Shovel: 6, PoolCue: 7, Katana: 8,
+  Chainsaw: 9, Flowers: 14, Cane: 15, Grenade: 16, Molotov: 18, Pistol: 22, SilencedPistol: 23, DesertEagle: 24,
+  Shotgun: 25, SawnOff: 26, CombatShotgun: 27, Uzi: 28, MP5: 29, AK47: 30, M4: 31, Tec9: 32, Rifle: 33,
+  Sniper: 34, RocketLauncher: 35, HeatSeeker: 36, Minigun: 38, Satchel: 39, Parachute: 46,
+} as const;
+
+/** What a player can be put at (SA-MP's special actions). */
+export const Action = {
+  None: 0, Jetpack: 1, HandsUp: 2, Cuffed: 3, Phone: 4, Sit: 5, Smoke: 6, Beer: 7, Wine: 8, Sprunk: 9,
+  Dance1: 10, Dance2: 11, Dance3: 12, Dance4: 13, Carry: 14, Piss: 15,
+} as const;
+
+export interface AnimationOptions {
+  /** goes round until stopped */
+  loop?: boolean;
+  /** holds its last frame until stopped */
+  freeze?: boolean;
+  /** the animation moves the body */
+  moves?: boolean;
+  /** only the upper body: the legs stay free to walk */
+  upperBody?: boolean;
+}
+
+export class Player {
+  readonly id: number;
+  name: string;
+  skin = 0;
+  alive = true;
+  /** false once it has left: asks about it are refused by the server from then on */
+  connected = true;
+  /** where it is, refreshed ten times a second */
+  position: Vec3 = [0, 0, 0];
+  /** radians, 0 is north, counter-clockwise */
+  heading = 0;
+  health = 100;
+  armour = 0;
+  /** the weapon in its hands, by the game's number */
+  weapon = 0;
+  /** the vehicle it is in, by the server's id; 0 on foot */
+  vehicle = 0;
+  /** what it is at, one of `Action` (it can end one by itself) */
+  action = 0;
+  /** the gamemode's own notes about this player */
+  data: Record<string, unknown> = {};
+
+  constructor(id: number, name: string) {
+    this.id = id;
+    this.name = name;
+  }
+
+  /** A line in this player's chat, in the server's voice. */
+  message(text: string) {
+    return call("message", { player: this.id, text });
+  }
+  giveWeapon(weapon: number, rounds?: number) {
+    return call("giveWeapon", { player: this.id, weapon, rounds });
+  }
+  removeWeapons() {
+    return call("removeWeapons", { player: this.id });
+  }
+  /** 0 to 100; 0 kills. */
+  setHealth(amount: number) {
+    return call("setHealth", { player: this.id, amount });
+  }
+  setArmour(amount: number) {
+    return call("setArmour", { player: this.id, amount });
+  }
+  kill() {
+    return call("kill", { player: this.id });
+  }
+  /** Puts it somewhere, on foot. */
+  place(position: Vec3, heading?: number) {
+    return call("place", { player: this.id, position, heading });
+  }
+  /** One of `Action`; `Action.None` ends what it was at. */
+  setAction(action: number) {
+    return call("setPose", { player: this.id, action });
+  }
+  /** Any animation of the game's, by its file's name and its own: `playAnimation("DANCING", "dnce_M_b", { loop: true })`. */
+  playAnimation(library: string, name: string, options: AnimationOptions = {}) {
+    return call("setPose", { player: this.id, library, name, ...options });
+  }
+  /** Ends the action or animation it was put at. */
+  stopPose() {
+    return call("setPose", { player: this.id });
+  }
+  setSkin(skin: number) {
+    return call("setSkin", { player: this.id, skin });
+  }
+  kick(reason?: string) {
+    return call("kick", { player: this.id, reason });
+  }
+  /** Metres to another player or to a place. */
+  distanceTo(other: Player | Vec3): number {
+    const [x, y, z] = other instanceof Player ? other.position : other;
+    return Math.hypot(this.position[0] - x, this.position[1] - y, this.position[2] - z);
+  }
+}
+
+/** What a command's handler may give back: a line for the player that gave it, or nothing. */
+type Answer = string | void | Promise<string | void>;
+type CommandHandler = (player: Player, args: string[], line: string) => Answer;
+
+interface Handlers {
+  /** the gamemode's program is in: the players already there are in `server.players` */
+  start: () => void;
+  playerJoin: (player: Player) => void;
+  playerLeave: (player: Player, reason: string) => void;
+  /** put in the world: when it joined, and each time it comes back from dying */
+  playerSpawn: (player: Player) => void;
+  /** killer is undefined when nobody did it; weapon is the game's number for what did */
+  playerDeath: (player: Player, killer: Player | undefined, weapon: number) => void;
+  /** a line of chat, already shown to everybody */
+  playerChat: (player: Player, text: string) => void;
+  /** ten times a second, once every player's place is refreshed; `time` is the server's clock in milliseconds */
+  tick: (time: number) => void;
+}
+
+class Server {
+  /** Everybody connected, by id. */
+  readonly players = new Map<number, Player>();
+  private handlers: { [K in keyof Handlers]?: Handlers[K][] } = {};
+  private commands = new Map<string, { handler: CommandHandler; help: string; names: string[] }>();
+
+  /** Runs `handler` each time `event` happens. */
+  on<K extends keyof Handlers>(event: K, handler: Handlers[K]) {
+    (this.handlers[event] ??= [] as Handlers[K][]).push(handler);
+  }
+
+  /**
+   * A chat command: `/name args…`. Several names are the same command. What the handler returns is said to the
+   * player that gave it. `help` is its line in `/help`.
+   */
+  command(names: string | string[], handler: CommandHandler, help = "") {
+    const list = (Array.isArray(names) ? names : [names]).map((name) => name.toLowerCase());
+    for (const name of list) this.commands.set(name, { handler, help, names: list });
+  }
+
+  /** A line in everybody's chat, in the server's voice. */
+  broadcast(text: string) {
+    return call("message", { text });
+  }
+  /** The world's time of day, for everybody. */
+  setClock(hour: number, minute = 0) {
+    return call("setClock", { hour, minute });
+  }
+  /** The world's weather, as the game numbers them (1 sunny, 8 storm, 9 fog, 16 rain, 19 sandstorm). */
+  setWeather(weather: number) {
+    return call("setWeather", { weather });
+  }
+  /** How players are put in the world from now on. */
+  configure(options: Calls["configure"]) {
+    return call("configure", options);
+  }
+  /** A line in the server's log. */
+  log(...parts: unknown[]) {
+    console.error("gamemode:", ...parts);
+  }
+  /** The first connected player whose name starts with `prefix`, whatever the case. */
+  findPlayer(prefix: string): Player | undefined {
+    const wanted = prefix.toLowerCase();
+    for (const player of this.players.values()) if (player.name.toLowerCase().startsWith(wanted)) return player;
+    return undefined;
+  }
+
+  /** @internal */
+  emit<K extends keyof Handlers>(event: K, ...args: Parameters<Handlers[K]>) {
+    for (const handler of this.handlers[event] ?? []) {
+      guard(`on ${event}`, () => (handler as (...args: unknown[]) => unknown)(...args));
+    }
+  }
+
+  /** @internal */
+  runCommand(player: Player, line: string) {
+    const [name = "", ...args] = line.trim().split(/\s+/);
+    const command = this.commands.get(name.toLowerCase());
+    if (!command) {
+      if (name.toLowerCase() === "help" || name === "") {
+        const seen = new Set<CommandHandler>();
+        const lines: string[] = [];
+        for (const entry of this.commands.values()) {
+          if (seen.has(entry.handler)) continue;
+          seen.add(entry.handler);
+          lines.push("/" + entry.names[0] + (entry.help ? ` ${entry.help}` : ""));
+        }
+        // the chat's lines are short: a few commands on each
+        for (let i = 0; i < lines.length; i += 4) player.message(lines.slice(i, i + 4).join("   "));
+        return;
+      }
+      player.message(`no command /${name} (see /help)`);
+      return;
+    }
+    guard(`command /${name}`, async () => {
+      const answer = await command.handler(player, args, line);
+      if (typeof answer === "string" && answer !== "") player.message(answer);
+    }, () => player.message(`/${name} failed (the gamemode's log says why)`));
+  }
+}
+
+/** The server this gamemode runs on. */
+export const server = new Server();
+
+// ---- the line to the server ----
+
+let nextSeq = 1;
+const waiting = new Map<number, { name: string; resolve: () => void; reject: (error: Error) => void }>();
+
+function call<K extends keyof Calls>(name: K, fields: Calls[K]): Promise<void> {
+  const seq = nextSeq++;
+  const done = new Promise<void>((resolve, reject) => waiting.set(seq, { name, resolve, reject }));
+  // a refusal nobody awaited is logged (below), and doesn't end the program
+  done.catch(() => {});
+  process.stdout.write(JSON.stringify({ call: name, seq, ...fields }) + "\n");
+  return done;
+}
+
+// A handler that throws, now or later, is the gamemode's bug: logged with where, and the mode goes on.
+function guard(what: string, run: () => unknown, failed?: () => void) {
+  const report = (error: unknown) => {
+    console.error(`gamemode: error in ${what}:`, error);
+    failed?.();
+  };
+  try {
+    const result = run();
+    if (result instanceof Promise) result.catch(report);
+  } catch (error) {
+    report(error);
+  }
+}
+
+function playerOf(id: number): Player | undefined {
+  return server.players.get(id);
+}
+
+function receive(message: Record<string, unknown>) {
+  if ("reply" in message) {
+    const asked = waiting.get(message.reply as number);
+    if (!asked) return;
+    waiting.delete(message.reply as number);
+    if (typeof message.error === "string") {
+      console.error(`gamemode: the server refused ${asked.name}: ${message.error}`);
+      asked.reject(new Error(`${asked.name}: ${message.error}`));
+    } else {
+      asked.resolve();
+    }
+    return;
+  }
+  switch (message.event as keyof Events) {
+    case "start": {
+      const event = message as unknown as Events["start"];
+      server.players.clear();
+      for (const entry of event.players) {
+        const player = new Player(entry.id, entry.name);
+        player.skin = entry.skin;
+        player.alive = entry.alive;
+        server.players.set(entry.id, player);
+      }
+      server.emit("start");
+      break;
+    }
+    case "playerJoin": {
+      const event = message as unknown as Events["playerJoin"];
+      const player = new Player(event.player, event.name);
+      server.players.set(event.player, player);
+      server.emit("playerJoin", player);
+      break;
+    }
+    case "playerLeave": {
+      const event = message as unknown as Events["playerLeave"];
+      const player = playerOf(event.player);
+      if (!player) break;
+      player.connected = false;
+      server.players.delete(event.player);
+      server.emit("playerLeave", player, event.reason);
+      break;
+    }
+    case "playerSpawn": {
+      const player = playerOf((message as unknown as Events["playerSpawn"]).player);
+      if (!player) break;
+      player.alive = true;
+      server.emit("playerSpawn", player);
+      break;
+    }
+    case "playerDeath": {
+      const event = message as unknown as Events["playerDeath"];
+      const player = playerOf(event.player);
+      if (!player) break;
+      player.alive = false;
+      player.health = 0;
+      server.emit("playerDeath", player, playerOf(event.killer), event.weapon);
+      break;
+    }
+    case "playerChat": {
+      const event = message as unknown as Events["playerChat"];
+      const player = playerOf(event.player);
+      if (player) server.emit("playerChat", player, event.text);
+      break;
+    }
+    case "playerCommand": {
+      const event = message as unknown as Events["playerCommand"];
+      const player = playerOf(event.player);
+      if (player) server.runCommand(player, event.line);
+      break;
+    }
+    case "state": {
+      const event = message as unknown as Events["state"];
+      for (const [id, x, y, z, heading, health, armour, weapon, vehicle, alive, action] of event.players) {
+        const player = playerOf(id);
+        if (!player) continue;
+        player.position = [x, y, z];
+        player.heading = heading;
+        player.health = health;
+        player.armour = armour;
+        player.weapon = weapon;
+        player.vehicle = vehicle;
+        player.alive = alive === 1;
+        player.action = action;
+      }
+      server.emit("tick", event.time);
+      break;
+    }
+  }
+}
+
+// The program's output is the line to the server: what the gamemode prints goes to the log instead.
+console.log = console.info = console.debug = (...parts: unknown[]) => console.error("gamemode:", ...parts);
+
+createInterface({ input: process.stdin }).on("line", (line) => {
+  let message: unknown;
+  try {
+    message = JSON.parse(line);
+  } catch {
+    return;
+  }
+  if (message && typeof message === "object") receive(message as Record<string, unknown>);
+});
+// the server is gone: so is the gamemode
+process.stdin.on("end", () => process.exit(0));
+process.on("uncaughtException", (error) => console.error("gamemode: uncaught error:", error));
+
+process.stdout.write(JSON.stringify({ call: "hello" }) + "\n");

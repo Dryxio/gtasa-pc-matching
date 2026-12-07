@@ -24,6 +24,8 @@ use sao_core::proto::{
     SNAPSHOT_HEADER_LENGTH, TICK_RATE, TIMEOUT_MS, VEHICLE_MODELS,
 };
 
+pub mod gamemode;
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub max_players: usize,
@@ -501,6 +503,8 @@ pub struct Server {
     next_world: Instant,
     /// when the players are next told where the far ones are
     next_far: Instant,
+    /// the gamemode's program, when the server runs one (gamemode.rs)
+    gamemode: Option<gamemode::Host>,
     pub stats: Stats,
     /// print joins, leaves and violations
     pub verbose: bool,
@@ -804,6 +808,7 @@ impl Server {
             weather_told: u8::MAX,
             next_world: now,
             next_far: now,
+            gamemode: None,
             stats: Stats::default(),
             verbose: false,
         })
@@ -904,6 +909,7 @@ impl Server {
         for (victim, killer) in dying {
             self.kill(victim, killer, KNIFE, started);
         }
+        self.gamemode_step(started);
         self.run_tick(started);
         let took = started.elapsed();
         self.stats.ticks += 1;
@@ -1087,6 +1093,10 @@ impl Server {
             },
         );
         self.by_key.insert(connect.client_public, connection_id);
+        if let Some(player) = self.players.get(&connection_id) {
+            self.gamemode_joined(player.id, &player.name);
+            self.gamemode_spawned(player.id);
+        }
         self.stats.connections_accepted += 1;
         self.send(from, &handshake::build_accept(connection_id, &cipher));
     }
@@ -1609,9 +1619,15 @@ impl Server {
         let thrower = player.id;
         for text in said {
             if let Some(command) = text.strip_prefix('/') {
-                self.command(thrower, command, now);
+                // a gamemode answers its players' commands; without one, the server's own for trying things
+                if self.has_gamemode() {
+                    self.gamemode_command(thrower, command);
+                } else {
+                    self.command(thrower, command, now);
+                }
                 continue;
             }
+            self.gamemode_chat(thrower, &text);
             if self.verbose {
                 println!("server: player {thrower} says: {text}");
             }
@@ -1726,6 +1742,40 @@ impl Server {
         });
     }
 
+    /// Gives the player a weapon and its rounds, in place of what it had of it; its game is told at its next
+    /// `put`. False for what isn't a weapon the server knows.
+    fn give_weapon(&mut self, player_id: u16, held: u8, rounds: u32) -> bool {
+        let Some(known) = weapon(held) else {
+            return false;
+        };
+        let Some(player) = self.player_by_id(player_id) else {
+            return false;
+        };
+        // last in the list: the one the game ends with in its hand's slot
+        player.weapons.retain(|other| *other != held);
+        if player.weapons.len() >= sao_core::proto::MAX_LOADOUT {
+            player.weapons.remove(0);
+        }
+        player.weapons.push(held);
+        let hits = rounds * known.hits_a_round.max(1);
+        match player.ammunition.iter_mut().find(|(of, _)| *of == held) {
+            Some((_, left)) => *left = hits,
+            None => player.ammunition.push((held, hits)),
+        }
+        true
+    }
+
+    /// Makes it this time in the world now, for everybody.
+    fn set_clock(&mut self, hour: u32, minute: u32) {
+        // the clock runs from the server's start: the start that makes it this time now
+        let length = self.config.clock_minute.max(Duration::from_millis(1));
+        let run = (self.epoch.elapsed().as_millis() / length.as_millis() % 1440) as u32;
+        let start = (hour * 60 + minute + 1440 - run) % 1440;
+        self.config.clock_start = ((start / 60) as u8, (start % 60) as u8);
+        let world = self.world();
+        self.outbox.push((EVERYBODY, world));
+    }
+
     /// A line of chat that started with a slash, without it: a command, answered to the player that gave it (a
     /// line of chat that is nobody's).
     fn command(&mut self, player_id: u16, line: &str, now: Instant) {
@@ -1756,26 +1806,6 @@ impl Server {
         let alive = self
             .player_by_id(player_id)
             .is_some_and(|player| player.alive);
-        let give = |server: &mut Self, held: u8, rounds: u32| -> bool {
-            let Some(known) = weapon(held) else {
-                return false;
-            };
-            let Some(player) = server.player_by_id(player_id) else {
-                return false;
-            };
-            // last in the list: the one the game ends with in its hand's slot
-            player.weapons.retain(|other| *other != held);
-            if player.weapons.len() >= sao_core::proto::MAX_LOADOUT {
-                player.weapons.remove(0);
-            }
-            player.weapons.push(held);
-            let hits = rounds * known.hits_a_round.max(1);
-            match player.ammunition.iter_mut().find(|(of, _)| *of == held) {
-                Some((_, left)) => *left = hits,
-                None => player.ammunition.push((held, hits)),
-            }
-            true
-        };
         let answer: String = if !self.config.commands {
             "this server has no commands".into()
         } else if name == "help" || name == "aide" || name.is_empty() {
@@ -1789,7 +1819,7 @@ impl Server {
                 "weapon" | "w" | "arme" => match number(0) {
                     Some(held) if held >= 0.0 && held < 256.0 => {
                         let rounds = number(1).map_or(500, |rounds| rounds.clamp(1.0, 9999.0) as u32);
-                        if give(self, held as u8, rounds) {
+                        if self.give_weapon(player_id, held as u8, rounds) {
                             self.put(player_id, None);
                             format!("weapon {}, {rounds} rounds", held as u8)
                         } else {
@@ -1802,13 +1832,13 @@ impl Server {
                 },
                 "weapons" | "armes" | "kit" => {
                     for held in KIT {
-                        give(self, held, 500);
+                        self.give_weapon(player_id, held, 500);
                     }
                     self.put(player_id, None);
                     "a blade, a pistol, a shotgun, an uzi, an M4, a sniper rifle, rockets, grenades".into()
                 }
                 "parachute" | "para" => {
-                    give(self, 46, 1);
+                    self.give_weapon(player_id, 46, 1);
                     self.put(player_id, None);
                     "a parachute: jump from high (/tp tower, /tp sky), fire opens it".into()
                 }
@@ -1922,13 +1952,7 @@ impl Server {
                     let minute = parts.next().map_or(Some(0), |text| text.parse::<u32>().ok());
                     match (hour, minute) {
                         (Some(hour), Some(minute)) if hour < 24 && minute < 60 => {
-                            // the clock runs from the server's start: the start that makes it this time now
-                            let length = self.config.clock_minute.max(Duration::from_millis(1));
-                            let run = (self.epoch.elapsed().as_millis() / length.as_millis() % 1440) as u32;
-                            let start = (hour * 60 + minute + 1440 - run) % 1440;
-                            self.config.clock_start = ((start / 60) as u8, (start % 60) as u8);
-                            let world = self.world();
-                            self.outbox.push((EVERYBODY, world));
+                            self.set_clock(hour, minute);
                             format!("{hour:02}:{minute:02}")
                         }
                         _ => "/time <hour[:minute]>".into(),
@@ -2295,6 +2319,7 @@ impl Server {
         if self.verbose {
             println!("server: player {player_id} died, by player {killer}'s weapon {weapon}");
         }
+        self.gamemode_died(player_id, killer, weapon);
         self.outbox.push((
             EVERYBODY,
             Message::Death {
@@ -2359,6 +2384,7 @@ impl Server {
         let Some(player) = self.players.remove(&connection_id) else {
             return;
         };
+        self.gamemode_left(player.id, why);
         // its seat is free, and its vehicles are nobody's until the next settling
         for vehicle in self.vehicles.values_mut() {
             for seat in vehicle.seats.iter_mut() {
@@ -2411,6 +2437,7 @@ impl Server {
             self.remove_player(connection_id, why);
         }
         // the dead whose time has come are put back in the world
+        let mut back = Vec::new();
         for player in self.players.values_mut() {
             if player.respawn_at.map_or(false, |when| now >= when) {
                 let at = player
@@ -2418,7 +2445,11 @@ impl Server {
                     .map(|(state, _, _)| (state.position, state.heading));
                 spawn(&self.config, player, at, self.stats.spawns);
                 self.stats.spawns += 1;
+                back.push(player.id);
             }
+        }
+        for player_id in back {
+            self.gamemode_spawned(player_id);
         }
         self.settle_owners();
         self.flush_outbox();

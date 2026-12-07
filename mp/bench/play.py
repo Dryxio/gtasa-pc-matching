@@ -23,7 +23,8 @@ def main():
     run = tempfile.mkdtemp(prefix="sao-play-")
     server = subprocess.Popen(
         [os.path.join(root, "mp", "target", "release", "sao-server"), address],
-        env=dict(os.environ, SAO_COMMANDS="1", SAO_SPAWN=spawn),
+        env=dict(os.environ, SAO_SPAWN=spawn,
+                 SAO_GAMEMODE=os.environ.get("SAO_GAMEMODE", os.path.join(root, "mp", "gamemodes", "freeroam", "main.ts"))),
         stdout=open(os.path.join(run, "server.log"), "w"), stderr=subprocess.STDOUT)
     time.sleep(0.3)
     game = os.path.join(root, "build", "macos-mp", "gtasa-pc.app", "Contents", "MacOS", "gtasa-pc")

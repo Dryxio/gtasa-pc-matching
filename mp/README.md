@@ -15,7 +15,9 @@ This folder is not part of the upstream project (Almamu/gtasa-pc-matching). It l
 | `mp/core/` | the network core, used by the server and linked into the game: connection, lanes, encryption, messages | Rust |
 | `mp/server/` | the dedicated server | Rust |
 | `mp/bot/` | clients with no game, for load and hostile tests | Rust |
-| `mp/schema/` | the scripting API, described once for every scripting language | to be chosen |
+| `mp/schema/` | the scripting API, described once for every scripting language: `api.json` | JSON |
+| `mp/sdk/` | what a gamemode imports: the players, the events, the calls, generated from the schema | TypeScript |
+| `mp/gamemodes/` | the gamemodes: `freeroam` (weapons, places, poses, the clock: what there is to try) | TypeScript |
 | `mp/docs/` | the design: [what has to be synchronised](docs/sync-inventory.md), [the architecture](docs/architecture.md), [security](docs/security.md) | |
 
 ## Rules
@@ -164,7 +166,7 @@ clock and weather its game has. `say <text>` says a line in the chat, and `hud 0
 
     python3 mp/bench/play.py <game data folder> [<players>]
 
-starts a server with the test commands (`$SAO_COMMANDS=1`) and that many games (2) in windows side by side, named
+starts a server with the freeroam gamemode (`mp/gamemodes/freeroam`; another with `$SAO_GAMEMODE`) and that many games (2) in windows side by side, named
 A, B…, at Grove Street. Click a window to play in it; the other goes on. T opens the chat, G gets in as a
 passenger, Tab holds the scores. In the chat, a line that starts with a slash is a command:
 
@@ -182,13 +184,44 @@ passenger, Tab holds the scores. In the chat, a line that starts with a slash is
 | `/skin <n>` | what the player looks like | the game asks, the server decides |
 | `/help` | the list | the server's |
 
-The server's commands are for trying things: any player may give them when `$SAO_COMMANDS` is set, nobody
-otherwise. Who may do what is a gamemode's to say, later.
+These commands are the freeroam gamemode's (`mp/gamemodes/freeroam/main.ts`): each is a few lines of TypeScript
+that ask the server, which still decides. The server has the same ones built in for the bench, given to any player
+when `$SAO_COMMANDS` is set and no gamemode is attached.
+
+## Gamemodes
+
+A gamemode is a TypeScript program the server runs beside itself:
+
+    SAO_GAMEMODE=mp/gamemodes/freeroam/main.ts mp/target/release/sao-server 0.0.0.0:7777
+
+```ts
+import { server, Weapon } from "../../sdk/src/index.ts";
+
+server.on("playerSpawn", (player) => player.giveWeapon(Weapon.M4, 200));
+server.command("heal", (player) => { player.setHealth(100); return "healed"; }, "full health");
+```
+
+- **It is its own program** (Node 22 or later, which runs TypeScript as it is; `$SAO_NODE` names another), started
+  by the server and talked to in lines of JSON. The server's tick never waits for it: a gamemode that is slow, stuck
+  or crashed costs the players nothing but its own answers, and it is started again a second after it ends.
+  `$SAO_GAMEMODE_WATCH=1` starts it again each time its files are saved.
+- **It asks, the server decides.** What it calls (`giveWeapon`, `place`, `setPose`, `setClock`, `kick`…) goes
+  through the same checks as everything else; a refusal comes back as an error. It is told who joins, leaves,
+  spawns, dies (and by whom, with what), what is said, the commands given (a line of chat that starts with a slash:
+  the gamemode's when one is attached), and where every player is ten times a second.
+- **The API is described once**, in `mp/schema/api.json`; `node mp/sdk/tools/generate.mjs` writes the types the kit
+  is built on (`mp/sdk/src/protocol.ts`), and a test holds the server to the same list.
+- **A gamemode's code runs on the server's machine with its owner's rights**: it is the owner's own program, as the
+  server is. What a gamemode sends to the players' games to draw its own interface will run in a sandbox there (not
+  written yet).
 
 ## Status
 
 Phase 2, first step. What works:
 
+- **Gamemodes** (mp/server/src/gamemode.rs, mp/sdk, mp/gamemodes): the server runs a TypeScript gamemode beside
+  itself and the test commands are now one, `freeroam`. Run with two games: the poses' bench passes with the
+  gamemode giving the jetpack and taking it off; the tick stayed at 0.1 ms.
 - **The connection** (mp/core): the handshake, encryption, refusal of replays, the reliable lane, the round trip
   and the server's clock.
 - **The server**: players join and leave, each sample a client sends is checked (docs/security.md), and each client
@@ -354,6 +387,10 @@ only the place's. Only cars were run this way: the bike and the helicopter of th
 
 Known gaps, next:
 
+- **Gamemodes, what's left.** A gamemode can't yet create vehicles or objects, freeze a player, put players in
+  worlds of their own, draw on the players' screens or keep data (a database). It learns where players are ten times
+  a second, not each tick. It isn't told of vehicles at all. When it is started again, what it had in memory is lost
+  (the players are told to it again).
 - **Movement, what's left.** Run, sprint, duck, jump, fall, a low climb, swimming (crawl, dive, under water) and
   driving a car were run. A tall wall (the hang and the pull-up) wasn't. A player getting into a vehicle is seen
   to stop for about 0.2 s between the walk to the door and the door. A remote player thrown down stays down a

@@ -1,0 +1,531 @@
+//! The gamemode's host (mp/docs/architecture.md, decisions 9 and 10): the gamemode is a program of its own, run
+//! beside the server, and never inside the tick. The server tells it what happens (events) and it tells the server
+//! what to do (calls); a slow or crashing gamemode delays itself, not the players.
+//!
+//! The two talk over the program's standard input and output, a line of JSON each way (mp/schema/api.json names
+//! every event and call; mp/sdk is the TypeScript side). What the gamemode writes that isn't such a line is its
+//! log. A call that carries a `seq` is answered with `{"reply": seq}` and, when it couldn't be done, an `error`
+//! that says why: a gamemode's author, a person or an agent, reads it.
+//!
+//! The program is Node running the gamemode's entry file (TypeScript as it is: Node strips the types). With
+//! `watch`, Node starts it again whenever one of its files changes; each start says `hello` and is told the
+//! players that are there.
+
+use std::io::{self, BufRead, BufReader, Write};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+use sao_core::proto::{
+    action, clean_chat, is_ped_model, pose_flags, Message, FULL_ARMOUR, FULL_HEALTH, MAX_WEATHER,
+    PROTOCOL_VERSION,
+};
+
+use crate::{weapon, Server, EVERYBODY};
+
+/// Every call a gamemode can make, as mp/schema/api.json names them (a test holds the two together).
+pub const CALLS: [&str; 15] = [
+    "hello",
+    "message",
+    "giveWeapon",
+    "removeWeapons",
+    "setHealth",
+    "setArmour",
+    "kill",
+    "place",
+    "setPose",
+    "setSkin",
+    "setClock",
+    "setWeather",
+    "kick",
+    "configure",
+    "log",
+];
+
+/// Every event a gamemode is told, as mp/schema/api.json names them.
+pub const EVENTS: [&str; 8] = [
+    "start",
+    "playerJoin",
+    "playerLeave",
+    "playerSpawn",
+    "playerDeath",
+    "playerChat",
+    "playerCommand",
+    "state",
+];
+
+/// The most calls taken from the gamemode in one tick: the rest wait for the next.
+const CALLS_A_TICK: usize = 2000;
+/// The gamemode is told where the players are every this many ticks (10 times a second).
+const STATE_EVERY: u64 = 3;
+/// How long after its program ended the gamemode is started again.
+const RESTART_AFTER: Duration = Duration::from_secs(1);
+
+pub struct Host {
+    entry: String,
+    watch: bool,
+    child: Child,
+    to_host: Sender<String>,
+    from_host: Receiver<String>,
+    restart_at: Option<Instant>,
+}
+
+impl Host {
+    pub fn start(entry: &str, watch: bool) -> io::Result<Self> {
+        let node = std::env::var("SAO_NODE").unwrap_or_else(|_| "node".to_string());
+        let mut command = Command::new(node);
+        command.arg("--disable-warning=ExperimentalWarning");
+        if watch {
+            command.arg("--watch").arg("--watch-preserve-output");
+        }
+        let mut child = command
+            .arg(entry)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()?;
+        let mut input = child.stdin.take().expect("piped");
+        let output = child.stdout.take().expect("piped");
+        let (to_host, lines_out) = channel::<String>();
+        let (lines_in, from_host) = channel::<String>();
+        // neither pipe is ever read or written in the tick: a thread each
+        std::thread::spawn(move || {
+            while let Ok(mut line) = lines_out.recv() {
+                line.push('\n');
+                // what else is waiting goes in the same write
+                let mut batch = line;
+                while let Ok(mut more) = lines_out.try_recv() {
+                    more.push('\n');
+                    batch.push_str(&more);
+                }
+                if input.write_all(batch.as_bytes()).is_err() || input.flush().is_err() {
+                    break;
+                }
+            }
+        });
+        std::thread::spawn(move || {
+            for line in BufReader::new(output).lines() {
+                match line {
+                    Ok(line) => {
+                        if lines_in.send(line).is_err() {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        Ok(Self {
+            entry: entry.to_string(),
+            watch,
+            child,
+            to_host,
+            from_host,
+            restart_at: None,
+        })
+    }
+
+    fn send(&self, value: Value) {
+        let _ = self.to_host.send(value.to_string());
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn number(call: &Value, key: &str) -> Result<f64, String> {
+    call.get(key)
+        .and_then(Value::as_f64)
+        .filter(|number| number.is_finite())
+        .ok_or_else(|| format!("`{key}` has to be a number"))
+}
+
+fn whole(call: &Value, key: &str, least: i64, most: i64) -> Result<i64, String> {
+    let number = number(call, key)?;
+    if number.fract() != 0.0 || number < least as f64 || number > most as f64 {
+        return Err(format!(
+            "`{key}` has to be a whole number from {least} to {most}, not {number}"
+        ));
+    }
+    Ok(number as i64)
+}
+
+fn text<'a>(call: &'a Value, key: &str) -> Result<&'a str, String> {
+    call.get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("`{key}` has to be a text"))
+}
+
+/// `[x, y, z]`, in the world.
+fn place_of(value: Option<&Value>, key: &str) -> Result<[f32; 3], String> {
+    let numbers: Vec<f64> = value
+        .and_then(Value::as_array)
+        .map(|numbers| numbers.iter().filter_map(Value::as_f64).collect())
+        .unwrap_or_default();
+    match numbers[..] {
+        [x, y, z] if [x, y, z].iter().all(|c| c.is_finite() && c.abs() < 20000.0) => {
+            Ok([x as f32, y as f32, z as f32])
+        }
+        _ => Err(format!(
+            "`{key}` has to be [x, y, z], each within 20000 of the map's middle"
+        )),
+    }
+}
+
+impl Server {
+    /// Starts the gamemode whose entry file this is. From then on a line of chat that starts with a slash is the
+    /// gamemode's to answer, not the server's test commands'.
+    pub fn attach_gamemode(&mut self, entry: &str, watch: bool) -> io::Result<()> {
+        self.gamemode = Some(Host::start(entry, watch)?);
+        Ok(())
+    }
+
+    pub fn has_gamemode(&self) -> bool {
+        self.gamemode.is_some()
+    }
+
+    fn tell_gamemode(&self, event: Value) {
+        if let Some(host) = &self.gamemode {
+            host.send(event);
+        }
+    }
+
+    pub(crate) fn gamemode_joined(&self, player_id: u16, name: &str) {
+        self.tell_gamemode(json!({"event": "playerJoin", "player": player_id, "name": name}));
+    }
+
+    pub(crate) fn gamemode_left(&self, player_id: u16, why: &str) {
+        self.tell_gamemode(json!({"event": "playerLeave", "player": player_id, "reason": why}));
+    }
+
+    pub(crate) fn gamemode_spawned(&self, player_id: u16) {
+        self.tell_gamemode(json!({"event": "playerSpawn", "player": player_id}));
+    }
+
+    pub(crate) fn gamemode_died(&self, player_id: u16, killer: u16, weapon: u8) {
+        self.tell_gamemode(
+            json!({"event": "playerDeath", "player": player_id, "killer": killer, "weapon": weapon}),
+        );
+    }
+
+    pub(crate) fn gamemode_chat(&self, player_id: u16, text: &str) {
+        self.tell_gamemode(json!({"event": "playerChat", "player": player_id, "text": text}));
+    }
+
+    pub(crate) fn gamemode_command(&self, player_id: u16, line: &str) {
+        self.tell_gamemode(json!({"event": "playerCommand", "player": player_id, "line": line}));
+    }
+
+    /// What the gamemode is told when it starts: the players that are already there.
+    fn gamemode_start(&self) -> Value {
+        let players: Vec<Value> = self
+            .players
+            .values()
+            .map(|player| json!({"id": player.id, "name": player.name, "skin": player.skin, "alive": player.alive}))
+            .collect();
+        json!({"event": "start", "protocol": PROTOCOL_VERSION, "players": players})
+    }
+
+    /// Once a tick, before the tick: the gamemode's calls are done, and it's told where the players are.
+    pub(crate) fn gamemode_step(&mut self, now: Instant) {
+        let Some(host) = self.gamemode.as_mut() else {
+            return;
+        };
+        // its program ended (it crashed, or was stopped): started again a moment later
+        if host.restart_at.is_none() {
+            if let Ok(Some(status)) = host.child.try_wait() {
+                println!("server: the gamemode ended ({status}); starting it again");
+                host.restart_at = Some(now + RESTART_AFTER);
+            }
+        }
+        if host.restart_at.is_some_and(|when| now >= when) {
+            let (entry, watch) = (host.entry.clone(), host.watch);
+            match Host::start(&entry, watch) {
+                Ok(started) => self.gamemode = Some(started),
+                Err(error) => {
+                    println!("server: the gamemode can't be started: {error}");
+                    if let Some(host) = self.gamemode.as_mut() {
+                        host.restart_at = Some(now + RESTART_AFTER * 5);
+                    }
+                }
+            }
+        }
+        let mut lines = Vec::new();
+        if let Some(host) = &self.gamemode {
+            while lines.len() < CALLS_A_TICK {
+                match host.from_host.try_recv() {
+                    Ok(line) => lines.push(line),
+                    Err(_) => break,
+                }
+            }
+        }
+        for line in lines {
+            let call: Value = match serde_json::from_str(&line) {
+                Ok(call @ Value::Object(_)) => call,
+                _ => {
+                    println!("gamemode: {line}");
+                    continue;
+                }
+            };
+            let Some(name) = call.get("call").and_then(Value::as_str) else {
+                println!("gamemode: {line}");
+                continue;
+            };
+            let done = self.gamemode_call(name, &call, now);
+            if let Err(error) = &done {
+                if self.verbose {
+                    println!("server: the gamemode's {name} refused: {error}");
+                }
+            }
+            if let Some(seq) = call.get("seq") {
+                self.tell_gamemode(match done {
+                    Ok(()) => json!({"reply": seq}),
+                    Err(error) => json!({"reply": seq, "error": error}),
+                });
+            }
+        }
+        if self.tick % STATE_EVERY == 0 && !self.players.is_empty() {
+            // [id, x, y, z, heading, health, armour, weapon, vehicle (0: on foot), alive, action]
+            let players: Vec<Value> = self
+                .players
+                .values()
+                .filter_map(|player| {
+                    player.sample.map(|(state, _, _)| {
+                        let vehicle = player.seat.map_or(0, |(vehicle, _)| vehicle);
+                        json!([
+                            player.id,
+                            state.position[0],
+                            state.position[1],
+                            state.position[2],
+                            state.heading,
+                            player.health,
+                            player.armour,
+                            state.weapon,
+                            vehicle,
+                            player.alive as u8,
+                            player.pose.0
+                        ])
+                    })
+                })
+                .collect();
+            self.tell_gamemode(
+                json!({"event": "state", "time": self.clock_ms(), "players": players}),
+            );
+        }
+    }
+
+    fn gamemode_call(&mut self, name: &str, call: &Value, now: Instant) -> Result<(), String> {
+        // the player a call is about
+        let player = |server: &mut Self| -> Result<u16, String> {
+            let id = whole(call, "player", 1, u16::MAX as i64)? as u16;
+            match server.player_by_id(id) {
+                Some(_) => Ok(id),
+                None => Err(format!("no player {id} (it left?)")),
+            }
+        };
+        match name {
+            "hello" => {
+                let start = self.gamemode_start();
+                self.tell_gamemode(start);
+                if self.verbose {
+                    println!("server: the gamemode is in");
+                }
+            }
+            "log" => println!("gamemode: {}", text(call, "text")?),
+            "message" => {
+                let to = match call.get("player") {
+                    None | Some(Value::Null) => EVERYBODY,
+                    Some(_) => player(self)?,
+                };
+                let line = clean_chat(text(call, "text")?);
+                if line.is_empty() {
+                    return Err("`text` is empty once cleaned".into());
+                }
+                self.outbox.push((
+                    to,
+                    Message::Chat {
+                        player_id: 0,
+                        text: line,
+                    },
+                ));
+            }
+            "giveWeapon" => {
+                let id = player(self)?;
+                let held = whole(call, "weapon", 0, 255)? as u8;
+                let rounds = match call.get("rounds") {
+                    None | Some(Value::Null) => 500,
+                    Some(_) => whole(call, "rounds", 1, 9999)? as u32,
+                };
+                if !self.give_weapon(id, held, rounds) {
+                    return Err(format!("{held} isn't a weapon the server knows"));
+                }
+                self.put(id, None);
+            }
+            "removeWeapons" => {
+                let id = player(self)?;
+                if let Some(player) = self.player_by_id(id) {
+                    player.weapons.clear();
+                    player.ammunition.clear();
+                }
+                self.put(id, None);
+            }
+            "setHealth" | "setArmour" => {
+                let id = player(self)?;
+                let amount = whole(call, "amount", 0, 100)? as u8;
+                if name == "setHealth" && amount == 0 {
+                    self.kill(id, 0, 0, now);
+                    return Ok(());
+                }
+                if let Some(player) = self.player_by_id(id) {
+                    if !player.alive {
+                        return Err(format!("player {id} is dead"));
+                    }
+                    if name == "setHealth" {
+                        player.health = amount.min(FULL_HEALTH);
+                    } else {
+                        player.armour = amount.min(FULL_ARMOUR);
+                    }
+                }
+                self.put(id, None);
+            }
+            "kill" => {
+                let id = player(self)?;
+                self.kill(id, 0, 0, now);
+            }
+            "place" => {
+                let id = player(self)?;
+                let position = place_of(call.get("position"), "position")?;
+                let heading = match call.get("heading") {
+                    None | Some(Value::Null) => 0.0,
+                    Some(_) => number(call, "heading")? as f32,
+                };
+                if !self.player_by_id(id).is_some_and(|player| player.alive) {
+                    return Err(format!("player {id} is dead"));
+                }
+                self.put(id, Some((position, heading)));
+            }
+            "setPose" => {
+                let id = player(self)?;
+                let what = match call.get("action") {
+                    None | Some(Value::Null) => 0,
+                    Some(_) => whole(call, "action", 0, action::PISS as i64)? as u8,
+                };
+                let library = call.get("library").and_then(Value::as_str).unwrap_or("");
+                let animation = call.get("name").and_then(Value::as_str).unwrap_or("");
+                if library.len() >= 24 || animation.len() >= 32 {
+                    return Err(
+                        "an animation's file is under 24 letters and its name under 32".into(),
+                    );
+                }
+                if library.is_empty() != animation.is_empty() {
+                    return Err("an animation is both `library` (its file) and `name`".into());
+                }
+                let mut flags = 0;
+                for (key, flag) in [
+                    ("loop", pose_flags::LOOP),
+                    ("freeze", pose_flags::FREEZE),
+                    ("moves", pose_flags::MOVES),
+                    ("upperBody", pose_flags::UPPER_BODY),
+                ] {
+                    if call.get(key).and_then(Value::as_bool).unwrap_or(false) {
+                        flags |= flag;
+                    }
+                }
+                self.set_pose(id, what, flags, library, animation);
+            }
+            "setSkin" => {
+                let id = player(self)?;
+                let skin = whole(call, "skin", 0, u16::MAX as i64)? as u16;
+                if !is_ped_model(skin) {
+                    return Err(format!("{skin} isn't one of the game's peds"));
+                }
+                if let Some(player) = self.player_by_id(id) {
+                    player.skin = skin;
+                }
+                self.outbox.push((
+                    EVERYBODY,
+                    Message::Skin {
+                        player_id: id,
+                        skin,
+                    },
+                ));
+            }
+            "setClock" => {
+                let hour = whole(call, "hour", 0, 23)? as u32;
+                let minute = match call.get("minute") {
+                    None | Some(Value::Null) => 0,
+                    Some(_) => whole(call, "minute", 0, 59)? as u32,
+                };
+                self.set_clock(hour, minute);
+            }
+            "setWeather" => {
+                let weather = whole(call, "weather", 0, MAX_WEATHER as i64)? as u8;
+                self.config.weathers = vec![weather];
+                let world = self.world();
+                self.outbox.push((EVERYBODY, world));
+            }
+            "kick" => {
+                let id = player(self)?;
+                let reason = call
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("kicked");
+                let connection = self
+                    .players
+                    .iter()
+                    .find(|(_, player)| player.id == id)
+                    .map(|(connection, _)| *connection);
+                if let Some(connection) = connection {
+                    self.remove_player(connection, reason);
+                }
+            }
+            "configure" => {
+                if let Some(points) = call.get("spawnPoints").and_then(Value::as_array) {
+                    let mut places = Vec::new();
+                    for point in points {
+                        let position = place_of(point.get("position"), "spawnPoints[].position")?;
+                        let heading =
+                            point.get("heading").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                        places.push((position, heading));
+                    }
+                    self.config.spawn_points = places;
+                }
+                if let Some(loadout) = call.get("loadout").and_then(Value::as_array) {
+                    let mut weapons = Vec::new();
+                    for entry in loadout {
+                        let held = whole(entry, "weapon", 0, 255)? as u8;
+                        if weapon(held).is_none() {
+                            return Err(format!("{held} isn't a weapon the server knows"));
+                        }
+                        let rounds = match entry.get("rounds") {
+                            None | Some(Value::Null) => 500,
+                            Some(_) => whole(entry, "rounds", 1, 9999)? as u16,
+                        };
+                        weapons.push((held, rounds));
+                    }
+                    weapons.truncate(sao_core::proto::MAX_LOADOUT);
+                    self.config.loadout = weapons;
+                }
+                if call.get("armour").is_some_and(|armour| !armour.is_null()) {
+                    self.config.armour = whole(call, "armour", 0, 100)? as u8;
+                }
+                if call.get("respawnMs").is_some_and(|delay| !delay.is_null()) {
+                    self.config.respawn_delay =
+                        Duration::from_millis(whole(call, "respawnMs", 0, 600_000)? as u64);
+                }
+            }
+            _ => {
+                return Err(format!(
+                    "no call named {name} (mp/schema/api.json lists them)"
+                ))
+            }
+        }
+        Ok(())
+    }
+}

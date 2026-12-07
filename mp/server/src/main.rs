@@ -151,6 +151,16 @@ fn main() -> ExitCode {
         }
     };
     server.verbose = true;
+    // the gamemode: its entry file, run beside the server (src/gamemode.rs); `$SAO_GAMEMODE_WATCH=1` starts it
+    // again whenever one of its files changes
+    if let Ok(entry) = std::env::var("SAO_GAMEMODE") {
+        let watch = std::env::var("SAO_GAMEMODE_WATCH").is_ok_and(|watch| watch == "1");
+        if let Err(error) = server.attach_gamemode(&entry, watch) {
+            eprintln!("server: can't start the gamemode {entry}: {error}");
+            return ExitCode::FAILURE;
+        }
+        println!("server: gamemode {entry}");
+    }
     println!(
         "server: listening on {address} (udp), protocol {}",
         sao_core::proto::PROTOCOL_VERSION
