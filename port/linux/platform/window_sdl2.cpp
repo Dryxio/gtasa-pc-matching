@@ -1102,6 +1102,10 @@ void PortWindowWarpMouse(int x, int y)
         heldY = y;
         return;
     }
+    // a window that isn't typed into leaves the cursor alone: a multiplayer game goes on while it's away, and its
+    // play would pull the cursor back to it every frame
+    if (!(SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS))
+        return;
     SDL_WarpMouseInWindow(window, x, y);
 }
 
