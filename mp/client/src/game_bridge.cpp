@@ -2049,20 +2049,22 @@ int MpGameVehicleCreate(uint16_t modelNumber, const MpVehicleState *state)
 
 // Closes a share of the gap to where its own game has it: its place and its orientation, and how it moves and
 // turns, so that what's left to close doesn't grow back.
-int MpGameVehicleUpdate(int handle, const MpVehicleState *state)
+int MpGameVehicleUpdate(int handle, const MpVehicleState *state, float strength)
 {
     CVehicle *vehicle = VehicleAt(handle);
     if (vehicle == NULL)
         return 0;
     ShowDamage(handle, vehicle, state, false);
     ShowDetails(handle, vehicle, state);
+    if (strength <= 0.0f)
+        return 1;
     CVector target(state->position[0], state->position[1], state->position[2]);
     CVector gap = target - vehicle->GetPosition();
     if (gap.Magnitude() > kVehicleJumpDistance) {
         PlaceVehicle(vehicle, state);
         return 1;
     }
-    float share = kCorrectionRate * CTimer::GetTimeStep() / kStepsPerSecond;
+    float share = strength * kCorrectionRate * CTimer::GetTimeStep() / kStepsPerSecond;
     if (share > 1.0f)
         share = 1.0f;
 
@@ -2082,6 +2084,46 @@ int MpGameVehicleUpdate(int handle, const MpVehicleState *state)
     vehicle->SetMoveSpeed(vehicle->GetMoveSpeed() + (moving - vehicle->GetMoveSpeed()) * share);
     vehicle->SetTurnSpeed(vehicle->GetTurnSpeed() + (turning - vehicle->GetTurnSpeed()) * share);
     return 1;
+}
+
+// The game keeps, for each thing that moves, the hardest blow of its last step and what gave it
+// (CPhysical::SetDamagedPieceRecord): the impulse, which over the mass is the change of speed.
+float MpGameVehicleImpact(int handle, int *otherHandle)
+{
+    *otherHandle = -1;
+    CVehicle *vehicle = VehicleAt(handle);
+    if (vehicle == NULL || vehicle->GetDamageEntity() == NULL || vehicle->GetMass() <= 0.0f)
+        return 0.0f;
+    CEntity *other = vehicle->GetDamageEntity();
+    if (other->GetIsTypeVehicle())
+        *otherHandle = CPools::GetVehiclePool().GetIndex((CVehicle *)other);
+    else if (other->GetIsTypePed())
+        return 0.0f;  // a ped doesn't stop a car
+    return vehicle->GetDamageImpulseMagnitude() / vehicle->GetMass() * kStepsPerSecond;
+}
+
+// The game's own way of having one thing go through another (CPhysical::m_pNOCollisionVehicle, which
+// CVehicle::SpecialEntityPreCollisionStuff reads for both of the two).
+void MpGameVehiclePass(int handle, int through)
+{
+    CVehicle *vehicle = VehicleAt(handle);
+    if (vehicle != NULL)
+        vehicle->m_pNOCollisionVehicle = through >= 0 ? VehicleAt(through) : NULL;
+}
+
+// The game steps what moves in the order of its list of moving things, newest first, and the order counts: of
+// two cars that crash, the one stepped first turns more (the first pass has the blow's torque, the next ones
+// don't: CWorld::Process). Each game makes its own car before it makes the others', so the same crash went two
+// ways in two games. The world's vehicles are put in the list in one order for every game: the server's ids'.
+void MpGameVehicleOrder(const int *handles, int count)
+{
+    for (int i = count - 1; i >= 0; i--) {
+        CVehicle *vehicle = VehicleAt(handles[i]);
+        if (vehicle == NULL || vehicle->m_pMovingListNode == NULL)
+            continue;  // at rest: the game puts it back in the list when it moves
+        vehicle->RemoveFromMovingList();
+        vehicle->AddToMovingList();  // at the head: the last put there is the first stepped
+    }
 }
 
 int MpGameVehicleGap(int handle, const MpVehicleState *state, float *gap)
@@ -3407,6 +3449,33 @@ int MpGameTestCommand(const char *line)
             ped->SetDesiredHeading(heading);
         }
         TheCamera.SetCameraDirectlyBehindForFollowPed_CamOnAString();
+        return 1;
+    }
+    float metres;
+    if (sscanf(line, "towall %f %f %f %f %f", &x, &y, &z, &heading, &metres) == 5) {
+        // the first wall met from that place going that way: the player, or its vehicle, is put that many metres
+        // before it and facing it. Two games given the same place and way are on one line to the same wall.
+        CVector way(-CMaths::Sin(heading), CMaths::Cos(heading), 0.0f);
+        CVector from(x, y, z);
+        CColPoint hit;
+        CEntity *wall = NULL;
+        if (!CWorld::ProcessLineOfSight(from, from + way * 400.0f, hit, wall, true, false, false, false, false, false,
+                                        false, false) ||
+            CMaths::Abs(hit.GetNormal().z) > 0.3f) {
+            fprintf(stderr, "mp: towall: no wall that way\n");
+            return 0;
+        }
+        CVector place = hit.GetPosition() - way * metres;
+        fprintf(stderr, "mp: towall: wall at %.1f %.1f %.1f, put at %.1f %.1f\n", hit.GetPosition().x,
+                hit.GetPosition().y, hit.GetPosition().z, place.x, place.y);
+        CVehicle *vehicle = ped->m_nPedFlags.bInVehicle ? ped->m_pMyVehicle : NULL;
+        if (vehicle != NULL) {
+            vehicle->Teleport(place, false);
+            vehicle->SetHeading(heading);
+        } else {
+            ped->Teleport(place, false);
+            ped->SetHeading(heading);
+        }
         return 1;
     }
     if (strcmp(line, "ride") == 0)  // the passenger's key

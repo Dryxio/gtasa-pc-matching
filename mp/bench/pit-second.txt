@@ -1,0 +1,11 @@
+# The car of pit-first.txt that is chased: it sets off a moment later and holds less throttle, so it is caught.
+2.0  car 411
+3.0  warp 1606 -2494 13.6 4.71
+6.3  mark accelerate
+6.3  pad ButtonCross 255
+8.3  pad ButtonCross 110
+10.6 pad ButtonCross 0
+10.6 mark brake
+10.6 pad ButtonSquare 255
+12.4 pad ButtonSquare 0
+14.0 quit

@@ -1,0 +1,10 @@
+# A car pushes another, slowly, from behind: the one in front has its driver's hands off. Run it with
+# push-second.txt and
+#   --spawn "1600,-2494,13.6,4.71;1612,-2494,13.6,4.71"
+2.0  car 560
+3.0  warp 1600 -2494 13.6 4.71
+6.0  mark push
+6.0  pad ButtonCross 90
+14.0 pad ButtonCross 0
+14.0 mark after
+17.0 quit

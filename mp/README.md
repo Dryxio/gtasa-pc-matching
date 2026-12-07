@@ -148,6 +148,13 @@ with `passenger-rider.txt`, `fight-first.txt` with `fight-second.txt`, `damage-o
 (a car smashed, mended, set burning and blown up with `smash`, `mend`, `carhealth <n>` and `blowup`; the bench
 prints each vehicle's health and parts as the game that has it and the games that show it last said them).
 
+When two vehicles of two games came within 7 m of each other the bench prints a `== contacts` part: how far the
+two games disagree on where one car is from the other at the same moment ("apart": zero when both players see
+the same crash), how far each game shows the other's car from where its own game has it ("ghost"), and how long
+that takes to be under 25 cm again. `towall <x> <y> <z> <heading> <metres>` puts the player's vehicle that many
+metres before the first wall met from that place going that way, facing it: two games given the same line stand
+on it.
+
 `--spawn "x,y,z,heading;..."` and `--loadout "weapon:ammunition,..."` are the server's `$SAO_SPAWN` and
 `$SAO_LOADOUT`: where it puts players, each in turn, and the weapons it gives them (`--armour <n>` is
 `$SAO_ARMOUR`). The fight scripts need both
@@ -222,6 +229,16 @@ Phase 2, first step. What works:
   accelerator, brake, handbrake) go on the remote player's pad, so the game drives the vehicle as it drives the
   local player's. Getting in and out are the game's own tasks on the remote player, so they're animated: the walk
   to the door, the door, the seat.
+
+- **Two players' cars that touch.** Each game simulates its own car against the other's as it shows it, so a
+  crash is two crashes, one in each game, and three things make them the same one. The game steps the things that
+  move in the order it made them, and of two cars that crash the one stepped first turns more: each game made
+  its own car first, so the same crash went two ways; the world's vehicles are now stepped in the order of the
+  server's ids in every game. From a blow with a car this game simulates, the other's car is left to this game's
+  physics, which has just crashed it as its own game is doing, until that game's samples show the blow: before,
+  it was pulled on to where it would have been without the crash, through this game's car. And a car shown
+  more than 1.5 m from where its own game has it goes through this game's car on its way back instead of
+  shoving it, a shove its player never gave. A car that spins isn't taken to follow its nose any more.
 
 - **A vehicle's damage** goes with where it is, from the game that simulates it: its health (what it has left
   before it burns and blows up, 1000 when new) and, apart from it, the state of its parts as the game's damage
@@ -323,6 +340,24 @@ Measured the same way with the bench (2026-12-07), headless:
 | `knife-*` | a knife, the lock-on from behind, the blow | asked, checked, played in both games; the death is the killer's (weapon 4) |
 | `parachute-*` (with `$SAO_COMMANDS=1`) | 200 m up with a parachute: the fall at 30 m/s, the opening, a turn, a brake, the landing | the same animations in the other game, in the same order; 5 cm off its path, 90 ms behind |
 
+Two cars of two games that touch (2026-12-07, headless, each run three times; the bench's `== contacts`). "Apart"
+is how far the two games disagree on where one car is from the other, "ghost" how far a game shows the other's
+car from where its own game has it, both at their worst during the contact and the 1.5 s after:
+
+| Script (each script's first lines say its `--spawn`) | What happens | No delay: apart, ghost | 100 ms, 20 ms, 2% | 200 ms, 50 ms, 5% |
+|---|---|---|---|---|
+| `crash-*` | two Infernus head-on, 95 km/h each | 0.5 to 1.0 m, 0.3 to 0.8 m | 0.6 to 3.8 m, 0.4 to 2.7 m | 1.3 to 2.4 m, 1.0 to 2.4 m |
+| `side-*` | a Sultan at 90 km/h into the side of one standing across its way | 0.3 to 0.4 m, 0.3 m | 0.5 to 0.7 m, 0.6 m | 1.1 to 1.6 m, 1.9 m (6 m in one run of three) |
+| `pit-*` | a chase's PIT at 150 km/h: caught up from a lane to the left, a turn into the rear wing | 0.1 to 0.5 m, 0.3 to 1.1 m | 1.7 m, 0.9 m | 2.8 to 3.2 m, 2.5 m |
+| `push-*` | a Sultan pushes another from behind for 8 s, 25 km/h | 0.1 to 0.3 m, 0.3 m | 0.3 m, 0.35 m | 0.6 to 1.4 m, 1.7 m |
+| `pin-*` | a Sultan drives another 9 m into a wall and holds it there | 0.25 to 0.6 m, 0.5 m | 0.9 to 1.1 m, 1.0 m | 1.6 to 1.9 m, 1.8 m |
+
+Before (the same runs at 100 ms, 20 ms, 2%), the other's car was shown 2 to 4 m from its place in a crash, a
+side hit or against the wall, going on into this game's car for the 150 ms the news of the crash took, and it
+turned up to three times as much as in its own game (a quarter turn for 36 degrees). What the pit's and the
+push's numbers have left at 200 ms is the usual gap of a car shown over that network, braking or turning, not
+the contact's.
+
 With a bad network (2026-12-07), a car another game drives to 180 km/h (`driving-*`), as the watcher's game
 showed it against where the driver's game had it at that moment:
 
@@ -375,8 +410,15 @@ Known gaps, next:
   see the same cars around them. That is the NPCs' step.
 - **A vehicle stays the world's** until the game that simulates it deletes it, or its player registers a ninth:
   nothing else removes one yet, and a server restart loses them all.
-- **Two vehicles of different games that touch** each follow their own game: the collision is each side's own
-  guess. Not looked at.
+- **Two players' cars that touch, what's left.** A head-on crash at 190 km/h between them doesn't always go the
+  same way in both games (one run in three at 100 ms: the cars shown 2 to 4 m apart for a second, then the
+  same again): the bench's games draw 30 frames a second, a frame is 1.8 m at that speed, and what the game's
+  crash does depends on how deep the cars are in each other when it finds them. Having one game decide a
+  crash for both cars, checked by the server, would end that; not done. Of two cars that crash the one with
+  the lower id turns more: the game's own unevenness, now the same in every game, not yet taken out. A car
+  another game drives that hits a wall or a post goes on for the 150 to 250 ms the news takes (2 m at
+  150 km/h), and one that hits a car of this game's own traffic, which its game doesn't have, is pulled through
+  it. Only cars were run: no bike, no lorry, nothing with a trailer, and no third car in the crash.
 - **In the engine, a remote driver's vehicle is "the player's vehicle"** (`STATUS_PLAYER`), and that code hasn't
   been gone through either: the two-wheels counter, the stats, the radio and the drive-by read the local player.
 - **A jump of the player's place** (a script's `warp`, the game's own after the intro) is refused by the server as

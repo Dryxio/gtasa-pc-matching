@@ -22,10 +22,20 @@ int MpGameVehicleRead(int vehicle, MpVehicleState *state, uint16_t *model);
 // Makes a vehicle another game simulates and returns its handle, or -1 if it can't be made (a model that isn't a
 // vehicle's, no room left): ask again later.
 int MpGameVehicleCreate(uint16_t model, const MpVehicleState *state);
-// Closes a share of the gap to state: for a vehicle another game simulates, every frame.
-int MpGameVehicleUpdate(int vehicle, const MpVehicleState *state);
+// Closes a share of the gap to state: for a vehicle another game simulates, every frame. strength scales that
+// share, from 0 (its damage and details only: where it is is left to this game's physics) to 1.
+int MpGameVehicleUpdate(int vehicle, const MpVehicleState *state, float strength);
+// What a vehicle another game simulates ran into in this game's last step: how much the blow changed its speed, in
+// metres a second (0 for none), and the vehicle it was, or -1 for anything else.
+float MpGameVehicleImpact(int vehicle, int *other);
+// A vehicle another game simulates goes through that vehicle of this game's without touching it, or (-1) touches
+// everything again.
+void MpGameVehiclePass(int vehicle, int through);
 // Whether this game simulates it (1) or another does (0): nothing here damages another game's vehicle.
 void MpGameVehicleSetOwned(int vehicle, int owned);
+// The order the game steps the world's vehicles in: as given, which is by the server's ids in every game, so that
+// two that crash are stepped in the same order everywhere.
+void MpGameVehicleOrder(const int *vehicles, int count);
 // How far it is, on the ground, from state's position.
 int MpGameVehicleGap(int vehicle, const MpVehicleState *state, float *gap);
 // Takes it out of the game, whoever is in it put out first.
@@ -144,6 +154,8 @@ void MpGameSkipCutscene(void);
 //   pad <CControllerState's field> <value>   holds the local pad's field at the value, over the keyboard's
 //   pad release                              lets every field go
 //   warp <x> <y> <z> <heading>               puts the player, or the vehicle it's in, there, the camera behind it
+//   towall <x> <y> <z> <heading> <metres>    puts it that far before the first wall met from there going that way,
+//                                            facing it
 //   shot <name>                              the next frame drawn, to <run's folder>/<player>-<name>.ppm (nothing
 //                                            with no window)
 //   car <model>                              makes the vehicle in front of the player and sits the player in it
