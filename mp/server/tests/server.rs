@@ -1090,6 +1090,41 @@ fn a_gun_hits_as_fast_as_it_fires_and_as_long_as_it_has_ammunition() {
     assert_eq!(stats.hits + stats.hits_refused, 40);
 }
 
+/// From a vehicle's seat only the guns held in one hand hit.
+#[test]
+fn from_a_seat_only_some_guns_hit() {
+    let (server, mut a, mut b) = with_two_armed(Config::default());
+    let target = b.player_id().unwrap();
+    a.register_vehicle(5, 411, vehicle_at(1.0, 0.0));
+    let vehicle_id = loop {
+        if let VehicleEvent::Registered {
+            token: 5,
+            vehicle_id,
+        } = next_event(&mut [&mut a, &mut b], 0)
+        {
+            break vehicle_id;
+        }
+    };
+    // an M4 from the seat, then a pistol
+    a.set_state(PlayerState {
+        weapon: 31,
+        ..sat_in(vehicle_id, 0, 1.0, 0.0)
+    });
+    pump(&mut [&mut a, &mut b], Duration::from_millis(300), |_| false);
+    a.hit(target, 31);
+    assert_eq!(settle(&mut a, &mut b), (100, 0));
+    a.set_state(PlayerState {
+        weapon: 22,
+        ..sat_in(vehicle_id, 0, 1.0, 0.0)
+    });
+    pump(&mut [&mut a, &mut b], Duration::from_millis(300), |_| false);
+    a.hit(target, 22);
+    assert_eq!(settle(&mut a, &mut b), (75, 0));
+    let stats = server.stop();
+    assert_eq!((stats.hits, stats.hits_refused), (1, 1));
+    assert_eq!(stats.violations(), 0);
+}
+
 fn next_projectile(clients: &mut [&mut Client], of: usize) -> Option<(u16, u8, [f32; 3])> {
     let started = Instant::now();
     while started.elapsed() < Duration::from_millis(600) {

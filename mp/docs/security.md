@@ -69,7 +69,7 @@ some left, and says it starts within 15 m of where the server has it, no faster 
 only for a while after its player threw something (15 s; for satchel charges, after the detonator), and still
 counts if what it threw killed it meanwhile. A detonator with no charge laid does nothing. Where a grenade went
 off is its thrower's game's to say (the others set theirs off there), within that window and the weapon's range
-of its player.
+of its player. From a vehicle's seat only the guns that can be fired from one hit (pistols and submachine guns).
 
 Left to each player's own game, so trusted from the victim and credited to nobody: fire, gas and paint, falls,
 crashes, drowning. Not checked yet: where the target was when the shot was fired (the second of history), where

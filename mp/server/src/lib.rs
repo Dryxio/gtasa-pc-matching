@@ -67,6 +67,8 @@ pub struct Config {
     pub max_hits_per_second: u32,
     /// how much further than its gun's range a shooter may be from what it hit: the two have moved since
     pub hit_slack: f32,
+    /// the guns a player can fire from a vehicle's seat
+    pub seat_weapons: Vec<u8>,
     /// the same for fists and blades, whose reach is an arm's
     pub melee_slack: f32,
     /// the most things a client may throw or launch a second
@@ -102,6 +104,8 @@ impl Default for Config {
             armour: 0,
             max_hits_per_second: 150,
             hit_slack: 20.0,
+            // pistols and submachine guns: held in one hand
+            seat_weapons: vec![22, 23, 24, 28, 29, 32],
             melee_slack: 4.0,
             // each can be told twice: thrown, and gone off
             max_projectiles_per_second: 8,
@@ -1320,13 +1324,17 @@ impl Server {
             Kind::Melee => self.config.melee_slack,
             Kind::Bullet | Kind::Blast => self.config.hit_slack,
         };
+        let seat_weapons = self.config.seat_weapons.clone();
         let from = self.player_by_id(shooter).and_then(|player| {
             let blast = known.kind == Kind::Blast;
             let can = (!blast || player.blast_until.map_or(false, |until| now <= until))
                 && player.take_fire(known.rate, now)
                 && (known.hits_a_round == 0 || player.take_ammunition(weapon));
             let state = player.sample.map(|(state, _, _)| state)?;
-            can.then_some(state.position)
+            // from a seat, with the guns that can be fired from one
+            let seated = state.flags & state_flags::VEHICLE != 0;
+            let fits = !seated || known.kind != Kind::Bullet || seat_weapons.contains(&weapon);
+            (can && fits).then_some(state.position)
         });
         let reach = known.range + slack;
         let Some(victim) = self.player_by_id(target) else {

@@ -1,0 +1,24 @@
+# The passenger of lean-driver.txt: sits beside the driver, and holding its aim (the pad's R1) leans out of its
+# window with a submachine gun, fires (circle) at the player 6 m away on its side until it is dead, and leans back
+# in. Then it aims to the other side, over the roof, and fires there.
+0.2  warp 1603 -2488 14.0 3.14
+18.0 passenger
+21.0 weapon 28
+22.0 mark lean out
+22.0 look 1601 -2500 14.2
+22.0 pad RightShoulder1 255
+24.0 mark fire
+24.0 pad ButtonCircle 255
+28.0 pad ButtonCircle 0
+28.5 mark lean in
+28.5 pad RightShoulder1 0
+31.0 mark over the roof
+31.0 look 1600 -2484 14.2
+31.0 pad RightShoulder1 255
+33.0 pad ButtonCircle 255
+35.0 pad ButtonCircle 0
+35.5 pad RightShoulder1 0
+38.0 mark get out
+38.0 pad ButtonTriangle 255
+38.2 pad ButtonTriangle 0
+42.0 quit

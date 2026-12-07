@@ -5792,6 +5792,17 @@ bool CTaskComplexKillPedOnFootArmed::LineOfSightClearForAttack(CPed *pPed)
     }
 }
 
+#if defined(GTA_MP)
+// On a server a player leaning out of a vehicle to shoot: a remote player's aims at the place its own game says, not
+// by this game's camera, and either leans back in when it stops aiming (mp/client/src/game_bridge.cpp)
+bool MpGameLeanAim(CPed *pPed, CVector *pTarget);
+bool MpGameLeanEnds(CPed *pPed);
+static bool MpIsRemote(CPed *pPed)
+{
+    return pPed->IsPlayer() && ((CPlayerPed *)pPed)->IsRemote();
+}
+#endif
+
 CTaskSimpleGangDriveBy::CTaskSimpleGangDriveBy(CEntity *pTargetEntity, const CVector *pVecTarget, float fAbortRange,
                                                int8 FrequencyPercentage, int8 nDrivebyStyle, bool bSeatRHS)
     : CTaskSimple(),
@@ -5937,7 +5948,12 @@ bool CTaskSimpleGangDriveBy::ProcessPed(CPed *pPed)
             }
             m_nRequiredAnimGroup = ANIM_GANG_DRIVEBY;
         }
+#if defined(GTA_MP)
+        // a player in a seat has put its gun away
+        if (pPed->m_pWeaponClump == NULL)
+#else
         if (!pPed->IsPlayer() && pPed->m_pWeaponClump == NULL)
+#endif
             pPed->AddWeaponModel(
                 CWeaponInfo::GetWeaponInfo(pPed->GetWeapon()->GetWeaponType(), WEAPONSKILL_STD)->GetModelId());
     }
@@ -6027,6 +6043,10 @@ bool CTaskSimpleGangDriveBy::ProcessPed(CPed *pPed)
             m_nNextCommand = GCOMMAND_FIRE;
         else
             m_nNextCommand = GCOMMAND_AIM;
+#if defined(GTA_MP)
+        if (MpGameLeanEnds(pPed))
+            m_nNextCommand = GCOMMAND_END_NOW;
+#endif
     }
     else if (m_nNextCommand == GCOMMAND_NONE)
     {
@@ -6246,13 +6266,27 @@ void CTaskSimpleGangDriveBy::LookForTarget(CPed *pPed)
 
 void CTaskSimpleGangDriveBy::PlayerTarget(CPed *pPed)
 {
+#if defined(GTA_MP)
+    CVector vecMpTarget;
+    const bool bMpRemote = MpGameLeanAim(pPed, &vecMpTarget);
+    if (bMpRemote)
+        m_vecCoords = vecMpTarget;
+    if (bMpRemote || TheCamera.Cams[TheCamera.ActiveCam].Mode == CCam::MODE_AIMWEAPON_FROMCAR ||
+        TheCamera.Cams[TheCamera.ActiveCam].Mode == CCam::MODE_TWOPLAYER_IN_CAR_AND_SHOOTING)
+#else
     if (TheCamera.Cams[TheCamera.ActiveCam].Mode == CCam::MODE_AIMWEAPON_FROMCAR ||
         TheCamera.Cams[TheCamera.ActiveCam].Mode == CCam::MODE_TWOPLAYER_IN_CAR_AND_SHOOTING)
+#endif
     {
         m_bInRangeToShoot = true;
         m_bInWeaponRange = true;
         int8 nChosenFireDirection = -1;
         CVector vecFront = TheCamera.Cams[TheCamera.ActiveCam].Front;
+#if defined(GTA_MP)
+        if (bMpRemote)
+            vecFront = vecMpTarget - pPed->GetPosition();
+        else
+#endif
         if (TheCamera.Cams[TheCamera.ActiveCam].Mode == CCam::MODE_TWOPLAYER_IN_CAR_AND_SHOOTING)
             TheCamera.Cams[TheCamera.ActiveCam].Get_TwoPlayer_AimVector(vecFront);
         float fCameraAngle = CMaths::ATan2(-vecFront.x, vecFront.y);
@@ -6298,7 +6332,11 @@ void CTaskSimpleGangDriveBy::PlayerTarget(CPed *pPed)
         m_bInRangeToShoot = false;
         m_bInWeaponRange = true;
     }
+#if defined(GTA_MP)
+    if (!bMpRemote && !CGameLogic::IsCoopGameGoingOn())
+#else
     if (!CGameLogic::IsCoopGameGoingOn())
+#endif
         TheCamera.SetNewPlayerWeaponMode(CCam::MODE_AIMWEAPON_FROMCAR, 0, 0);
     if (pPed->GetPlayerData())
         pPed->GetPlayerData()->m_bFreeAiming = true;
@@ -6372,7 +6410,11 @@ void CTaskSimpleGangDriveBy::FireGun(CPed *pPed)
     float fOffset, fSideFrac;
     CVector vecShot, vecOffset;
     vecOffset = vec - pPed->m_pMyVehicle->GetPosition();
+#if defined(GTA_MP)
+    if (pPed->IsPlayer() && !MpIsRemote(pPed))
+#else
     if (pPed->IsPlayer())
+#endif
     {
         float fRange = ATTACK_CAM_TARGET_RANGE;
         if (TheCamera.Cams[TheCamera.ActiveCam].Mode == CCam::MODE_TWOPLAYER_IN_CAR_AND_SHOOTING)
@@ -6466,7 +6508,11 @@ void CTaskSimpleGangDriveBy::AimGun(CPed *pPed)
 {
     pPed->m_ik.ClearFlag(PEDIK_USE_ARM);
     CVector vecAimAt(0.0f, 0.0f, 0.0f);
+#if defined(GTA_MP)
+    if (pPed->IsPlayer() && !MpIsRemote(pPed))
+#else
     if (pPed->IsPlayer())
+#endif
     {
         float fRange = ATTACK_CAM_TARGET_RANGE;
         if (TheCamera.Cams[TheCamera.ActiveCam].Mode == CCam::MODE_TWOPLAYER_IN_CAR_AND_SHOOTING)

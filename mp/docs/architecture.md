@@ -257,4 +257,6 @@ is one. Its blast is claimed by the thrower's game, as the weapon thrown, and th
 their games without hurting them there. A grenade's bounces differ a little from game to game (0.5 to 2 m by
 the time it goes off), so the thrower's game says where it went off (`Blast`) and the others', which hold theirs
 until told, set it off there. A driver shooting from the wheel is the game's `CVehicle::DoDriveByShootings`,
-given the side and the fire its own game had instead of this game's camera's. Fire is not claimed: a burning player's own game lowers its health.
+given the side and the fire its own game had instead of this game's camera's. A passenger leaning out is the
+game's `CTaskSimpleGangDriveBy`, started when it aims and ended when it stops; its state says it aims and where,
+as on foot, and the remote passenger's task is aimed at that place. Fire is not claimed: a burning player's own game lowers its health.

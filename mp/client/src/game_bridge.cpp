@@ -407,6 +407,76 @@ void MpGameDriveByHook(CPlayerPed *ped, bool *left, bool *right, bool *fire)
     }
 }
 
+// The guns fired from a passenger's seat, leaning out: held in one hand (the server's Config::seat_weapons).
+static bool IsLeanWeapon(int weapon)
+{
+    return weapon == WEAPONTYPE_PISTOL || weapon == WEAPONTYPE_PISTOL_SILENCED ||
+           weapon == WEAPONTYPE_DESERT_EAGLE || weapon == WEAPONTYPE_MICRO_UZI || weapon == WEAPONTYPE_MP5 ||
+           weapon == WEAPONTYPE_TEC9;
+}
+
+// each remote player leaning out of its seat to shoot, and the place it aims at, as its own game said
+static bool remoteLean[WORLD_MAX_PLAYERS];
+static CVector remoteLeanTarget[WORLD_MAX_PLAYERS];
+// when each player's leaning out was last asked for, as the game takes a frame or two to start it
+static uint32 leanAsked[WORLD_MAX_PLAYERS];
+
+static bool Leans(CPlayerPed *ped)
+{
+    if (ped->IsRemote())
+        return remoteLean[ped->GetPadNumber()];
+    CPad *pad = ped->GetPadFromPlayer();
+    return ped == FindPlayerPed() && pad != NULL && pad->GetTarget() &&
+           IsLeanWeapon(ped->GetWeapon()->GetWeaponType()) && ped->GetWeapon()->m_nAmmoTotal > 0;
+}
+
+// In a seat a player's gun is put away, unless it's the one fired from the wheel (CPed::
+// RemoveWeaponWhenEnteringVehicle); leaning out brings it out, and here it's put away again.
+static void PutSeatedGunAway(CPlayerPed *ped)
+{
+    if (ped->m_pWeaponClump == NULL)
+        return;
+    CWeaponInfo *info = CWeaponInfo::GetWeaponInfo(ped->GetWeapon()->GetWeaponType(), WEAPONSKILL_STD);
+    if (info->m_nWeaponSlot == WEAPONSLOT_TYPE_SMG ||
+        ped->GetPedIntelligence()->FindTaskActiveByType(CTaskTypes::TASK_SIMPLE_GANG_DRIVEBY) != NULL)
+        return;
+    ped->RemoveWeaponModel(info->GetModelId());
+}
+
+// Called by CTaskSimpleCarDrive::ProcessPed for a player in a passenger's seat: whether it starts leaning out to
+// shoot (the game's CTaskSimpleGangDriveBy). The local player does when it aims, a remote player when its own
+// game says it does.
+bool MpGameLeanStarts(CPed *ped)
+{
+    if (!online || !ped->IsPlayer() || ped->m_pMyVehicle == NULL || ped->m_pMyVehicle->pDriver == ped ||
+        !ped->m_pMyVehicle->CanPedLeanOut(ped) || IsDying(ped))
+        return false;
+    CPlayerPed *player = (CPlayerPed *)ped;
+    int slot = player->GetPadNumber();
+    if (!Leans(player) || ped->GetPedIntelligence()->FindTaskActiveByType(CTaskTypes::TASK_SIMPLE_GANG_DRIVEBY) != NULL)
+        return false;
+    uint32 now = CTimer::GetTimeInMilliseconds();
+    if (leanAsked[slot] != 0 && now - leanAsked[slot] < 300)
+        return false;
+    leanAsked[slot] = now != 0 ? now : 1;
+    return true;
+}
+
+// Called by CTaskSimpleGangDriveBy::ProcessPed for a player: whether it leans back in.
+bool MpGameLeanEnds(CPed *ped)
+{
+    return online && ped->IsPlayer() && !Leans((CPlayerPed *)ped);
+}
+
+// Called by CTaskSimpleGangDriveBy for a player: a remote player's aims at the place its own game says.
+bool MpGameLeanAim(CPed *ped, CVector *target)
+{
+    if (!online || !ped->IsPlayer() || !((CPlayerPed *)ped)->IsRemote())
+        return false;
+    *target = remoteLeanTarget[((CPlayerPed *)ped)->GetPadNumber()];
+    return true;
+}
+
 // Sets off the satchel charges this player laid, as CProjectileInfo::RemoveDetonatorProjectiles does everybody's.
 static void Detonate(CEntity *owner)
 {
@@ -763,6 +833,23 @@ int MpGameLocalPlayer(MpPlayerState *state, int *vehicleHandle)
             if (driveByRight)
                 state->flags |= MP_STATE_LOOK_RIGHT;
             if (driveByFire && ped->GetWeapon()->m_nAmmoTotal > 0)
+                state->flags |= MP_STATE_FIRING;
+        }
+        PutSeatedGunAway(ped);
+        // leaning out of a passenger's seat to shoot: where it aims, and whether it fires
+        if (vehicle->pDriver != ped && Leans(ped) &&
+            ped->GetPedIntelligence()->FindTaskActiveByType(CTaskTypes::TASK_SIMPLE_GANG_DRIVEBY) != NULL) {
+            CVector start, target;
+            float range = CWeaponInfo::GetWeaponInfo(ped->GetWeapon()->GetWeaponType(), WEAPONSKILL_STD)
+                              ->GetWeaponRange();
+            TheCamera.Find3rdPersonCamTargetVector(range, ped->GetPosition() + CVector(0.0f, 0.0f, ATTACK_GUN_HEIGHT),
+                                                   start, target);
+            state->flags |= MP_STATE_AIMING;
+            state->aim[0] = target.x;
+            state->aim[1] = target.y;
+            state->aim[2] = target.z;
+            CPad *pad = ped->GetPadFromPlayer();
+            if (pad != NULL && pad->GetWeapon(ped))
                 state->flags |= MP_STATE_FIRING;
         }
         // getting out: said from the moment it starts, as the game only has the player out of the vehicle when
@@ -1410,6 +1497,7 @@ static void SetStage(int slot, RemoteStage stage, int vehicleHandle, int seat)
 // player is on foot and to be moved as such.
 static bool UpdateSeat(int slot, CPlayerPed *ped, const MpPlayerState *state, int vehicleHandle)
 {
+    remoteLean[slot] = false;
     uint32 now = CTimer::GetTimeInMilliseconds();
     CVehicle *vehicle = VehicleAt(vehicleHandle);
     bool sat = ped->m_nPedFlags.bInVehicle && ped->m_pMyVehicle != NULL;
@@ -1456,9 +1544,13 @@ static bool UpdateSeat(int slot, CPlayerPed *ped, const MpPlayerState *state, in
         if (remoteStage[slot] != STAGE_SEATED || remoteVehicle[slot] != vehicleHandle)
             SetStage(slot, STAGE_SEATED, vehicleHandle, seat);
         remoteDriveBy[slot] = 0;
+        // what it shoots with from its seat
+        SetWeapon(ped, state);
+        if (there)
+            PutSeatedGunAway(ped);
+        remoteLean[slot] = seat != 0 && (state->flags & MP_STATE_AIMING) && IsLeanWeapon(state->weapon);
+        remoteLeanTarget[slot] = CVector(state->aim[0], state->aim[1], state->aim[2]);
         if (seat == 0) {
-            // what it shoots with from the wheel, and whether it does
-            SetWeapon(ped, state);
             remoteDriveBy[slot] = state->flags & (MP_STATE_LOOK_LEFT | MP_STATE_LOOK_RIGHT | MP_STATE_FIRING);
             SetDrivingCommands(slot, vehicle, state);
             // nobody in this game takes the wheel from it: the seat is the server's to give
@@ -1466,6 +1558,9 @@ static bool UpdateSeat(int slot, CPlayerPed *ped, const MpPlayerState *state, in
         } else {
             pad->OldState = pad->NewState;
             pad->NewState.Clear();
+            // leaning out, its fire is the pad's circle, as CTaskSimpleGangDriveBy reads it
+            if (remoteLean[slot] && (state->flags & MP_STATE_FIRING))
+                pad->NewState.ButtonCircle = kButtonDown;
         }
         return false;
     }
@@ -1708,7 +1803,7 @@ static CVector lookPlace;
 static void TurnCamera(CPlayerPed *ped)
 {
     CCam &cam = TheCamera.Cams[0];
-    if (!lookHeld || cam.Mode != CCam::MODE_AIMWEAPON)
+    if (!lookHeld || (cam.Mode != CCam::MODE_AIMWEAPON && cam.Mode != CCam::MODE_AIMWEAPON_FROMCAR))
         return;
     if (lookAtPlayer) {
         float nearest = 1.0e9f;

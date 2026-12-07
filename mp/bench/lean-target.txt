@@ -1,0 +1,3 @@
+# The target of lean-rider.txt: stands 6 m from the car, on the passenger's side.
+0.5  warp 1601 -2500 13.6 0
+40.0 quit

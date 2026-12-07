@@ -3082,6 +3082,10 @@ AnimationId aTestAnimList[CAR_DRIVE_NUM_TEST_ANIMS] = {
     ANIM_VEH_CLOSE_DOOR_ROLLING,
 };
 
+#if defined(GTA_MP)
+bool MpGameLeanStarts(CPed *pPed);
+#endif
+
 bool CTaskSimpleCarDrive::ProcessPed(CPed *pPed)
 {
     bool8 playRadioAnim = AudioEngine.HasRadioRetuneJustStarted();
@@ -3216,6 +3220,19 @@ bool CTaskSimpleCarDrive::ProcessPed(CPed *pPed)
         }
         ProcessBopping(pPed, true);
 
+#if defined(GTA_MP)
+        // On a server a passenger leans out to shoot when it aims, as the second player of a two-player game does
+        // (mp/client/src/game_bridge.cpp)
+        if (pPed->IsPlayer() && MpGameLeanStarts(pPed))
+        {
+            bool bRhsSeat = m_pTargetVehicle->pPassengers[1] != pPed;
+            CTask *pTask = new CTaskSimpleGangDriveBy(NULL, NULL, CAR_DRIVE_GANG_DRIVEBY_ABORT_RANGE,
+                                                      CAR_DRIVE_GANG_DRIVEBY_FREQUENCY, DRIVEBY_AI_ALL_DIRN, bRhsSeat);
+            CEventScriptCommand eventScriptCommand(TASK_PRIORITY_PRIMARY, pTask, false);
+            pPed->GetPedIntelligence()->AddEvent(eventScriptCommand, false);
+        }
+        else
+#endif
         if (pPed->IsPlayer() && CGameLogic::IsCoopGameGoingOn() &&
             pPed->m_WeaponSlots[WEAPONSLOT_TYPE_SMG].m_eWeaponType != WEAPONTYPE_UNARMED &&
             pPed->m_WeaponSlots[WEAPONSLOT_TYPE_SMG].m_nAmmoTotal > 0 && m_pTargetVehicle->CanPedLeanOut(pPed) &&

@@ -1,0 +1,8 @@
+# A passenger shooting from its seat (run it with lean-rider.txt and lean-target.txt, and
+#   --spawn "1600,-2494,13.6,4.71;1603,-2488,13.6,3.14;1601,-2500,13.6,0" --loadout "28:300"):
+# this player gets a car on the Los Santos airport's runway and sits at its wheel while the other one, beside it,
+# leans out of its window and shoots a third.
+0.2  warp 1600 -2494 14.0 4.71
+14.0 car 411
+15.0 warp 1600 -2494 14.0 4.71
+40.0 quit
