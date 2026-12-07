@@ -21,6 +21,18 @@ void MpScriptTell(const char *name, const char *json, size_t length);
 void MpScriptSetPlayer(const float *position, const float *velocity, float heading, int inVehicle, int health,
                        int armour);
 void MpScriptSetClock(double serverMs);
+// What the player does, for the scripts' "key" ({key, down, repeat}), "click" ({x, y, button, down}), "wheel" (notches)
+// and "text" (what was typed) handlers; where the mouse is, for sao.mouse.
+void MpScriptKey(const char *key, int down, int repeat);
+void MpScriptMouse(int x, int y);
+void MpScriptClick(int button, int down);
+void MpScriptWheel(int notches);
+void MpScriptTyped(const char *text);
+// 1 while a script has asked for the keyboard and the mouse (sao.focus(true)): a menu is open, the game isn't played.
+int MpScriptFocused(void);
+// The next thing a script says to the gamemode (sao.send): its name and its JSON, each ended by a 0; 1, or 0 when
+// there is none.
+int MpScriptTakeSent(char *name, size_t nameSize, char *json, size_t jsonSize);
 // Runs the scripts' frame handlers, which draw, for a screen of that size (ui.cpp's MpUiBuild calls it).
 void MpScriptDraw(int width, int height);
 

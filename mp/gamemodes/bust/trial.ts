@@ -185,6 +185,7 @@ server.on("playerReached", (player, id, time) => {
 
 server.on("start", () => {
   server.addDisplayScript(new URL("./hud.ts", import.meta.url));
+  server.addDisplayScript(new URL("./menu.ts", import.meta.url));
 });
 
 server.on("playerLeave", (player) => {
@@ -196,8 +197,32 @@ server.on("playerSpawn", (player) => {
   if (session) start(player, session);
 });
 
+// The courses' menu (menu.ts): each course with the player's best on it.
+function showMenu(player: Player) {
+  player.tell(
+    "menu:courses",
+    courses.map((course) => {
+      const best = storage.best(course.id, course.version, player.name)?.timeMs ?? null;
+      return {
+        id: course.id,
+        name: course.name,
+        checkpoints: course.checkpoints.length,
+        best,
+        medal: best === null ? "" : medal(course, best),
+      };
+    }),
+  );
+}
+server.onSignal("menu:ask", (player) => showMenu(player));
+// what the menu says is a player's word: the course has to be one of ours, and the player alive, as for /trial
+server.onSignal("trial:pick", (player, data) => {
+  const course = courses.find((course) => course.id === data?.course);
+  if (course && player.alive) begin(player, course);
+});
+
 server.command(["trial", "tt"], (player, [wanted]) => {
   if (!player.alive) return "Not while dead.";
+  if (!wanted) return showMenu(player);
   const course = findCourse(wanted);
   if (!course) return "No such course. /courses lists them.";
   begin(player, course);

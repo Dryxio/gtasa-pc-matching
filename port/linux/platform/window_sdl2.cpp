@@ -35,6 +35,7 @@
 
 #if defined(GTA_MP)
 #include "mp_client.h"  // the chat's keys
+#include <ctype.h>
 #endif
 
 namespace {
@@ -63,6 +64,8 @@ int gameWidth, gameHeight;  // the video mode's, which the renderer scales to th
 // (PortWindowHoldMouse, #5357), and whether it's on; the game's last warp while it was (in the window's coordinates,
 // heldX -1 for none), where the cursor goes when it ends
 bool relativeForDevice, relativeForPlay, relativeMouse;
+// mp/client: a display script's menu is open, so the pointer is free and shown whatever the play asks
+bool freedForMenu;
 int heldX = -1, heldY;
 
 // the event pumps (#4742): the thread SDL's video was initialised on, the only one that may read the window system's
@@ -1010,6 +1013,21 @@ bool PortWindowPollEvent(PortEvent *event)
 #if defined(GTA_MP)
             // mp/client: the chat takes the key that opens it and, while a line is typed, every key: the keyboard
             // then writes text (SDL_TEXTINPUT). Releases go on to the game, for the keys held when it opened.
+            // Before the chat, the gamemode's display scripts are told the key, by SDL's name for it in small
+            // letters; while one of their menus is open the key is theirs and not the game's.
+            {
+                char name[32];
+                snprintf(name, sizeof(name), "%s", SDL_GetKeyName(sdl.key.keysym.sym));
+                for (char *c = name; *c; c++)
+                    *c = (char)tolower((unsigned char)*c);
+                bool menus = MpClientKey(name, sdl.type == SDL_KEYDOWN, sdl.key.repeat != 0) != 0;
+                if (menus) {
+                    if (!SDL_IsTextInputActive())
+                        SDL_StartTextInput();
+                    if (sdl.type == SDL_KEYDOWN)
+                        break;
+                }
+            }
             if (sdl.type == SDL_KEYDOWN) {
                 SDL_Keycode sym = sdl.key.keysym.sym;
                 bool command = (sdl.key.keysym.mod & (KMOD_GUI | KMOD_CTRL)) != 0;
@@ -1056,11 +1074,36 @@ bool PortWindowPollEvent(PortEvent *event)
                 event->x = (int)((long long)(event->x - x) * gameWidth / width);
                 event->y = (int)((long long)(event->y - y) * gameHeight / height);
             }
+#if defined(GTA_MP)
+            MpClientMouse(event->x, event->y);  // mp/client: a display script's menu reads where the pointer is
+#endif
             return true;
         }
+#if defined(GTA_MP)
+        case SDL_MOUSEBUTTONDOWN:
+        case SDL_MOUSEBUTTONUP: {
+            // mp/client: a click in a display script's menu, in the game's pixels (the game reads the buttons'
+            // state itself, PortWindowGetMouseState, and has none while a menu is open)
+            int px = sdl.button.x, py = sdl.button.y;
+            int x, y, width, height;
+            if (GameRect(&x, &y, &width, &height)) {
+                px = (int)((long long)(px - x) * gameWidth / width);
+                py = (int)((long long)(py - y) * gameHeight / height);
+            }
+            MpClientMouse(px, py);
+            MpClientMouseButton(sdl.button.button == SDL_BUTTON_RIGHT    ? 1
+                                : sdl.button.button == SDL_BUTTON_MIDDLE ? 2
+                                                                         : 0,
+                                sdl.type == SDL_MOUSEBUTTONDOWN);
+            break;
+        }
+#endif
         case SDL_MOUSEWHEEL:
             // DirectInput's lZ is in WHEEL_DELTA units (120 a notch)
             wheelSinceRead += sdl.wheel.y * 120;
+#if defined(GTA_MP)
+            MpClientWheel(sdl.wheel.y);
+#endif
             break;
         // hot-plug (#4641): a pad offered to the game was unplugged, or a game controller that isn't one yet was
         // plugged in (SDL also sends these for the devices there at start, which are pads already)
@@ -1113,7 +1156,7 @@ void PortWindowShowCursor(bool show) { SDL_ShowCursor(show ? SDL_ENABLE : SDL_DI
 
 static void UpdateRelativeMouse()
 {
-    bool relative = relativeForDevice || relativeForPlay;
+    bool relative = (relativeForDevice || relativeForPlay) && !freedForMenu;
     if (relative == relativeMouse)
         return;
     relativeMouse = relative;
@@ -1156,6 +1199,20 @@ void PortWindowHoldMouse(bool hold)
 
 void PortWindowGetMouseState(PortMouseState *state)
 {
+#if defined(GTA_MP)
+    // mp/client: the pointer is free and shown while a display script's menu is open, and the play's again after
+    bool menu = MpClientPointing() != 0;
+    if (menu != freedForMenu) {
+        freedForMenu = menu;
+        UpdateRelativeMouse();
+        SDL_ShowCursor(menu ? SDL_ENABLE : SDL_DISABLE);
+        if (menu && window != NULL) {
+            int width, height;
+            SDL_GetWindowSize(window, &width, &height);
+            SDL_WarpMouseInWindow(window, width / 2, height / 2);
+        }
+    }
+#endif
     Uint32 buttons = SDL_GetRelativeMouseState(&state->dx, &state->dy);
     state->wheel = wheelSinceRead;
     wheelSinceRead = 0;

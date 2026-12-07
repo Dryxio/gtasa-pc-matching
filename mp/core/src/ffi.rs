@@ -614,6 +614,25 @@ pub unsafe extern "C" fn mp_core_client_chat(client: *mut Client, text: *const c
     }
 }
 
+/// Says something to the gamemode from one of its display scripts: a name, and `length` bytes of JSON.
+///
+/// # Safety
+/// As `mp_core_client_free`; `name` points to a string ended by a 0, `data` to `length` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn mp_core_client_signal(
+    client: *mut Client,
+    name: *const c_char,
+    data: *const u8,
+    length: usize,
+) {
+    if let (Some(client), false, false) = (client.as_mut(), name.is_null(), data.is_null()) {
+        client.signal(
+            &CStr::from_ptr(name).to_string_lossy(),
+            std::slice::from_raw_parts(data, length),
+        );
+    }
+}
+
 /// The next line of chat: who said it, its name and the line, each UTF-8 ended by a 0 and cut to its buffer's
 /// size; 1, or 0 when there is none left.
 ///

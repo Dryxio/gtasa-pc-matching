@@ -954,6 +954,19 @@ void RunScript()
             fprintf(stderr, "mp: mark %s\n", command.c_str() + 5);
         else if (command.compare(0, 5, "film ") == 0)
             filmRate = atoi(command.c_str() + 5);
+        else if (command.compare(0, 4, "key ") == 0) {
+            // a key pressed and let go, as the window says it to the display scripts
+            MpClientKey(command.c_str() + 4, 1, 0);
+            MpClientKey(command.c_str() + 4, 0, 0);
+        } else if (command.compare(0, 6, "click ") == 0) {
+            // a left click there, in the game's pixels
+            int x = 0, y = 0;
+            if (sscanf(command.c_str() + 6, "%d %d", &x, &y) == 2) {
+                MpClientMouse(x, y);
+                MpClientMouseButton(0, 1);
+                MpClientMouseButton(0, 0);
+            }
+        }
         else if (!MpGameTestCommand(command.c_str()))
             fprintf(stderr, "mp: script: not done: %s\n", command.c_str());
     }
@@ -1022,12 +1035,49 @@ void MpClientKeyUp(int key)
 
 void MpClientTyped(const char *text)
 {
-    MpUiTyped(text);
+    if (!MpUiTyping() && MpScriptFocused())
+        MpScriptTyped(text);  // a script's menu has the keyboard: its own field of text
+    else
+        MpUiTyped(text);
 }
 
+// The keyboard and the mouse aren't the game's: a line is typed in the chat, or a script's menu is open.
 int MpClientTyping(void)
 {
-    return MpUiTyping();
+    return MpUiTyping() || MpScriptFocused();
+}
+
+int MpClientKey(const char *name, int down, int repeat)
+{
+    // what is typed in the chat is the chat's alone: a script doesn't read a line being written
+    if (client == nullptr || MpUiTyping())
+        return 0;
+    int had = MpScriptFocused();
+    MpScriptKey(name, down, repeat);
+    // the key that closes a menu isn't the game's either
+    return had || MpScriptFocused();
+}
+
+void MpClientMouse(int x, int y)
+{
+    MpScriptMouse(x, y);
+}
+
+void MpClientMouseButton(int button, int down)
+{
+    if (client != nullptr && MpScriptFocused())
+        MpScriptClick(button, down);
+}
+
+void MpClientWheel(int notches)
+{
+    if (client != nullptr && MpScriptFocused())
+        MpScriptWheel(notches);
+}
+
+int MpClientPointing(void)
+{
+    return client != nullptr && MpScriptFocused();
 }
 
 // $GTASA_MP_TRACE: every frame, where this game has what it simulates ("has") and where it shows what the other
@@ -1158,6 +1208,10 @@ void MpClientFrame(void)
             else
                 MpScriptTell(name, data, length);
         }
+        // what the scripts say to the gamemode
+        char said[1024];
+        while (MpScriptTakeSent(name, sizeof(name), said, sizeof(said)))
+            mp_core_client_signal(client, name, (const uint8_t *)said, strlen(said));
         if (haveOwn)
             MpScriptSetPlayer(own.position, own.velocity, own.heading, (own.flags & MP_STATE_VEHICLE) != 0,
                               own.health, own.armour);

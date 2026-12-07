@@ -295,6 +295,9 @@ size_t mp_core_client_scores(const MpCoreClient *client, MpScore *rows, size_t c
 // JSON). data is given data_size bytes at most, a 0 after them; length is how many were written.
 int32_t mp_core_client_poll_script(MpCoreClient *client, int32_t *kind, char *name, size_t name_size, char *data,
                                    size_t data_size, size_t *length);
+// Says something to the gamemode from one of its display scripts: a name (60 letters at most) and length bytes of
+// JSON (1000 at most). The server passes on a few a second.
+void mp_core_client_signal(MpCoreClient *client, const char *name, const uint8_t *data, size_t length);
 int32_t mp_core_client_poll_chat(MpCoreClient *client, uint16_t *player_id, char *name, size_t name_size, char *text,
                                  size_t text_size);
 // This game's player threw or launched this (a grenade, a rocket…): where it starts and how it moves, a second's.

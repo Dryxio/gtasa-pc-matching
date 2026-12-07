@@ -54,7 +54,7 @@ pub const CALLS: [&str; 24] = [
 ];
 
 /// Every event a gamemode is told, as mp/schema/api.json names them.
-pub const EVENTS: [&str; 9] = [
+pub const EVENTS: [&str; 10] = [
     "start",
     "playerJoin",
     "playerLeave",
@@ -63,6 +63,7 @@ pub const EVENTS: [&str; 9] = [
     "playerChat",
     "playerCommand",
     "playerReached",
+    "playerSignal",
     "state",
 ];
 
@@ -229,6 +230,15 @@ impl Server {
 
     pub(crate) fn gamemode_chat(&self, player_id: u16, text: &str) {
         self.tell_gamemode(json!({"event": "playerChat", "player": player_id, "text": text}));
+    }
+
+    /// What a player's display script says to the gamemode: passed on if it is JSON, and as the player's word.
+    pub(crate) fn gamemode_signal(&self, player_id: u16, name: &str, data: &[u8]) {
+        if let Ok(data) = serde_json::from_slice::<Value>(data) {
+            self.tell_gamemode(
+                json!({"event": "playerSignal", "player": player_id, "name": name, "data": data}),
+            );
+        }
     }
 
     /// The parts of a display script, for a player's game.

@@ -415,6 +415,8 @@ struct Player {
     ammunition: Vec<(u8, u32)>,
     hits_this_second: u32,
     chat_times: Vec<Instant>,
+    /// when its display scripts last said something to the gamemode: a few a second, the rest is dropped
+    signal_times: Vec<Instant>,
     projectiles_this_second: u32,
     /// the seconds of fire it has in hand: a hit takes what its weapon needs to make one, and time gives it back
     fire: f32,
@@ -598,6 +600,8 @@ fn is_before(time: u32, reference: u32) -> bool {
 
 /// `outbox`'s player for a message to everybody
 const EVERYBODY: u16 = 0;
+/// the most a player's display scripts say to the gamemode in a second
+const MAX_SIGNALS_A_SECOND: usize = 20;
 
 /// Gives the player the seat its sample says it has or is getting into, if it's free and near, and frees the one
 /// it had. Says whether the sample stands: `Err` when the seat isn't the player's to have. A driver that has sat
@@ -1103,6 +1107,7 @@ impl Server {
                 ammunition: Vec::new(),
                 hits_this_second: 0,
                 chat_times: Vec::new(),
+                signal_times: Vec::new(),
                 world: 0,
                 held: None,
                 watches: Vec::new(),
@@ -1183,6 +1188,7 @@ impl Server {
         let mut vehicle_hits: Vec<(u16, u32, u8, u8, [f32; 3])> = Vec::new();
         let mut hurts: Vec<(u16, u16, u8)> = Vec::new();
         let mut said: Vec<String> = Vec::new();
+        let mut signals: Vec<(String, Vec<u8>)> = Vec::new();
         let mut new_skin: Option<u16> = None;
         let mut asked_scores = false;
         let mut ended_pose = false;
@@ -1469,6 +1475,20 @@ impl Server {
                     }
                     None
                 }
+                Message::Signal { name, data } => {
+                    // what a display script says to the gamemode: a click, a choice. Twenty a second, and JSON
+                    player
+                        .signal_times
+                        .retain(|when| now.duration_since(*when) < Duration::from_secs(1));
+                    if player.signal_times.len() < MAX_SIGNALS_A_SECOND
+                        && !name.is_empty()
+                        && name.len() <= 60
+                    {
+                        player.signal_times.push(now);
+                        signals.push((name, data));
+                    }
+                    None
+                }
                 Message::Skin { skin, .. } => {
                     // one the game has, and not changed more than once a second
                     let often = player.last_skin.map_or(false, |when| {
@@ -1673,6 +1693,9 @@ impl Server {
             }
         }
         let thrower = player.id;
+        for (name, data) in signals {
+            self.gamemode_signal(thrower, &name, &data);
+        }
         for text in said {
             if let Some(command) = text.strip_prefix('/') {
                 // a gamemode answers its players' commands; without one, the server's own for trying things

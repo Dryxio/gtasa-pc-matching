@@ -175,6 +175,8 @@ void MpGameSkipCutscene(void);
 //   carhealth <health>                       that vehicle's health (under 250 it burns, then blows up)
 //   mend                                     that vehicle as new
 //   blowup                                   blows that vehicle up
+//   key <name>                               (client.cpp) a key pressed and let go, for the display scripts
+//   click <x> <y>                            (client.cpp) a left click there, in the game's pixels
 //   quit                                     ends the game as its window's close button does
 int MpGameTestCommand(const char *line);
 

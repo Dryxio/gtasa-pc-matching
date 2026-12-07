@@ -357,6 +357,16 @@ impl Client {
         }
     }
 
+    /// Says something to the gamemode, from one of its display scripts: a name and what it says (JSON).
+    pub fn signal(&mut self, name: &str, data: &[u8]) {
+        if !name.is_empty() && name.len() <= 60 && data.len() <= crate::proto::MAX_SCRIPT_PART {
+            self.send_reliable(Message::Signal {
+                name: name.to_string(),
+                data: data.to_vec(),
+            });
+        }
+    }
+
     /// Asks the server for this client's player to look like that (a ped's model).
     pub fn set_skin(&mut self, skin: u16) {
         self.send_reliable(Message::Skin { player_id: 0, skin });
@@ -846,6 +856,7 @@ impl Client {
             }
             // a client doesn't receive these
             Message::ScoresAsk
+            | Message::Signal { .. }
             | Message::State(_)
             | Message::Vehicles(_)
             | Message::VehicleRegister { .. }

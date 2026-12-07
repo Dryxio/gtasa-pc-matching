@@ -57,6 +57,8 @@ This folder is not part of the upstream project (Almamu/gtasa-pc-matching). It l
 | `src/Game/Vehicles/Vehicle.cpp` | the top of `CVehicle::InflictDamage` | `MpGameVehicleDamageHook()`: a vehicle is damaged by the game that simulates it; the local player's bullet on another game's is told to the server, and a remote player's shown bullet does nothing to this game's |
 | `src/Game/Weapons/Weapon.cpp` | `CWeapon::FireInstantHit` and `CWeapon::DoBulletImpact`, where a bullet bursts a tyre | the same hook, with the wheel |
 | `src/Game/Weapons/Explosion.cpp` | the top of `CExplosion::AddExplosion` | `MpGameExplosionAdded()`: where the local player's grenade, charge, rocket or molotov went off is told to the server |
+| `port/linux/platform/window_sdl2.cpp` | the events' loop: `SDL_KEYDOWN`/`SDL_KEYUP`, `SDL_MOUSEMOTION`, new `SDL_MOUSEBUTTON*`, `SDL_MOUSEWHEEL` | `MpClientKey()`, `MpClientMouse()`, `MpClientMouseButton()`, `MpClientWheel()`: the display scripts' keys and mouse |
+| `port/linux/platform/window_sdl2.cpp` | `UpdateRelativeMouse`, `PortWindowGetMouseState` | `MpClientPointing()`: the pointer is free and shown while a script's menu is open |
 | `src/Game/Vehicles/cargen.cpp` | the top of `CTheCarGenerators::Process` | `MpGameNoParkedCars()`: no parked car is made while the server wants no vehicles of the game's own (`setPopulation`) |
 | `src/Game/Task/TaskBasic.cpp` | `CTaskComplexOnFire::ComputeFireDamage` | `MpGameFireHook()`: the local player burns in its own game, and the server is told whose fire it is |
 | `src/Game/Task/TaskAttack.cpp` | `CTaskSimpleGangDriveBy::ProcessPed` | a player leaning out of a window can be shot (`bTestForShotInVehicle`), as the game's other peds are; the game leaves its player out |
@@ -230,6 +232,15 @@ server.command("heal", (player) => { player.setHealth(100); return "healed"; }, 
   medal and the rank.
 - **A gamemode's code runs on the server's machine with its owner's rights**: it is the owner's own program, as the
   server is. What it sends to the players' games is another matter: see below.
+- **Menus** (protocol 17): a display script hears the keyboard (`sao.on("key")`, by SDL's names in small letters;
+  never while a line is typed in the chat), takes the keyboard and the mouse for a menu (`sao.focus(true)`: the
+  pointer shows, clicks, the wheel and typed text are the script's, the pad is empty; the game is never paused)
+  and says things to the gamemode (`sao.send(name, data)` → `server.onSignal(name, (player, data) => ...)`).
+  What a script says is the player's word: the server passes on twenty a second of 1000 bytes of JSON, and the
+  gamemode checks it as it checks a command. BUST's `/trial` with no course, or F2, opens the courses' menu
+  (`mp/gamemodes/bust/menu.ts`). The bench has `key <name>` and `click <x> <y>`. Known gaps: the pointer is the
+  system's; no images, no field of text ready-made, no pad in a menu; a controller's sticks are emptied with the
+  rest while a menu is open.
 - **The game's own people and traffic** (protocol 16): `player.setPopulation({ peds, vehicles })`, or
   `server.setPopulation(...)` for everybody and those who join later, says whether a game makes its own people on
   foot, and its own traffic and parked cars. The ones it has go at once; the players and the vehicles the server

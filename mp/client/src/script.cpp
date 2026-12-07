@@ -41,6 +41,12 @@ float playerPosition[3], playerVelocity[3], playerHeading;
 int playerInVehicle, playerHealth, playerArmour;
 double serverClock = -1.0;
 int screenWidth, screenHeight;
+int mouseX, mouseY;
+bool focused;  // a script has the keyboard and the mouse
+std::vector<std::pair<std::string, std::string> > sent;  // what the scripts say to the gamemode, not taken yet
+// what a script may say to the gamemode: the server passes on twenty a second
+const size_t kMaxSent = 32;
+const size_t kMaxSentBytes = 1000;
 
 int Interrupt(JSContext *, void *)
 {
@@ -212,6 +218,44 @@ JSValue Log(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv)
     return JS_UNDEFINED;
 }
 
+// sao.focus(on): the keyboard and the mouse are the scripts' (a menu), with the pointer shown, or the game's again
+JSValue Focus(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv)
+{
+    bool on = argc > 0 && JS_ToBool(ctx, argv[0]) > 0;
+    if (on != focused)
+        fprintf(stderr, "mp: script %s the keyboard and the mouse\n", on ? "takes" : "gives back");
+    focused = on;
+    return JS_UNDEFINED;
+}
+
+// sao.send(name, data): said to the gamemode, which gets it as this player's word; true when it was taken
+JSValue Send(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv)
+{
+    if (argc < 1 || !JS_IsString(argv[0]) || sent.size() >= kMaxSent)
+        return JS_FALSE;
+    const char *name = JS_ToCString(ctx, argv[0]);
+    if (name == NULL)
+        return JS_FALSE;
+    std::string json = "null";
+    if (argc > 1 && !JS_IsUndefined(argv[1])) {
+        JSValue text = JS_JSONStringify(ctx, argv[1], JS_UNDEFINED, JS_UNDEFINED);
+        const char *chars = JS_IsString(text) ? JS_ToCString(ctx, text) : NULL;
+        if (chars != NULL) {
+            json = chars;
+            JS_FreeCString(ctx, chars);
+        }
+        if (JS_IsException(text))
+            JS_FreeValue(ctx, JS_GetException(ctx));
+        JS_FreeValue(ctx, text);
+    }
+    size_t length = strlen(name);
+    bool good = length > 0 && length <= 60 && json.size() <= kMaxSentBytes;
+    if (good)
+        sent.push_back(std::make_pair(std::string(name), json));
+    JS_FreeCString(ctx, name);
+    return JS_NewBool(ctx, good);
+}
+
 void Set(JSValueConst object, const char *name, double value)
 {
     JS_SetPropertyStr(context, object, name, JS_NewFloat64(context, value));
@@ -238,6 +282,11 @@ void Refresh()
     Set(player, "armour", playerArmour);
     JS_SetPropertyStr(context, player, "inVehicle", JS_NewBool(context, playerInVehicle != 0));
     JS_SetPropertyStr(context, sao, "player", player);
+    JSValue mouse = JS_NewObject(context);
+    Set(mouse, "x", mouseX);
+    Set(mouse, "y", mouseY);
+    JS_SetPropertyStr(context, sao, "mouse", mouse);
+    JS_SetPropertyStr(context, sao, "focused", JS_NewBool(context, focused));
     JS_FreeValue(context, sao);
     JS_FreeValue(context, global);
 }
@@ -266,6 +315,8 @@ void Start()
     JS_SetPropertyStr(context, sao, "measure", JS_NewCFunction(context, Measure, "measure", 3));
     JS_SetPropertyStr(context, sao, "time", JS_NewCFunction(context, Time, "time", 0));
     JS_SetPropertyStr(context, sao, "log", JS_NewCFunction(context, Log, "log", 1));
+    JS_SetPropertyStr(context, sao, "focus", JS_NewCFunction(context, Focus, "focus", 1));
+    JS_SetPropertyStr(context, sao, "send", JS_NewCFunction(context, Send, "send", 2));
     JS_SetPropertyStr(context, global, "sao", sao);
     JS_FreeValue(context, global);
     Refresh();
@@ -315,6 +366,8 @@ void MpScriptReset(void)
     for (size_t i = 0; i < handlers.size(); i++)
         JS_FreeValue(context, handlers[i].function);
     handlers.clear();
+    focused = false;
+    sent.clear();
     JS_FreeContext(context);
     JS_FreeRuntime(runtime);
     runtime = NULL;
@@ -327,6 +380,7 @@ void MpScriptLoad(const char *name, const char *source, size_t length)
     if (runtime == NULL)
         Start();
     Forget(name);
+    focused = false;  // a script that comes again starts with no menu open
     // in a function of its own, so that one script's names aren't another's
     std::string wrapped = "(function () {\n" + std::string(source, length) + "\n})();";
     loading = name;
@@ -349,6 +403,63 @@ void MpScriptTell(const char *name, const char *json, size_t length)
         return;
     }
     Call(name, data);
+}
+
+void MpScriptKey(const char *key, int down, int repeat)
+{
+    if (runtime == NULL || handlers.empty())
+        return;
+    JSValue event = JS_NewObject(context);
+    JS_SetPropertyStr(context, event, "key", JS_NewString(context, key));
+    JS_SetPropertyStr(context, event, "down", JS_NewBool(context, down != 0));
+    JS_SetPropertyStr(context, event, "repeat", JS_NewBool(context, repeat != 0));
+    Call("key", event);
+}
+
+void MpScriptMouse(int x, int y)
+{
+    mouseX = x;
+    mouseY = y;
+}
+
+void MpScriptClick(int button, int down)
+{
+    if (runtime == NULL || handlers.empty())
+        return;
+    JSValue event = JS_NewObject(context);
+    Set(event, "x", mouseX);
+    Set(event, "y", mouseY);
+    JS_SetPropertyStr(context, event, "button",
+                      JS_NewString(context, button == 1 ? "right" : button == 2 ? "middle" : "left"));
+    JS_SetPropertyStr(context, event, "down", JS_NewBool(context, down != 0));
+    Call("click", event);
+}
+
+void MpScriptWheel(int notches)
+{
+    if (runtime != NULL && !handlers.empty())
+        Call("wheel", JS_NewFloat64(context, notches));
+}
+
+void MpScriptTyped(const char *text)
+{
+    if (runtime != NULL && !handlers.empty())
+        Call("text", JS_NewString(context, text));
+}
+
+int MpScriptFocused(void)
+{
+    return runtime != NULL && focused ? 1 : 0;
+}
+
+int MpScriptTakeSent(char *name, size_t nameSize, char *json, size_t jsonSize)
+{
+    if (sent.empty())
+        return 0;
+    snprintf(name, nameSize, "%s", sent.front().first.c_str());
+    snprintf(json, jsonSize, "%s", sent.front().second.c_str());
+    sent.erase(sent.begin());
+    return 1;
 }
 
 void MpScriptSetPlayer(const float *position, const float *velocity, float heading, int inVehicle, int health,

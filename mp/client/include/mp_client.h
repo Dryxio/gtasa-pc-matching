@@ -24,6 +24,15 @@ void MpClientKeyUp(int key);
 void MpClientTyped(const char *text);
 // Whether a line is being typed: the keyboard then writes text, and the game gets no key.
 int MpClientTyping(void);
+// A key by its name (SDL's, in small letters: "return", "escape", "up", "a", "f1", "space"), pressed or let go, for
+// the gamemode's display scripts. 1 when a script's menu has the keyboard: the key isn't the game's.
+int MpClientKey(const char *name, int down, int repeat);
+// Where the mouse is, in the game's pixels; a button (0 left, 1 right, 2 middle) pressed or let go; the wheel.
+void MpClientMouse(int x, int y);
+void MpClientMouseButton(int button, int down);
+void MpClientWheel(int notches);
+// 1 while a script's menu is open: the pointer is shown and free, and the mouse isn't the game's.
+int MpClientPointing(void);
 
 #ifdef __cplusplus
 }

@@ -17,6 +17,23 @@ interface Sao {
     text: string, x: number, y: number, size?: number, colour?: SaoColour,
     options?: { align?: "left" | "center" | "right"; bold?: boolean },
   ): number;
+  /** a key pressed or let go, by its name in small letters ("return", "escape", "up", "a", "f1", "space"); not while a line is typed in the chat */
+  on(event: "key", handler: (event: { key: string; down: boolean; repeat: boolean }) => void): void;
+  /** a mouse button pressed or let go, while the script has the keyboard and the mouse (`focus`) */
+  on(event: "click", handler: (event: { x: number; y: number; button: "left" | "right" | "middle"; down: boolean }) => void): void;
+  /** the wheel, in notches (up is positive), and what is typed, while the script has the keyboard and the mouse */
+  on(event: "wheel", handler: (notches: number) => void): void;
+  on(event: "text", handler: (text: string) => void): void;
+  /**
+   * Takes the keyboard and the mouse for a menu (the pointer shows, the game isn't played), or gives them back.
+   * The game goes on meanwhile: it is never paused.
+   */
+  focus(on: boolean): void;
+  /**
+   * Says something to the gamemode (`server.onSignal(name, (player, data) => ...)`): 60 letters of name, 1000 bytes
+   * of JSON, twenty a second. False when it wasn't taken.
+   */
+  send(name: string, data?: unknown): boolean;
   /** how wide the text would be */
   measure(text: string, size?: number, bold?: boolean): number;
   /** the server's clock in milliseconds, the one the gamemode's times are on; -1 while unknown */
@@ -25,6 +42,9 @@ interface Sao {
   log(...parts: unknown[]): void;
   /** the screen's size in pixels; `scale` is its height over 900, what the chat is drawn to */
   readonly screen: { width: number; height: number; scale: number };
+  /** where the pointer is, in the screen's pixels; `focused`: a script has the keyboard and the mouse */
+  readonly mouse: { x: number; y: number };
+  readonly focused: boolean;
   /** this game's player: where it is, its speed in metres a second */
   readonly player: {
     x: number; y: number; z: number; heading: number; speed: number;

@@ -45,6 +45,12 @@ export interface Events {
     id: number;
     time: number;
   };
+  /** One of the gamemode's display scripts, in a player's game, says something to the gamemode (sao.send(name, data)): a click, a choice in a menu. It is the player's word and nothing more: a modified game can say anything, so the gamemode checks it as it checks a command. Twenty a second for a player at most, 1000 bytes of JSON each. */
+  playerSignal: {
+    player: number;
+    name: string;
+    data: unknown;
+  };
   /** Where the players are, ten times a second. Each entry is [id, x, y, z, heading, health, armour, weapon, vehicle (0: on foot), alive (0 or 1), action (what it is at: setPose's numbers)]. */
   state: {
     /** the server's clock, in milliseconds */

@@ -205,6 +205,7 @@ class Server {
   time = 0;
   private handlers: { [K in keyof Handlers]?: Handlers[K][] } = {};
   private commands = new Map<string, { handler: CommandHandler; help: string; names: string[] }>();
+  private signals = new Map<string, (player: Player, data: any) => void>();
 
   /** Runs `handler` each time `event` happens. */
   on<K extends keyof Handlers>(event: K, handler: Handlers[K]) {
@@ -218,6 +219,22 @@ class Server {
   command(names: string | string[], handler: CommandHandler, help = "") {
     const list = (Array.isArray(names) ? names : [names]).map((name) => name.toLowerCase());
     for (const name of list) this.commands.set(name, { handler, help, names: list });
+  }
+
+  /**
+   * What a display script says to the gamemode with `sao.send(name, data)`: a click, a choice in a menu. It is the
+   * player's word and nothing more (a modified game says what it likes): check it as you check a command.
+   */
+  onSignal(name: string, handler: (player: Player, data: any) => void) {
+    this.signals.set(name, handler);
+  }
+  /** @internal */
+  runSignal(player: Player, name: string, data: unknown) {
+    try {
+      this.signals.get(name)?.(player, data);
+    } catch (error) {
+      console.error(`gamemode: signal ${name}:`, error);
+    }
   }
 
   /**
@@ -406,6 +423,12 @@ function receive(message: Record<string, unknown>) {
       const event = message as unknown as Events["playerCommand"];
       const player = playerOf(event.player);
       if (player) server.runCommand(player, event.line);
+      break;
+    }
+    case "playerSignal": {
+      const event = message as unknown as Events["playerSignal"];
+      const player = playerOf(event.player);
+      if (player) server.runSignal(player, event.name, event.data);
       break;
     }
     case "playerReached": {

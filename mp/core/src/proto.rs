@@ -4,7 +4,7 @@
 use crate::wire::{Reader, WireError, WireResult, Writer};
 
 /// Checked in the handshake: a client built from another version of this file is refused.
-pub const PROTOCOL_VERSION: u32 = 16;
+pub const PROTOCOL_VERSION: u32 = 17;
 /// The largest datagram either side sends, which fits any path's MTU.
 pub const MAX_DATAGRAM: usize = 1200;
 /// Server ticks, and the most a client sends its own state, a second.
@@ -763,6 +763,9 @@ pub enum Message {
     /// server to client: whether the client's game makes its own people on foot (`peds`) and its own traffic and
     /// parked cars (`vehicles`). Those it has go when it no longer makes them.
     Population { peds: bool, vehicles: bool },
+    /// client to server: something one of the gamemode's display scripts says to the gamemode, by name, with what
+    /// it says (JSON). A player's word, never a fact: the gamemode checks it as it checks a command.
+    Signal { name: String, data: Vec<u8> },
     /// client to server: the client wants the scores
     ScoresAsk,
     /// server to client: how many players are on, and the first of them by kills, the client's own among them
@@ -852,6 +855,7 @@ const TYPE_MARK: u8 = 43;
 const TYPE_SCRIPT: u8 = 44;
 const TYPE_TELL: u8 = 45;
 const TYPE_POPULATION: u8 = 46;
+const TYPE_SIGNAL: u8 = 47;
 
 /// The most bytes of a script in one `Message::Script`, and of what a `Message::Tell` says.
 pub const MAX_SCRIPT_PART: usize = 1000;
@@ -922,6 +926,7 @@ impl Message {
             Message::Script { .. } => TYPE_SCRIPT,
             Message::Tell { .. } => TYPE_TELL,
             Message::Population { .. } => TYPE_POPULATION,
+            Message::Signal { .. } => TYPE_SIGNAL,
             Message::Scores { .. } => TYPE_SCORES,
         }
     }
@@ -1069,7 +1074,7 @@ impl Message {
                 writer.u16(bytes.len() as u16);
                 writer.bytes(bytes);
             }
-            Message::Tell { name, data } => {
+            Message::Tell { name, data } | Message::Signal { name, data } => {
                 writer.short_string(name);
                 let data = &data[..data.len().min(MAX_SCRIPT_PART)];
                 writer.u16(data.len() as u16);
@@ -1350,6 +1355,17 @@ impl Message {
                     return Err(WireError::Invalid);
                 }
                 Message::Tell {
+                    name,
+                    data: reader.bytes(length)?.to_vec(),
+                }
+            }
+            TYPE_SIGNAL => {
+                let name = reader.short_string()?;
+                let length = reader.u16()? as usize;
+                if length > MAX_SCRIPT_PART {
+                    return Err(WireError::Invalid);
+                }
+                Message::Signal {
                     name,
                     data: reader.bytes(length)?.to_vec(),
                 }
@@ -1732,6 +1748,10 @@ mod tests {
         round_trip(Message::Hold {
             on: true,
             at: 123456,
+        });
+        round_trip(Message::Signal {
+            name: "menu:pick".into(),
+            data: b"{\"course\":2}".to_vec(),
         });
         round_trip(Message::Population {
             peds: false,

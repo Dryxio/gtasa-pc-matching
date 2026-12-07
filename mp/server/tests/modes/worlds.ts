@@ -25,6 +25,9 @@ server.command("empty", async (player) => {
   await player.setPopulation({ peds: false });
   return "empty";
 });
+server.onSignal("pick", (player, data) => {
+  player.message(`picked ${data.course}`);
+});
 server.on("playerReached", (player, id, time) => {
   player.message(`reached ${id} ${time > 0 && Number.isFinite(time)}`);
 });
