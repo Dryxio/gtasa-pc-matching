@@ -19,6 +19,13 @@ enum MpStatus {
     MP_STATUS_PROTOCOL_ERROR = 4,
 };
 
+// proto.rs's drive_keys
+enum {
+    MP_DRIVE_TURN_LEFT = 1 << 0,   // turns an aircraft about its mast or its fin
+    MP_DRIVE_TURN_RIGHT = 1 << 1,
+    MP_DRIVE_SPECIAL = 1 << 2,     // the key under the second stick: hydraulics, an aeroplane's landing gear
+};
+
 // proto.rs's state_flags
 enum {
     MP_STATE_SPRINT = 1 << 0,
@@ -57,6 +64,9 @@ typedef struct MpPlayerState {
     int8_t steer;         // the driver's commands: -128 (left) to 127
     uint8_t gas;          // 0 to 255
     uint8_t brake;
+    int8_t lean;          // -128 (forward) to 127 (back): a bike's rider's, an aircraft's nose down and up
+    int8_t stick[2];      // the second stick, right and down positive: hydraulics, a turret, an arm, a jet's nozzles
+    uint8_t keys;         // MP_DRIVE_*
     uint8_t weapon;       // the weapon in its hands, as the game numbers them (0 for none)
     // sent: the health the player's own game has left it. Received: its health as the server has it. 0 to
     // MP_FULL_HEALTH, 0 is dead.
@@ -141,6 +151,12 @@ typedef struct MpVehicleState {
     uint8_t flags;    // MP_VEHICLE_*
     uint8_t colours[4];  // as the game numbers a car's colours
     uint16_t open;    // how far its six doors stand open, 2 bits each: 0 shut to 3 wide open
+    // Its moving parts, as its own game has them.
+    uint8_t spin;     // how fast its rotor or its propeller turns, 0 to 255
+    int8_t gear;      // an aeroplane's landing gear: 0 down, 127 up, between on its way up, below 0 on its way down
+    uint16_t part;    // its moving part, as the game counts it: a tow truck's arm, a tipper's bed, a jet's nozzles
+    int16_t gun[2];   // its turret's turn and lift, in 10000ths of a radian
+    uint32_t tow;     // the vehicle it tows (the server's id), 0 for none
 } MpVehicleState;
 
 enum {
@@ -149,6 +165,8 @@ enum {
     MP_VEHICLE_LIGHTS = 1 << 2,   // its lights are on
     MP_VEHICLE_HORN = 1 << 3,     // its horn sounds
     MP_VEHICLE_SIREN = 1 << 4,    // its siren is on
+    MP_VEHICLE_HYDRAULICS = 1 << 5,  // it's fitted with hydraulics
+    MP_VEHICLE_NITRO = 1 << 6,    // its nitro burns
 };
 
 // A vehicle another game simulates, or nobody's.

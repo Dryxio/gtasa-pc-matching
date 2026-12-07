@@ -1,0 +1,4 @@
+# The car of side-first.txt that stands across the way, its driver's hands off.
+2.0  car 560
+3.0  warp 1640 -2494 13.6 0.0
+14.0 quit

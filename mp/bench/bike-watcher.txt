@@ -1,0 +1,3 @@
+# Watches bike-rider.txt's motorbike from half way down the runway (a player is shown from 150 m).
+3.0  warp 1720 -2488 13.6 3.14
+28.0 quit

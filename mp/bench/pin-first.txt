@@ -1,0 +1,12 @@
+# A car drives another into a wall and holds it there (the wall north of the Los Santos runway, found by the
+# game's own line of sight so both games stand on one line to it). Run it with pin-second.txt and
+#   --spawn "1600,-2462,13.6,0;1600,-2440,13.6,0"
+2.0  car 560
+3.0  towall 1600 -2494 14.3 0.0 30
+6.0  mark accelerate
+6.0  pad ButtonCross 255
+12.0 pad ButtonCross 0
+12.0 mark let go
+12.0 pad ButtonSquare 255
+13.5 pad ButtonSquare 0
+16.0 quit

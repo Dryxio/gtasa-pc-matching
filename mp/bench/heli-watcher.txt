@@ -1,0 +1,3 @@
+# Watches heli-pilot.txt's helicopter from the runway.
+3.0  warp 1640 -2480 13.6 3.14
+30.0 quit

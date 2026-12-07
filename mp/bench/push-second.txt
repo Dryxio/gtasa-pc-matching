@@ -1,0 +1,4 @@
+# The car of push-first.txt that is pushed.
+2.0  car 560
+3.0  warp 1612 -2494 13.6 4.71
+17.0 quit

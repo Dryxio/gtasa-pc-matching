@@ -1,0 +1,10 @@
+# Two cars driven into each other head-on, 80 m apart on the Los Santos runway. Run it with crash-second.txt and
+#   --spawn "1600,-2494,13.6,4.71;1680,-2494,13.6,1.57"
+# In a car the pad's cross is the accelerator, square the brake and reverse.
+2.0  car 411
+3.0  warp 1600 -2494 13.6 4.71
+6.0  mark accelerate
+6.0  pad ButtonCross 255
+11.0 pad ButtonCross 0
+11.0 mark after
+16.0 quit

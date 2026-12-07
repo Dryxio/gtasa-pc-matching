@@ -152,6 +152,86 @@ def seen(shows, has):
     return results
 
 
+def contacts(traces):
+    """Two vehicles of two games that came close: what each game saw of the two together.
+
+    A game has its own vehicle and shows the other's. "Apart" is how far the two games disagree on where one car
+    is from the other, at the same moment: zero when both players see the same crash. "Ghost" is how far each
+    game shows the other's car from where that car's own game has it. "Nearest" is the least distance between
+    the two cars' centres in each game (a car through the other shows as one game's far under the other's), and
+    "fastest" the fastest a shown car moved from one frame to the next against the real one's top speed (a jump
+    of the shown car is a speed no car has)."""
+    lines = []
+    names = sorted(traces)
+    for i, a in enumerate(names):
+        for b in names[i + 1 :]:
+            for va, own_a in traces[a]["has"].items():
+                for vb, own_b in traces[b]["has"].items():
+                    if va[0] != "v" or vb[0] != "v" or vb not in traces[a]["shows"] or va not in traces[b]["shows"]:
+                        continue
+                    shown_b, shown_a = traces[a]["shows"][vb], traces[b]["shows"][va]
+                    paths = [own_a, shown_b, shown_a, own_b]  # a's car and b's in a's game, then in b's
+                    times = [[sample[0] for sample in path] for path in paths]
+                    frames = []
+                    for sample in own_a:
+                        places = [place_at(path, when, sample[0]) for path, when in zip(paths, times)]
+                        if all(places):
+                            frames.append((sample[0],) + tuple(place[0] for place in places))
+
+                    def far(p, q):
+                        return ((p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2 + (p[2] - q[2]) ** 2) ** 0.5
+
+                    # a script's warp puts a car somewhere at once: what counts starts a second after the last
+                    warped = [
+                        after[0]
+                        for before, after in zip(frames, frames[1:])
+                        if after[0] - before[0] < 0.1 and max(far(before[1], after[1]), far(before[4], after[4])) > 3.0
+                    ]
+                    if warped:
+                        frames = [f for f in frames if f[0] > warped[-1] + 1.0]
+                    if not frames:
+                        continue
+
+                    close = [f[0] for f in frames if min(far(f[1], f[2]), far(f[3], f[4])) < 7.0]
+                    if not close:
+                        continue
+                    first, last = close[0], close[-1]
+                    window = [f for f in frames if first - 0.3 <= f[0] <= last + 1.5]
+                    apart = sorted(
+                        far([f[2][k] - f[1][k] for k in range(3)], [f[4][k] - f[3][k] for k in range(3)]) for f in window
+                    )
+                    ghost_a = max(far(f[1], f[3]) for f in window)  # a's car as b shows it
+                    ghost_b = max(far(f[2], f[4]) for f in window)
+                    off = [f[0] for f in window if max(far(f[1], f[3]), far(f[2], f[4])) > 0.25]
+                    settled = (off[-1] - first) if off else 0.0
+
+                    def fastest(index):
+                        best = 0.0
+                        for before, after in zip(window, window[1:]):
+                            if 0.004 < after[0] - before[0] < 0.1:
+                                best = max(best, far(before[index], after[index]) / (after[0] - before[0]))
+                        return best
+
+                    lines.append(
+                        "   %s's %s and %s's %s, close for %.1f s: apart %.2f m median, %.2f at 95%%, %.2f worst, %.2f "
+                        "at the end"
+                        % (a, va, b, vb, last - first, apart[len(apart) // 2], apart[int(len(apart) * 0.95)], apart[-1],
+                           far([window[-1][2][k] - window[-1][1][k] for k in range(3)],
+                               [window[-1][4][k] - window[-1][3][k] for k in range(3)]))
+                    )
+                    lines.append(
+                        "      ghost: %s's car in %s's game %.2f m worst, %s's in %s's %.2f; both within 0.25 m again "
+                        "%.2f s after they came close" % (a, b, ghost_a, b, a, ghost_b, settled)
+                    )
+                    lines.append(
+                        "      nearest: %.2f m in %s's game, %.2f in %s's;  fastest: %s's car %.0f m/s real, %.0f shown; "
+                        "%s's %.0f real, %.0f shown"
+                        % (min(far(f[1], f[2]) for f in window), a, min(far(f[3], f[4]) for f in window), b,
+                           a, fastest(1), fastest(3), b, fastest(4), fastest(2))
+                    )
+    return lines
+
+
 def ppm_to_png(path):
     """A script's "shot" is a binary PPM: written again as a PNG beside it, which everything opens."""
     with open(path, "rb") as file:
@@ -374,6 +454,82 @@ def main():
                     "   %s saw vehicle %s pointing %.1f degrees off (median), %.1f at 95%%, %.1f worst"
                     % (name, entity[1:], turned[len(turned) // 2], turned[int(len(turned) * 0.95)], turned[-1])
                 )
+    # and how they were tilted (a bike's lean, a wheelie): shown against real, at the same moment
+    tilts = {}
+    for name, _ in players:
+        text = open(os.path.join(run, name + ".log"), errors="replace").read()
+        for kind, entity, ms, pitch, roll in re.findall(
+            r"^mp: tilt (has|shows) (v\d+) (\d+) (-?[\d.]+) (-?[\d.]+)$", text, re.M
+        ):
+            tilts.setdefault((name, kind, entity), []).append((int(ms) / 1000.0, float(pitch), float(roll)))
+    for (name, kind, entity), shows in sorted(tilts.items()):
+        if kind != "shows":
+            continue
+        for (other, other_kind, other_entity), has in tilts.items():
+            if other == name or other_kind != "has" or other_entity != entity:
+                continue
+            times = [sample[0] for sample in has]
+            for axis, what in ((1, "nose up"), (2, "leant")):
+                off = []
+                for sample in shows:
+                    index = bisect.bisect_left(times, sample[0])
+                    if 0 < index < len(has) and has[index][0] - has[index - 1][0] < 0.25:
+                        off.append(abs(sample[axis] - has[index][axis]))
+                real = [abs(sample[axis]) for sample in has]
+                if off and max(real) > 3.0:
+                    off.sort()
+                    print(
+                        "   %s saw vehicle %s %s (to %.0f degrees in its own game) %.1f degrees off (median), %.1f at "
+                        "95%%, %.1f worst"
+                        % (name, entity[1:], what, max(real), off[len(off) // 2], off[int(len(off) * 0.95)], off[-1])
+                    )
+    # and their moving parts: shown against real at the same moment, for those that moved
+    parts = {}
+    for name, _ in players:
+        text = open(os.path.join(run, name + ".log"), errors="replace").read()
+        for kind, entity, ms, values in re.findall(r"^mp: parts (has|shows) (v\d+) (\d+) ([-\d. ]+)$", text, re.M):
+            parts.setdefault((name, kind, entity), []).append((int(ms) / 1000.0,) + tuple(map(float, values.split())))
+    names = (
+        ("engine speed", "", 1.0),
+        ("landing gear", " (0 down, 1 up)", 1.0),
+        ("moving part", " (of 1)", 1.0 / 20000.0),
+        ("turret turn", " degrees", 57.29578),
+        ("turret lift", " degrees", 57.29578),
+        ("nitro", " (0 off, 1 on)", 1.0),
+        ("towed vehicle", " (1 when not the same one)", 0.0),
+    )
+    for (name, kind, entity), shows in sorted(parts.items()):
+        if kind != "shows":
+            continue
+        for (other, other_kind, other_entity), has in parts.items():
+            if other == name or other_kind != "has" or other_entity != entity:
+                continue
+            times = [sample[0] for sample in has]
+            for axis, (what, unit, scale) in enumerate(names, 1):
+                off = []
+                for sample in shows:
+                    index = bisect.bisect_left(times, sample[0])
+                    if 0 < index < len(has) and has[index][0] - has[index - 1][0] < 0.25:
+                        if scale:
+                            off.append(abs(sample[axis] - has[index][axis]) * scale)
+                        else:
+                            off.append(float(sample[axis] != has[index][axis]))
+                real = [sample[axis] for sample in has]
+                if off and max(real) != min(real):
+                    mean = sum(off) / len(off)
+                    off.sort()
+                    print(
+                        "   %s saw vehicle %s's %s (%.2f to %.2f in its own game) %.2f%s off (mean), %.2f at 95%%, "
+                        "%.2f worst"
+                        % (
+                            name, entity[1:], what, min(real) * (scale or 1.0), max(real) * (scale or 1.0), mean, unit,
+                            off[int(len(off) * 0.95)], off[-1],
+                        )
+                    )
+    met = contacts(traces)
+    if met:
+        print("== contacts")
+        print("\n".join(met))
     if network:
         print(
             "bench: network: ping %.0f ms, jitter %.0f ms, loss %.0f%%: %d datagrams passed, %d lost"

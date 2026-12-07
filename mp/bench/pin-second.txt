@@ -1,0 +1,4 @@
+# The car of pin-first.txt that is driven into the wall: it stands 9 m before it, its driver's hands off.
+2.0  car 560
+3.0  towall 1600 -2494 14.3 0.0 9
+16.0 quit

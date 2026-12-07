@@ -1,0 +1,22 @@
+# A tank (Rhino) on the Los Santos runway: it turns its turret right round one way, lifts its gun, drives off and
+# turns the turret back as it goes. Run it with turret-watcher.txt and
+#   --spawn "1600,-2494,13.6,4.71;1604,-2488,13.6,3.14"
+# The second stick turns the turret (X) and lifts the gun (Y).
+2.0  car 432
+3.0  warp 1600 -2494 13.6 4.71
+5.0  mark turn
+5.0  pad RightStickX 128
+9.0  pad RightStickX 0
+9.0  mark lift
+9.0  pad RightStickY -128
+11.0 pad RightStickY 0
+11.0 mark drive
+11.0 pad ButtonCross 255
+11.0 pad RightStickX -128
+15.0 pad RightStickX 0
+15.0 pad RightStickY 128
+16.0 pad RightStickY 0
+16.0 pad ButtonCross 0
+16.0 pad ButtonSquare 255
+18.0 pad ButtonSquare 0
+20.0 quit

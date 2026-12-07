@@ -1,0 +1,30 @@
+# A motorbike on the Los Santos runway: it sets off, weaves (the lean), rides on its back wheel, brakes on its
+# front one, then rides into the wall north of the runway and its rider is thrown off. Run it with
+# bike-watcher.txt and
+#   --spawn "1600,-2494,13.6,4.71;1604,-2488,13.6,3.14"
+# On a bike the left stick's Y leans the rider: back (128) lifts the front wheel, forward (-128) the back one.
+2.0  car 461
+3.0  warp 1600 -2494 13.6 4.71
+5.0  mark accelerate
+5.0  pad ButtonCross 200
+8.0  mark weave
+8.0  pad LeftStickX -45
+8.7  pad LeftStickX 45
+9.4  pad LeftStickX -45
+10.1 pad LeftStickX 0
+10.5 mark wheelie
+10.5 pad LeftStickY 128
+10.5 pad ButtonCross 255
+12.0 pad LeftStickY 0
+13.5 mark stoppie
+13.5 pad ButtonCross 0
+13.5 pad LeftStickY -128
+13.5 pad ButtonSquare 255
+16.0 pad ButtonSquare 0
+16.0 pad LeftStickY 0
+19.5 mark wall
+19.5 towall 1600 -2494 14.3 0.0 45
+20.5 pad ButtonCross 255
+24.5 pad ButtonCross 0
+24.5 mark after
+28.0 quit

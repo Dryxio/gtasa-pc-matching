@@ -1,0 +1,10 @@
+# A car driven into the side of another that stands across its way, 40 m up the Los Santos runway. Run it with
+# side-second.txt and
+#   --spawn "1600,-2494,13.6,4.71;1640,-2494,13.6,0"
+2.0  car 560
+3.0  warp 1600 -2494 13.6 4.71
+6.0  mark accelerate
+6.0  pad ButtonCross 255
+9.5  pad ButtonCross 0
+9.5  mark after
+14.0 quit

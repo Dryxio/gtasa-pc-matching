@@ -1,0 +1,15 @@
+# A chase's PIT: two cars going the same way down the Los Santos runway, this one a lane to the left and behind;
+# it catches up and turns into the other's rear wing. Run it with pit-second.txt and
+#   --spawn "1594,-2490.5,13.6,4.71;1606,-2494,13.6,4.71"
+2.0  car 411
+3.0  warp 1594 -2490.5 13.6 4.71
+6.0  mark accelerate
+6.0  pad ButtonCross 255
+9.6  mark turn in
+9.6  pad LeftStickX 100
+10.3 pad LeftStickX 0
+10.6 pad ButtonCross 0
+10.6 mark brake
+10.6 pad ButtonSquare 255
+12.4 pad ButtonSquare 0
+14.0 quit

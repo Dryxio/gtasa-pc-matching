@@ -4,7 +4,7 @@
 use crate::wire::{Reader, WireError, WireResult, Writer};
 
 /// Checked in the handshake: a client built from another version of this file is refused.
-pub const PROTOCOL_VERSION: u32 = 19;
+pub const PROTOCOL_VERSION: u32 = 20;
 /// The largest datagram either side sends, which fits any path's MTU.
 pub const MAX_DATAGRAM: usize = 1200;
 /// Server ticks, and the most a client sends its own state, a second.
@@ -29,6 +29,16 @@ pub mod packet {
 pub mod reject {
     pub const VERSION: u8 = 1;
     pub const FULL: u8 = 2;
+}
+
+/// `PlayerState::keys`: the driver's keys that are held, as states. What they do is the vehicle's: the two that
+/// turn an aircraft about its mast or its fin, and the one under the second stick (a car's hydraulics, an
+/// aeroplane's landing gear).
+pub mod drive_keys {
+    pub const TURN_LEFT: u8 = 1 << 0;
+    pub const TURN_RIGHT: u8 = 1 << 1;
+    pub const SPECIAL: u8 = 1 << 2;
+    pub const ALL: u8 = TURN_LEFT | TURN_RIGHT | SPECIAL;
 }
 
 /// `PlayerState::flags`: what the player is doing, as its own game has it (a state, not a key press, so a lost
@@ -117,6 +127,13 @@ pub struct PlayerState {
     pub steer: i8,
     pub gas: u8,
     pub brake: u8,
+    /// the driver's other commands. Its lean, -128 (forward) to 127 (back): a bike's rider's, an aircraft's nose
+    /// down and up
+    pub lean: i8,
+    /// the second stick, right and down positive: hydraulics, a turret, a tow truck's arm, a jet's nozzles
+    pub stick: [i8; 2],
+    /// `drive_keys`
+    pub keys: u8,
     /// the weapon in its hands, as the game numbers them (0 for none)
     pub weapon: u8,
     /// from a client, the health its own game has left it (it can say it's hurt, never that it's healed); from
@@ -223,6 +240,9 @@ impl Default for PlayerState {
             steer: 0,
             gas: 0,
             brake: 0,
+            lean: 0,
+            stick: [0; 2],
+            keys: 0,
             weapon: 0,
             health: FULL_HEALTH,
             armour: 0,
@@ -258,7 +278,7 @@ impl PlayerState {
     /// on foot
     pub const WIRE_LENGTH: usize = 39;
     /// what a vehicle adds
-    pub const VEHICLE_WIRE_LENGTH: usize = 4 + 1 + 3;
+    pub const VEHICLE_WIRE_LENGTH: usize = 4 + 1 + 3 + 4;
     /// what aiming adds
     pub const AIM_WIRE_LENGTH: usize = 12;
     /// what fighting adds
@@ -370,6 +390,10 @@ impl PlayerState {
             writer.u8(self.steer as u8);
             writer.u8(self.gas);
             writer.u8(self.brake);
+            writer.u8(self.lean as u8);
+            writer.u8(self.stick[0] as u8);
+            writer.u8(self.stick[1] as u8);
+            writer.u8(self.keys);
         }
     }
 
@@ -415,6 +439,9 @@ impl PlayerState {
             state.steer = reader.u8()? as i8;
             state.gas = reader.u8()?;
             state.brake = reader.u8()?;
+            state.lean = reader.u8()? as i8;
+            state.stick = [reader.u8()? as i8, reader.u8()? as i8];
+            state.keys = reader.u8()?;
         }
         Ok(state)
     }
@@ -434,6 +461,7 @@ impl PlayerState {
     pub fn commands_are_valid(&self) -> bool {
         let both = state_flags::VEHICLE | state_flags::ENTERING;
         self.flags & !state_flags::ALL == 0
+            && self.keys & !drive_keys::ALL == 0
             && self.move_amount <= MOVE_AMOUNT_FULL
             && self.flags & both != both
             && (self.flags & state_flags::LEAVING == 0 || self.flags & state_flags::VEHICLE != 0)
@@ -482,6 +510,16 @@ pub struct VehicleState {
     pub colours: [u8; 4],
     /// how far its six doors (bonnet, boot, four doors) stand open, 2 bits each: 0 shut to 3 wide open
     pub open: u16,
+    /// Its moving parts, as its own game has them. How fast its rotor or its propeller turns, 0 to 255.
+    pub spin: u8,
+    /// an aeroplane's landing gear: 0 down, 127 up, between them on its way up, below 0 on its way down
+    pub gear: i8,
+    /// its moving part, as the game counts it: a tow truck's arm, a tipper's bed, a jet's nozzles
+    pub part: u16,
+    /// its turret's turn and lift, in 10000ths of a radian
+    pub gun: [i16; 2],
+    /// the vehicle it tows, 0 for none
+    pub tow: u32,
 }
 
 pub mod vehicle_flags {
@@ -495,14 +533,18 @@ pub mod vehicle_flags {
     pub const HORN: u8 = 1 << 3;
     /// its siren is on
     pub const SIREN: u8 = 1 << 4;
-    pub const ALL: u8 = WRECKED | ENGINE | LIGHTS | HORN | SIREN;
+    /// it's fitted with hydraulics
+    pub const HYDRAULICS: u8 = 1 << 5;
+    /// its nitro burns
+    pub const NITRO: u8 = 1 << 6;
+    pub const ALL: u8 = WRECKED | ENGINE | LIGHTS | HORN | SIREN | HYDRAULICS | NITRO;
 }
 
 /// the most a vehicle's health is believed to be: a script can make one stronger than new
 pub const MAX_VEHICLE_HEALTH: u16 = 10000;
 
 impl VehicleState {
-    pub const WIRE_LENGTH: usize = 13 * 4 + 4 + 4 + 2 + 4 + 4 + 2;
+    pub const WIRE_LENGTH: usize = 13 * 4 + 4 + 4 + 2 + 4 + 4 + 2 + 12;
 
     fn fields(&self) -> impl Iterator<Item = &f32> {
         self.position
@@ -527,6 +569,12 @@ impl VehicleState {
             writer.u8(colour);
         }
         writer.u16(self.open);
+        writer.u8(self.spin);
+        writer.u8(self.gear as u8);
+        writer.u16(self.part);
+        writer.u16(self.gun[0] as u16);
+        writer.u16(self.gun[1] as u16);
+        writer.u32(self.tow);
     }
 
     pub fn read(reader: &mut Reader) -> WireResult<Self> {
@@ -551,6 +599,11 @@ impl VehicleState {
             *colour = reader.u8()?;
         }
         state.open = reader.u16()?;
+        state.spin = reader.u8()?;
+        state.gear = reader.u8()? as i8;
+        state.part = reader.u16()?;
+        state.gun = [reader.u16()? as i16, reader.u16()? as i16];
+        state.tow = reader.u32()?;
         Ok(state)
     }
 
@@ -572,6 +625,7 @@ impl VehicleState {
             && self.engine <= 250
             && self.flags & !vehicle_flags::ALL == 0
             && self.open >> 12 == 0
+            && self.gear != i8::MIN
     }
 }
 
@@ -1639,6 +1693,9 @@ mod tests {
             vehicle_id: 70_000,
             seat: 0,
             steer: -128,
+            lean: -128,
+            stick: [127, -128],
+            keys: drive_keys::ALL,
             gas: 255,
             brake: 3,
             ..state
@@ -1662,6 +1719,11 @@ mod tests {
             flags: vehicle_flags::WRECKED | vehicle_flags::SIREN,
             colours: [3, 126, 0, 1],
             open: 0b11_00_01_00_00_10,
+            spin: 200,
+            gear: -127,
+            part: 2000,
+            gun: [-31416, 5000],
+            tow: 70_001,
         };
         assert!(vehicle.is_valid());
         assert!(!VehicleState {
@@ -1690,7 +1752,12 @@ mod tests {
         }
         .is_valid());
         assert!(!VehicleState {
-            flags: 1 << 5,
+            flags: 1 << 7,
+            ..vehicle
+        }
+        .is_valid());
+        assert!(!VehicleState {
+            gear: -128,
             ..vehicle
         }
         .is_valid());

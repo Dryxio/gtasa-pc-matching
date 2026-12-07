@@ -1,0 +1,2 @@
+# Watches boat-pilot.txt's boat from the water beside where it sets off.
+20.0 quit

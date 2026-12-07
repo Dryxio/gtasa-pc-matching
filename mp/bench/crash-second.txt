@@ -1,0 +1,8 @@
+# The other car of crash-first.txt, coming the other way.
+2.0  car 411
+3.0  warp 1680 -2494 13.6 1.57
+6.0  mark accelerate
+6.0  pad ButtonCross 255
+11.0 pad ButtonCross 0
+11.0 mark after
+16.0 quit
