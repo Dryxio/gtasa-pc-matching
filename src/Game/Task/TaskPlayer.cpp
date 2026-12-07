@@ -195,6 +195,10 @@ bool CTaskSimplePlayerOnFoot::MakeAbortable(CPed *pPed, const int iPriority, con
 // ProcessSwimAnims' dive-angle conversion is Maths.h's DEGTORAD: libGTASA's row 2475:22 puts the multiply and the
 // divide in one column (was `SWIM_DIVE_UNDER_ANGLE * PI / 180.0f`)
 
+#if defined(GTA_MP)
+int MpGameFightHook(CPlayerPed *pPlayerPed, CPed *pTargetPed, int nCommand);
+#endif
+
 // Written from Android's source and the asm. PC has no crosshair test, no target vehicle and no magnetize target: the
 // melee code finds its target from the lock-on target, or the mouse's recruit ped. Android's GetEnterTargeting is
 // TargetJustDown() or TheCamera's byte at 0x20, its keyboard tests are CCamera::m_bUseMouse3rdPerson, and its
@@ -348,6 +352,11 @@ void CTaskSimplePlayerOnFoot::ProcessPlayerWeapon(CPlayerPed *pPlayerPed)
                 pStealthReadyAnim->SetBlendAmount(-2.0f);
         }
 
+#if defined(GTA_MP)
+        // The other games play this player's fight from the commands it gives it, and between players the server
+        // decides what a blow does: no kill by stealth on another player (mp/client/src/game_bridge.cpp)
+        nAttackCombo = (int8)MpGameFightHook(pPlayerPed, pTargetPed, nAttackCombo);
+#endif
         if (nAttackCombo)
         {
             if (nAttackCombo == MCOMMAND_STEALTH_KILL)

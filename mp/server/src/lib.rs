@@ -19,9 +19,9 @@ use sao_core::crypto::{derive_session_keys, Cipher, CookieSecret, Direction, Key
 use sao_core::handshake::{self, Cookie, COOKIE_LIFETIME};
 use sao_core::proto::{
     clean_name, packet, reject, state_flags, vehicle_flags, Message, PlayerState, SnapshotEntry,
-    VehicleEntry, VehicleState, FULL_HEALTH, MAX_DATAGRAM, MAX_SEATS, MAX_SNAPSHOT_ENTRIES,
-    MAX_VEHICLE_ENTRIES, MESSAGE_HEADER_LENGTH, PROTOCOL_VERSION, SNAPSHOT_HEADER_LENGTH,
-    TICK_RATE, TIMEOUT_MS, VEHICLE_MODELS,
+    VehicleEntry, VehicleState, FULL_ARMOUR, FULL_HEALTH, MAX_DATAGRAM, MAX_SEATS,
+    MAX_SNAPSHOT_ENTRIES, MAX_VEHICLE_ENTRIES, MESSAGE_HEADER_LENGTH, PROTOCOL_VERSION,
+    SNAPSHOT_HEADER_LENGTH, TICK_RATE, TIMEOUT_MS, VEHICLE_MODELS,
 };
 
 #[derive(Clone, Debug)]
@@ -60,10 +60,21 @@ pub struct Config {
     pub loadout: Vec<(u8, u16)>,
     /// how long a player stays dead
     pub respawn_delay: Duration,
-    /// the most hits a client may report a second: the fastest gun's bullets, with room
+    /// the armour a player is put in the world with, 0 to `FULL_ARMOUR`
+    pub armour: u8,
+    /// the most hits a client may report a second, whatever it holds: more is no game's doing. What each weapon
+    /// can do in a second is the weapon's (`weapon`).
     pub max_hits_per_second: u32,
     /// how much further than its gun's range a shooter may be from what it hit: the two have moved since
     pub hit_slack: f32,
+    /// the same for fists and blades, whose reach is an arm's
+    pub melee_slack: f32,
+    /// the most things a client may throw or launch a second
+    pub max_projectiles_per_second: u32,
+    /// how far from its player a thing thrown or launched may start
+    pub projectile_distance: f32,
+    /// how long after a player threw or launched something its blast can hurt
+    pub blast_time: Duration,
     /// how near its spawn point a player's game has to say it is for the server to take it as there
     pub spawn_distance: f32,
 }
@@ -88,8 +99,13 @@ impl Default for Config {
             spawn_points: Vec::new(),
             loadout: Vec::new(),
             respawn_delay: Duration::from_secs(5),
-            max_hits_per_second: 60,
+            armour: 0,
+            max_hits_per_second: 150,
             hit_slack: 20.0,
+            melee_slack: 4.0,
+            max_projectiles_per_second: 4,
+            projectile_distance: 15.0,
+            blast_time: Duration::from_secs(15),
             spawn_distance: 8.0,
         }
     }
@@ -115,31 +131,110 @@ pub enum Violation {
     BadVehicle,
     /// a weapon in its hands that the server didn't give it
     BadWeapon,
-    /// a hit no game reports: by a dead player, with a weapon it doesn't hold or that isn't a gun, on nobody
+    /// a hit no game reports: with a weapon it doesn't hold or that hurts nobody, on itself
     BadHit,
+    /// a thing no game throws: of a weapon it wasn't given or that isn't thrown, nowhere
+    BadProjectile,
 }
 
-/// What a gun's bullet takes from a player's health, and how far it carries: the game's weapon.dat. `None` for
-/// what isn't a gun whose bullets hit at once.
-fn gun(weapon: u8) -> Option<(u8, f32)> {
+/// How a weapon hurts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    /// a bullet, which hits at once
+    Bullet,
+    /// fists, or what's held in them
+    Melee,
+    /// what it throws or launches blows up: it hurts for a while after it was thrown
+    Blast,
+}
+
+/// What the server knows of a weapon that hurts players. Until gamemodes set them, the numbers are near the
+/// game's own (weapon.dat, melee.dat). Fire, gas and paint aren't here: what they do to a player is its own
+/// game's to say, as a fall is.
+#[derive(Clone, Copy, Debug)]
+struct Weapon {
+    kind: Kind,
+    /// what a hit takes from a player's armour, then health
+    damage: u8,
+    /// how far it carries: the shooter is no further than this from what it hit
+    range: f32,
+    /// the most hits it makes in a second: a shotgun's shell is many
+    rate: f32,
+    /// the hits one round of its ammunition can make; 0 for what takes none (fists, blades), and for what is
+    /// thrown, whose ammunition is counted when it's thrown
+    hits_a_round: u32,
+}
+
+/// The weapon numbered `weapon` by the game, if it hurts players.
+fn weapon(weapon: u8) -> Option<Weapon> {
+    let bullet = |damage, range, rate, hits_a_round| Weapon {
+        kind: Kind::Bullet,
+        damage,
+        range,
+        rate,
+        hits_a_round,
+    };
+    let melee = |damage, rate| Weapon {
+        kind: Kind::Melee,
+        damage,
+        range: 3.0,
+        rate,
+        hits_a_round: 0,
+    };
+    let blast = |damage, range| Weapon {
+        kind: Kind::Blast,
+        damage,
+        range,
+        rate: 8.0,
+        hits_a_round: 0,
+    };
     Some(match weapon {
-        22 => (25, 35.0),   // pistol
-        23 => (40, 35.0),   // silenced pistol
-        24 => (70, 35.0),   // desert eagle
-        25 => (10, 40.0),   // shotgun, a pellet
-        26 => (10, 35.0),   // sawn-off
-        27 => (15, 40.0),   // combat shotgun
-        28 => (20, 35.0),   // micro uzi
-        29 => (25, 45.0),   // mp5
-        30 => (30, 70.0),   // ak-47
-        31 => (30, 90.0),   // m4
-        32 => (20, 35.0),   // tec-9
-        33 => (75, 100.0),  // rifle
-        34 => (125, 100.0), // sniper rifle
-        38 => (140, 75.0),  // minigun
+        0 => melee(5, 4.0),                // fists
+        1 => melee(10, 4.0),               // brass knuckles
+        2 => melee(12, 4.0),               // golf club
+        3 => melee(10, 4.0),               // nightstick
+        4 => melee(15, 4.0),               // knife
+        5 => melee(12, 4.0),               // baseball bat
+        6 => melee(12, 4.0),               // shovel
+        7 => melee(10, 4.0),               // pool cue
+        8 => melee(35, 4.0),               // katana
+        9 => melee(15, 15.0),              // chainsaw: it cuts as long as it touches
+        10..=13 => melee(6, 4.0),          // the toys
+        14 => melee(5, 4.0),               // flowers
+        15 => melee(8, 4.0),               // cane
+        16 => blast(80, 80.0),             // grenade
+        18 => blast(25, 80.0), // molotov: its blast; the fire is each player's game's to say
+        22 => bullet(25, 35.0, 6.0, 1), // pistol
+        23 => bullet(40, 35.0, 5.0, 1), // silenced pistol
+        24 => bullet(70, 35.0, 4.0, 1), // desert eagle
+        25 => bullet(10, 40.0, 30.0, 15), // shotgun, a pellet
+        26 => bullet(10, 35.0, 45.0, 15), // sawn-off
+        27 => bullet(15, 40.0, 60.0, 15), // combat shotgun
+        28 => bullet(20, 35.0, 40.0, 1), // micro uzi, one in each hand
+        29 => bullet(25, 45.0, 20.0, 1), // mp5
+        30 => bullet(30, 70.0, 15.0, 1), // ak-47
+        31 => bullet(30, 90.0, 15.0, 1), // m4
+        32 => bullet(20, 35.0, 40.0, 1), // tec-9
+        33 => bullet(75, 100.0, 3.0, 1), // rifle
+        34 => bullet(125, 300.0, 3.0, 1), // sniper rifle
+        35 | 36 => blast(100, 300.0), // rockets
+        38 => bullet(140, 75.0, 100.0, 1), // minigun
+        39 => blast(80, 300.0), // satchel charge
         _ => return None,
     })
 }
+
+/// The detonator: the game hands it to a player that threw a satchel charge.
+const DETONATOR: u8 = 40;
+const SATCHEL: u8 = 39;
+
+/// Whether the weapon is thrown or launched: its game says so (`Message::Projectile`) and the others show it.
+fn is_thrown(weapon: u8) -> bool {
+    matches!(weapon, 16 | 17 | 18 | 35 | 36 | SATCHEL)
+}
+
+/// The fastest a thing thrown or launched moves, with room: a rocket.
+const MAX_PROJECTILE_SPEED: f32 = 400.0;
 
 #[derive(Default, Clone, Debug)]
 pub struct Stats {
@@ -166,9 +261,15 @@ pub struct Stats {
     pub bad_vehicle: u64,
     pub bad_weapon: u64,
     pub bad_hit: u64,
+    pub bad_projectile: u64,
+    /// things thrown or launched, passed on to the others
+    pub projectiles: u64,
+    /// those from too far from their player, too fast, or with no ammunition left
+    pub projectiles_refused: u64,
     /// hits that took health
     pub hits: u64,
-    /// hits from too far, or on a player already dead: honest games report those too, as what they show is late
+    /// hits from too far, on a player already dead, faster than the weapon makes them or past its ammunition:
+    /// honest games report those too, as what they show is late
     pub hits_refused: u64,
     pub deaths: u64,
     pub spawns: u64,
@@ -195,6 +296,7 @@ impl Stats {
             + self.bad_vehicle
             + self.bad_weapon
             + self.bad_hit
+            + self.bad_projectile
     }
 
     fn count(&mut self, violation: Violation) {
@@ -207,6 +309,7 @@ impl Stats {
             Violation::NotAClientMessage => self.not_a_client_message += 1,
             Violation::BadWeapon => self.bad_weapon += 1,
             Violation::BadHit => self.bad_hit += 1,
+            Violation::BadProjectile => self.bad_projectile += 1,
             Violation::BadVehicle => self.bad_vehicle += 1,
         }
     }
@@ -232,8 +335,11 @@ struct Player {
     seat: Option<(u32, u8)>,
     last_refusal: Option<Instant>,
     registers_this_second: u32,
-    /// its health, which only the server raises
+    /// its health and armour, which only the server raises
     health: u8,
+    armour: u8,
+    /// its game has said it has the armour it was last put in the world with
+    armour_shown: bool,
     alive: bool,
     /// when it's put back in the world, once dead
     respawn_at: Option<Instant>,
@@ -243,7 +349,45 @@ struct Player {
     awaiting: Option<[f32; 3]>,
     /// the weapons it was given
     weapons: Vec<u8>,
+    /// what's left of each one's ammunition, counted in the hits it can make (`Weapon::hits_a_round`) or, for
+    /// what is thrown, in throws
+    ammunition: Vec<(u8, u32)>,
     hits_this_second: u32,
+    projectiles_this_second: u32,
+    /// the seconds of fire it has in hand: a hit takes what its weapon needs to make one, and time gives it back
+    fire: f32,
+    fire_at: Instant,
+    /// what it threw or launched can hurt until then
+    blast_until: Option<Instant>,
+    /// the satchel charges it has laid and not set off
+    charges: u32,
+}
+
+impl Player {
+    /// Takes one hit's worth (or one throw) from what's left of the weapon's ammunition; false if there's none.
+    fn take_ammunition(&mut self, weapon: u8) -> bool {
+        match self.ammunition.iter_mut().find(|(held, _)| *held == weapon) {
+            Some((_, left)) if *left > 0 => {
+                *left -= 1;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the weapon made this hit no sooner than it can after its last ones.
+    fn take_fire(&mut self, rate: f32, now: Instant) -> bool {
+        // two seconds' worth in hand: its hits come in bunches when the way here is bad
+        const MOST: f32 = 2.0;
+        self.fire = (self.fire + now.duration_since(self.fire_at).as_secs_f32()).min(MOST);
+        self.fire_at = now;
+        let cost = 1.0 / rate;
+        if self.fire < cost {
+            return false;
+        }
+        self.fire -= cost;
+        true
+    }
 }
 
 struct Vehicle {
@@ -438,15 +582,28 @@ fn spawn(config: &Config, player: &mut Player, at: Option<([f32; 3], f32)>, turn
     player.spawned = true;
     player.alive = true;
     player.health = FULL_HEALTH;
+    player.armour = config.armour.min(FULL_ARMOUR);
+    player.armour_shown = false;
+    player.blast_until = None;
+    player.charges = 0;
     player.respawn_at = None;
     player.awaiting = placed.then_some(position);
     player.sample = None;
     player.weapons = config.loadout.iter().map(|&(weapon, _)| weapon).collect();
+    player.ammunition = config
+        .loadout
+        .iter()
+        .map(|&(held, rounds)| {
+            let hits = weapon(held).map_or(1, |weapon| weapon.hits_a_round.max(1));
+            (held, rounds as u32 * hits)
+        })
+        .collect();
     player.connection.queue_reliable(&Message::Spawn {
         placed,
         position,
         heading,
         health: FULL_HEALTH,
+        armour: player.armour,
         weapons: config.loadout.clone(),
     });
 }
@@ -692,12 +849,20 @@ impl Server {
                 last_refusal: None,
                 registers_this_second: 0,
                 health: FULL_HEALTH,
+                armour: 0,
+                armour_shown: false,
                 alive: true,
                 respawn_at: None,
                 spawned: false,
                 awaiting: None,
                 weapons: Vec::new(),
+                ammunition: Vec::new(),
                 hits_this_second: 0,
+                projectiles_this_second: 0,
+                fire: 2.0,
+                fire_at: now,
+                blast_until: None,
+                charges: 0,
             },
         );
         self.by_key.insert(connect.client_public, connection_id);
@@ -752,8 +917,10 @@ impl Server {
             player.states_this_second = 0;
             player.registers_this_second = 0;
             player.hits_this_second = 0;
+            player.projectiles_this_second = 0;
         }
         let mut hits: Vec<(u16, u16, u8)> = Vec::new();
+        let mut thrown: Vec<Message> = Vec::new();
         let mut died = false;
         // when the client sent this, on the server's clock: its samples are of then, not of when they arrive, so
         // that the way here being longer for one datagram than the next doesn't bend the path the others are shown
@@ -791,9 +958,21 @@ impl Server {
                             }
                             player.awaiting = None;
                         }
-                        if state.weapon != 0 && !player.weapons.contains(&state.weapon) {
+                        // the game hands the detonator to a player that threw a satchel charge
+                        let held = if state.weapon == DETONATOR {
+                            SATCHEL
+                        } else {
+                            state.weapon
+                        };
+                        if state.weapon != 0 && !player.weapons.contains(&held) {
                             self.stats.count(Violation::BadWeapon);
                             player.violations += 1;
+                            if self.verbose && player.violations <= 3 {
+                                println!(
+                                    "server: player {} ({}): holds weapon {}, which it wasn't given",
+                                    player.id, player.name, state.weapon
+                                );
+                            }
                             continue;
                         }
                         match check_state(&self.config, player.sample.as_ref(), &state, now) {
@@ -817,6 +996,12 @@ impl Server {
                                     if player.alive && state.health < player.health {
                                         player.health = state.health;
                                         died = player.health == 0;
+                                    }
+                                    // its armour too, once its game has shown it has what it was given
+                                    if state.armour >= player.armour {
+                                        player.armour_shown = true;
+                                    } else if player.alive && player.armour_shown {
+                                        player.armour = state.armour;
                                     }
                                 } else {
                                     self.stats.seats_refused += 1;
@@ -970,20 +1155,80 @@ impl Server {
                 }
                 Message::Hit { target, weapon } => {
                     player.hits_this_second += 1;
-                    let holds = player
-                        .sample
-                        .map_or(false, |(state, _, _)| state.weapon == weapon);
+                    let known = self::weapon(weapon);
+                    // what it threw hurts after it has something else in its hands; the rest, while it holds it
+                    let holds = match known.map(|weapon| weapon.kind) {
+                        Some(Kind::Blast) => player.weapons.contains(&weapon),
+                        Some(_) => player
+                            .sample
+                            .map_or(false, |(state, _, _)| state.weapon == weapon),
+                        None => false,
+                    };
                     if player.hits_this_second > self.config.max_hits_per_second {
                         Some(Violation::TooManyMessages)
-                    } else if !player.alive
-                        || player.awaiting.is_some()
-                        || !holds
-                        || gun(weapon).is_none()
-                        || target == player.id
-                    {
+                    } else if !holds || target == player.id {
                         Some(Violation::BadHit)
+                    } else if player.awaiting.is_some()
+                        || (!player.alive && known.map(|weapon| weapon.kind) != Some(Kind::Blast))
+                    {
+                        // an honest game's hit can come just after its player died; what it threw while alive
+                        // still blows up
+                        self.stats.hits_refused += 1;
+                        None
                     } else {
                         hits.push((player.id, target, weapon));
+                        None
+                    }
+                }
+                Message::Projectile {
+                    weapon,
+                    position,
+                    velocity,
+                    ..
+                } => {
+                    player.projectiles_this_second += 1;
+                    let finite = position
+                        .iter()
+                        .chain(velocity.iter())
+                        .all(|v| v.is_finite());
+                    let given = if weapon == DETONATOR { SATCHEL } else { weapon };
+                    if player.projectiles_this_second > self.config.max_projectiles_per_second {
+                        Some(Violation::TooManyMessages)
+                    } else if !finite || !is_thrown(given) || !player.weapons.contains(&given) {
+                        Some(Violation::BadProjectile)
+                    } else if player.awaiting.is_some() || (!player.alive && weapon != DETONATOR) {
+                        // the charges it laid can be what killed it
+                        self.stats.projectiles_refused += 1;
+                        None
+                    } else {
+                        let speed = distance(&velocity, &[0.0; 3]);
+                        let near = player.sample.map_or(false, |(state, _, _)| {
+                            distance(&state.position, &position) <= self.config.projectile_distance
+                        });
+                        let allowed = if weapon == DETONATOR {
+                            // its charges go off: they hurt from now
+                            let laid = player.charges > 0;
+                            player.charges = 0;
+                            laid
+                        } else {
+                            near && speed <= MAX_PROJECTILE_SPEED && player.take_ammunition(weapon)
+                        };
+                        if allowed {
+                            if weapon == SATCHEL {
+                                player.charges += 1;
+                            } else {
+                                player.blast_until = Some(now + self.config.blast_time);
+                            }
+                            self.stats.projectiles += 1;
+                            thrown.push(Message::Projectile {
+                                player_id: player.id,
+                                weapon,
+                                position,
+                                velocity,
+                            });
+                        } else {
+                            self.stats.projectiles_refused += 1;
+                        }
                         None
                     }
                 }
@@ -1000,9 +1245,24 @@ impl Server {
                 }
             }
         }
+        let thrower = player.id;
         if died {
-            let player_id = player.id;
-            self.kill(player_id, 0, 0, now);
+            self.kill(thrower, 0, 0, now);
+        }
+        // what it threw is shown by the games near enough to see it
+        let range = self.config.vehicle_range;
+        for message in thrown {
+            let Message::Projectile { position, .. } = message else {
+                continue;
+            };
+            for other in self.players.values_mut() {
+                let near = other.sample.map_or(false, |(state, _, _)| {
+                    distance(&state.position, &position) <= range
+                });
+                if other.id != thrower && near {
+                    other.connection.queue_reliable(&message);
+                }
+            }
         }
         for (shooter, target, weapon) in hits {
             self.hit(shooter, target, weapon, now);
@@ -1016,17 +1276,27 @@ impl Server {
             .find(|player| player.id == player_id)
     }
 
-    /// A bullet of `shooter`'s hit `target` in the shooter's game: the target loses what that gun takes, if the
-    /// two are within the gun's range of each other as the server has them and the target is alive.
+    /// A weapon of `shooter`'s hit `target` in the shooter's game: the target loses what that weapon takes, from
+    /// its armour first, if the weapon can have made that hit (its ammunition, how fast it hits, a blast only
+    /// after something was thrown), the two are within its range of each other as the server has them, and the
+    /// target is alive.
     fn hit(&mut self, shooter: u16, target: u16, weapon: u8, now: Instant) {
-        let Some((damage, range)) = gun(weapon) else {
+        let Some(known) = self::weapon(weapon) else {
             return;
         };
-        let from = self
-            .player_by_id(shooter)
-            .and_then(|player| player.sample)
-            .map(|(state, _, _)| state.position);
-        let reach = range + self.config.hit_slack;
+        let slack = match known.kind {
+            Kind::Melee => self.config.melee_slack,
+            Kind::Bullet | Kind::Blast => self.config.hit_slack,
+        };
+        let from = self.player_by_id(shooter).and_then(|player| {
+            let blast = known.kind == Kind::Blast;
+            let can = (!blast || player.blast_until.map_or(false, |until| now <= until))
+                && player.take_fire(known.rate, now)
+                && (known.hits_a_round == 0 || player.take_ammunition(weapon));
+            let state = player.sample.map(|(state, _, _)| state)?;
+            can.then_some(state.position)
+        });
+        let reach = known.range + slack;
         let Some(victim) = self.player_by_id(target) else {
             self.stats.hits_refused += 1;
             return;
@@ -1039,10 +1309,13 @@ impl Server {
             self.stats.hits_refused += 1;
             return;
         }
-        victim.health = victim.health.saturating_sub(damage);
-        let health = victim.health;
+        let absorbed = victim.armour.min(known.damage);
+        victim.armour -= absorbed;
+        victim.health = victim.health.saturating_sub(known.damage - absorbed);
+        let (health, armour) = (victim.health, victim.armour);
         victim.connection.queue_reliable(&Message::Health {
             health,
+            armour,
             by: shooter,
             weapon,
         });
@@ -1208,6 +1481,7 @@ impl Server {
                 player.sample.map(|(mut state, time_ms, _)| {
                     // a player's health is the server's to say, not its game's
                     state.health = player.health;
+                    state.armour = player.armour;
                     SnapshotEntry {
                         player_id: player.id,
                         time_ms,

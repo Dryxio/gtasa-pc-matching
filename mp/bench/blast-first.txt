@@ -1,0 +1,33 @@
+# What is thrown and launched (run it with blast-second.txt and
+#   --spawn "1600,-2494,13.6,4.71;1618,-2494,13.6,1.57" --loadout "16:5,35:5,34:20"):
+# the two players stand face to face, 18 m apart, where a grenade lands. This one throws two grenades at the
+# other, then from 12 m launches a rocket at it and shoots it through the sniper rifle's scope. Throwing and
+# firing are the pad's circle, aiming its R1, as a player's. (The game has one thrown weapon in a player's hands
+# at a time: satchel-first.txt has the others.)
+0.5  warp 1600 -2494 13.6 4.71
+3.0  weapon 16
+4.0  mark grenade
+4.0  pad ButtonCircle 255
+4.4  pad ButtonCircle 0
+9.0  pad ButtonCircle 255
+9.4  pad ButtonCircle 0
+# the other is dead, and back in its place at 22
+23.0 weapon 35
+24.0 mark rocket
+24.0 look player
+24.0 pad RightShoulder1 255
+26.0 pad ButtonCircle 255
+26.3 pad ButtonCircle 0
+27.5 pad RightShoulder1 0
+27.5 look away
+# dead again, and back at 37
+38.0 weapon 34
+39.0 mark sniper
+39.0 look player
+39.0 pad RightShoulder1 255
+41.0 pad ButtonCircle 255
+41.3 pad ButtonCircle 0
+42.5 pad RightShoulder1 0
+42.5 look away
+44.0 weapon 0
+52.0 quit

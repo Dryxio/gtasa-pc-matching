@@ -263,6 +263,7 @@ pub unsafe extern "C" fn mp_core_client_poll_event(
 const PLAYER_EVENT_SPAWN: i32 = 1;
 const PLAYER_EVENT_HEALTH: i32 = 2;
 const PLAYER_EVENT_DEATH: i32 = 3;
+const PLAYER_EVENT_PROJECTILE: i32 = 4;
 
 /// `MpPlayerEvent` in mp_core.h
 #[repr(C)]
@@ -271,13 +272,17 @@ pub struct MpPlayerEvent {
     /// SPAWN: where, and which way
     pub position: [f32; 3],
     pub heading: f32,
+    /// PROJECTILE: how it moves, a second's
+    pub velocity: [f32; 3],
     /// SPAWN and HEALTH: the client's player's health. DEATH: 0
     pub health: u8,
-    /// HEALTH and DEATH: the weapon that did it
+    /// HEALTH and DEATH: the weapon that did it. PROJECTILE: the weapon thrown or launched
     pub weapon: u8,
     /// SPAWN: 1 when the server puts the player at position, 0 when it stays where it is
     pub placed: u8,
-    /// DEATH: who died
+    /// SPAWN and HEALTH: the client's player's armour
+    pub armour: u8,
+    /// DEATH: who died. PROJECTILE: whose it is
     pub player_id: u16,
     /// HEALTH and DEATH: who did it, 0 for nobody
     pub by: u16,
@@ -308,7 +313,9 @@ pub unsafe extern "C" fn mp_core_client_poll_player_event(
         placed: 0,
         position: [0.0; 3],
         heading: 0.0,
+        velocity: [0.0; 3],
         health: 0,
+        armour: 0,
         weapon: 0,
         player_id: 0,
         by: 0,
@@ -322,9 +329,11 @@ pub unsafe extern "C" fn mp_core_client_poll_player_event(
             position,
             heading,
             health,
+            armour,
             weapons,
         } => {
             written.kind = PLAYER_EVENT_SPAWN;
+            written.armour = armour;
             written.placed = placed as u8;
             written.position = position;
             written.heading = heading;
@@ -335,8 +344,26 @@ pub unsafe extern "C" fn mp_core_client_poll_player_event(
                 written.weapon_count = index as u16 + 1;
             }
         }
-        PlayerEvent::Health { health, by, weapon } => {
+        PlayerEvent::Projectile {
+            player_id,
+            weapon,
+            position,
+            velocity,
+        } => {
+            written.kind = PLAYER_EVENT_PROJECTILE;
+            written.player_id = player_id;
+            written.weapon = weapon;
+            written.position = position;
+            written.velocity = velocity;
+        }
+        PlayerEvent::Health {
+            health,
+            armour,
+            by,
+            weapon,
+        } => {
             written.kind = PLAYER_EVENT_HEALTH;
+            written.armour = armour;
             written.health = health;
             written.by = by;
             written.weapon = weapon;
@@ -365,6 +392,31 @@ pub unsafe extern "C" fn mp_core_client_hit(client: *mut Client, target: u16, we
     if let Some(client) = client.as_mut() {
         client.hit(target, weapon);
     }
+}
+
+/// Tells the server the client's player threw or launched this in its game: where it starts and how it moves (a
+/// second's). With the detonator as `weapon`, its charges go off.
+///
+/// # Safety
+/// As `mp_core_client_free`; `position` and `velocity` are null or point to three floats.
+#[no_mangle]
+pub unsafe extern "C" fn mp_core_client_projectile(
+    client: *mut Client,
+    weapon: u8,
+    position: *const f32,
+    velocity: *const f32,
+) {
+    let (Some(client), false, false) = (client.as_mut(), position.is_null(), velocity.is_null())
+    else {
+        return;
+    };
+    let position = std::slice::from_raw_parts(position, 3);
+    let velocity = std::slice::from_raw_parts(velocity, 3);
+    client.projectile(
+        weapon,
+        [position[0], position[1], position[2]],
+        [velocity[0], velocity[1], velocity[2]],
+    );
 }
 
 /// Copies up to `capacity` of the vehicles other games simulate into `out` and returns how many there are in

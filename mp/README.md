@@ -45,7 +45,11 @@ This folder is not part of the upstream project (Almamu/gtasa-pc-matching). It l
 | `port/linux/platform/osw_linux.cpp` | `main`, before `CGame::Shutdown()` | `MpClientStop()` |
 | `src/Game/Core/Pad.cpp` | `CPad::UpdatePads`, after the pads' update | `MpGamePadHook()`: a test script's hold on the local pad |
 | `port/linux/platform/window_sdl2.cpp`, `platform.h` | beside `PortTakeScreenshotRequest` | `PortRequestScreenshot()`: a test script's `shot` |
-| `src/Game/Weapons/Weapon.cpp` | the top of `CWeapon::GenerateDamageEvent` | `MpGameDamageHook()`: a bullet on a remote player, or a remote player's bullet, does nothing here; the local player's is told to the server |
+| `src/Game/Weapons/Weapon.cpp` | the top of `CWeapon::GenerateDamageEvent` | `MpGameDamageHook()`: a bullet or a blow on a remote player, or a remote player's, does nothing here; the local player's is told to the server |
+| `src/Game/Task/TaskPlayer.cpp` | `ProcessPlayerWeapon`, before the fight's command is given | `MpGameFightHook()`: the command is kept for the other games; no kill by stealth on a player |
+| `src/Game/Weapons/ProjectileInfo.cpp` | `CProjectileInfo::AddProjectile`, before the projectile is made | `MpGameProjectileHook()`: the local player's is told to the server, a remote player's is made as its game said |
+| `src/Game/Core/World.cpp` | `CWorld::UseDetonator` | `MpGameDetonatorHook()`: a detonator sets off its owner's charges only, and the others are told |
+| `src/Game/Core/World.cpp` | `CWorld::TriggerExplosionSectorList` | `MpGameExplosionHook()`, `MpGameExplosionSpares()`: the local player's blast on a remote player is told to the server; a remote player's throws the local player without hurting it here |
 | `src/Game/Control/gamelogic.cpp` | `CGameLogic::Update`, `GAMESTATE_DEATH` | `MpGameRespawnHook()`: on a server the dead player waits for the server's word and comes back where it says, with no hospital fee, no weapons taken and the clock left alone |
 
 In the engine, for remote players that are players of the game (docs/architecture.md, decision 5):
@@ -122,7 +126,8 @@ with `passenger-rider.txt`, `fight-first.txt` with `fight-second.txt`, `damage-o
 prints each vehicle's health and parts as the game that has it and the games that show it last said them).
 
 `--spawn "x,y,z,heading;..."` and `--loadout "weapon:ammunition,..."` are the server's `$SAO_SPAWN` and
-`$SAO_LOADOUT`: where it puts players, each in turn, and the weapons it gives them. The fight scripts need both
+`$SAO_LOADOUT`: where it puts players, each in turn, and the weapons it gives them (`--armour <n>` is
+`$SAO_ARMOUR`). The fight scripts need both
 (`--spawn "1600,-2494,13.6,4.71;1612,-2494,13.6,1.57;1606,-2486,13.6,3.14" --loadout "24:500,31:500"`); for a
 game with weapons the bench also prints its bullets that hit, the times it was hurt, the deaths it was told of and
 its health as the server had it. A script holds a weapon with `weapon <n>`, points its camera with `look player`
@@ -164,6 +169,14 @@ Phase 2, first step. What works:
   it tells everybody, each game plays the death, and 5 s later the server puts the player back whole at its next
   spawn point with its weapons. A player can only lower its own health (a fall, a crash). No police, no hospital
   fee, and one player's death doesn't move the clock.
+- **Armour, reloading, fists and blades, the scope, explosives.** Armour is the server's too and takes the hits
+  first. A reload is the weapon's own state, put on the remote player's weapon so the game plays it. A fight is
+  the game's own fight task on the remote player, given each command its game gave (a punch, a block), once. A
+  rifle's scope and the other first-person sights aim where the camera looks. What is thrown or launched (a
+  grenade, a molotov, a satchel charge, tear gas, a rocket) is told once, with where it starts and how it moves,
+  and made the same in the games nearby; a detonator sets off its owner's charges only. A blow or a blast on
+  another player is claimed to the server like a bullet. The server counts ammunition and how fast each weapon
+  can hit, and a blast only counts after something was thrown.
 
 Measured on one Mac over the loopback, bots and server together (2026-12-06): 1000 bots, 9.8 ms mean tick of the
 33 ms a tick has, 18 kB/s sent to each. Not measured: a real network, several machines, 1000 bots with delay and loss.
@@ -182,6 +195,9 @@ Measured the same way with the bench (2026-12-07), headless:
 | `swap-*` | a player gets out and walks away, the other gets in and drives off | 0 cm standing, 0 to 4 cm driven by its new owner |
 | `passenger-*` | a driver and a passenger, 140 m down the runway | 5 cm mean seen from the passenger's game |
 | `fight-*` | 12 m apart: one aims, sidesteps and kills the other with an M4 (4 bullets), who comes back and kills it with a Desert Eagle (2) | 4 cm; each death and return told to both games, also at 120 ms, 30 ms, 5% |
+| `melee-*` | an arm's length apart: four punches (5 each), then a katana (35 each) until the other is dead | every blow claimed and counted, also at 120 ms, 30 ms, 3% |
+| `blast-*` | two grenades from 18 m, then a rocket and a sniper's shot through the scope from 12 m | each thing thrown seen by the other game; 80 a grenade, dead by the second, by the rocket, by the shot |
+| `satchel-*` | two satchel charges at the other's feet, set off from 25 m | the charges and the detonator seen by the other game; 80 taken |
 
 With a bad network (2026-12-07), a car another game drives to 180 km/h (`driving-*`), as the watcher's game
 showed it against where the driver's game had it at that moment:
@@ -236,13 +252,16 @@ Known gaps, next:
 - **A jump of the player's place** (a script's `warp`, the game's own after the intro) is refused by the server as
   too fast until it has caught up at top speed, and a vehicle can't be registered until then: the bench's scripts
   wait 14 s after their warp. Places the server itself decides come with spawning.
-- **Of weapons, only bullets from on foot**: fists and blades, thrown and fired explosives, fire, the sniper's
-  scope, drive-bys, reloading and armour aren't synchronised. A remote player never runs out: ammunition isn't
-  counted by the server yet, and neither is the gun's own rate of fire (60 hits a second at most, any gun). The
-  server has no map, so a hit through a wall counts. Bullets don't damage a vehicle another game simulates. A
-  death by anything but a player's bullet (a fall, a fire) is the player's own game saying its health is 0.
-  What a gun takes is a table in the server's code (mp/server/src/lib.rs, `gun`), the same wherever the bullet
-  lands: a gamemode will set it, and the head, the body and the limbs can then differ.
+- **Weapons, what's left.** Shooting from a vehicle isn't shown by the other games. Fire, gas and paint (the
+  flamethrower, a molotov's fire, tear gas, the spray can) are shown, and what they do to a player is that
+  player's own game saying its health dropped, as for a fall: nobody is credited with the kill, and a cheat
+  doesn't burn. A blast always takes the same (80 for a grenade), however near it was. A player thrown down or
+  hit isn't seen falling or flinching by the others, no kill by stealth between players, and the throw itself
+  isn't animated on a remote player (what it threw appears from its hand). A heat-seeking rocket flies straight
+  in the other games. A pistol-whip counts as that gun's bullet. Ammunition is counted from hits and throws, not
+  from shots that missed. The server has no map, so a hit through a wall counts. Bullets don't damage a vehicle
+  another game simulates. What a weapon takes is a table in the server's code (mp/server/src/lib.rs, `weapon`),
+  the same wherever it lands: a gamemode will set it, and the head, the body and the limbs can then differ.
 - **The story's script still runs under a server**: its help boxes are hidden and its wanted level kept at 0,
   but its missions, markers and money are there. It goes when gamemodes come.
 - **The player's own model and clothes** come with their synchronisation.

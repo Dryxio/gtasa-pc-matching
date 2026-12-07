@@ -246,3 +246,12 @@ the server's. The shooter's game claims each bullet that hit a player (`Hit`), t
 (`Health`) and, at 0, everybody (`Death`), then puts the player back (`Spawn`: the place, the health, the
 weapons; with no place of the server's, the player stays where it is). The game plays the death and the return
 with its own code (`CTaskComplexDie`, `CGameLogic`'s resurrection), which waits for the server's word.
+
+The other weapons follow the same two rules: the game's own code plays them on the remote player, and what they
+do to a player is claimed to the server. A fight is `CTaskSimpleFight`, given the commands the player's own game
+gave its own (the state carries the last one and a count, so each is given once). A reload is the weapon's
+reloading state, set on the remote player's weapon. What is thrown or launched is a message of its own
+(`Projectile`: the weapon, where it starts, how it moves), sent once and reliably, and made in the other games by
+`CProjectileInfo::AddProjectile` itself; the one a remote player's own tasks would make here is refused, so there
+is one. Its blast is claimed by the thrower's game, as the weapon thrown, and throws the other players down in
+their games without hurting them there. Fire is not claimed: a burning player's own game lowers its health.

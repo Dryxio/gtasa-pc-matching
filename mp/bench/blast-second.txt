@@ -1,0 +1,6 @@
+# The other side of blast-first.txt: this player stands where the grenades land, then, each time it has died, 12 m
+# from the first.
+0.5  warp 1618 -2494 13.6 1.57
+22.0 warp 1612 -2494 13.6 1.57
+37.0 warp 1612 -2494 13.6 1.57
+52.0 quit

@@ -75,6 +75,8 @@ struct RemoteView {
     // how far the game had it, the last frame, from where its own game had it at the instant shown; -1 before
     float gap = -1.0f;
     int health = -1;  // as last said to stderr
+    int armour = 0;
+    bool reloading = false;
 };
 
 struct VehicleSample {
@@ -478,19 +480,29 @@ void TakePlayerEvents(int playerId)
             fprintf(stderr, "mp: put in the world %s (%.1f, %.1f, %.1f), health %u, %u weapons\n",
                     event.placed ? "at" : "where it is, near", event.position[0], event.position[1],
                     event.position[2], (unsigned)event.health, (unsigned)event.weapon_count);
-            MpGameLocalSpawn(event.placed, event.position, event.heading, event.health, event.weapons,
-                             event.ammunition, event.weapon_count);
+            MpGameLocalSpawn(event.placed, event.position, event.heading, event.health, event.armour,
+                             event.weapons, event.ammunition, event.weapon_count);
             break;
         case MP_PLAYER_HEALTH:
             fprintf(stderr, "mp: health %u, by player %u's weapon %u\n", (unsigned)event.health, (unsigned)event.by,
                     (unsigned)event.weapon);
-            MpGameLocalHealth(event.health, event.weapon);
+            MpGameLocalHealth(event.health, event.armour, event.weapon);
             break;
+        case MP_PLAYER_PROJECTILE: {
+            // shown if the player that threw it is
+            auto found = views.find(event.player_id);
+            bool shown = found != views.end() && found->second.shown >= 0;
+            fprintf(stderr, "mp: player %u threw weapon %u%s\n", (unsigned)event.player_id, (unsigned)event.weapon,
+                    shown ? "" : ", not shown");
+            if (shown)
+                MpGameRemoteProjectile(found->second.shown, event.weapon, event.position, event.velocity);
+            break;
+        }
         case MP_PLAYER_DEATH:
             fprintf(stderr, "mp: player %u died, by player %u's weapon %u\n", (unsigned)event.player_id,
                     (unsigned)event.by, (unsigned)event.weapon);
             if ((int)event.player_id == playerId)
-                MpGameLocalHealth(0, event.weapon);
+                MpGameLocalHealth(0, 0, event.weapon);
             break;
         }
     }
@@ -504,6 +516,13 @@ void TakePlayerEvents(int playerId)
                 break;
             }
         }
+    }
+    float position[3], velocity[3];
+    while (MpGameTakeProjectile(&weapon, position, velocity)) {
+        mp_core_client_projectile(client, weapon, position, velocity);
+        fprintf(stderr, "mp: threw weapon %u\n", (unsigned)weapon);
+        fprintf(stderr, "mp: thrown from (%.1f, %.1f, %.1f) at (%.1f, %.1f, %.1f) a second\n", position[0],
+                position[1], position[2], velocity[0], velocity[1], velocity[2]);
     }
 }
 
@@ -587,6 +606,16 @@ void UpdateRemotes(size_t count, bool haveOwn, const MpPlayerState &own)
             if (remote.state.health != view.health) {
                 view.health = remote.state.health;
                 fprintf(stderr, "mp: player %u has health %u\n", (unsigned)remote.id, (unsigned)remote.state.health);
+            }
+            bool remoteReloads = (remote.state.flags & MP_STATE_RELOADING) != 0;
+            if (remoteReloads != view.reloading) {
+                view.reloading = remoteReloads;
+                if (remoteReloads)
+                    fprintf(stderr, "mp: player %u reloads\n", (unsigned)remote.id);
+            }
+            if (remote.state.armour != view.armour) {
+                view.armour = remote.state.armour;
+                fprintf(stderr, "mp: player %u has armour %u\n", (unsigned)remote.id, (unsigned)remote.state.armour);
             }
             view.samples.push_back({remote.time_ms, remote.state});
             if (view.samples.size() > kMaxSamples)
@@ -840,6 +869,24 @@ void MpClientFrame(void)
         saidHealth = own.health;
         saidWeapon = own.weapon;
         fprintf(stderr, "mp: own health %u, weapon %u\n", (unsigned)own.health, (unsigned)own.weapon);
+    }
+    static int saidArmour = -1, saidFight = 0;
+    if (haveOwn && status == MP_STATUS_CONNECTED && own.armour != saidArmour) {
+        saidArmour = own.armour;
+        fprintf(stderr, "mp: own armour %u\n", (unsigned)own.armour);
+    }
+    static bool saidReloading = false;
+    bool reloading = haveOwn && (own.flags & MP_STATE_RELOADING) != 0;
+    if (status == MP_STATUS_CONNECTED && reloading != saidReloading) {
+        saidReloading = reloading;
+        if (reloading)
+            fprintf(stderr, "mp: own reload\n");
+    }
+    int fight = haveOwn && (own.flags & MP_STATE_FIGHTING) ? 1 + own.strike : 0;
+    if (status == MP_STATUS_CONNECTED && fight != saidFight) {
+        saidFight = fight;
+        if (fight != 0)
+            fprintf(stderr, "mp: own fight command %u, strike %u\n", (unsigned)own.fight, (unsigned)own.strike);
     }
     if (status != lastStatus) {
         lastStatus = status;

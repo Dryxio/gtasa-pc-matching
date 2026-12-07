@@ -38,7 +38,10 @@
 #include "Vehicles/Planes.h"
 #include "Vehicles/QuadBike.h"
 #include "Vehicles/Vehicle.h"
+#include "Objects/Projectile.h"
+#include "Weapons/ProjectileInfo.h"
 #include "Weapons/Weapon.h"
+#include "Weapons/explosion.h"
 #include "Weapons/WeaponInfo.h"
 #include "skeleton/skeleton.h"
 
@@ -91,6 +94,8 @@ static const float kSteerFull = 127.0f;
 static bool online;
 // The local player's health as the server has it: the game can lower it (a fall, a fire), never raise it.
 static float serverHealth = MP_FULL_HEALTH;
+// its armour, likewise
+static float serverArmour;
 // the server killed the local player, or its own game did: said dead until it's put back in the world
 static bool localDead;
 // where the server puts the local player back, kept until the game has played its death (CGameLogic::Update)
@@ -109,6 +114,31 @@ struct Hit {
 };
 static Hit hits[64];
 static int hitCount;
+// when the local player's blast last hit each remote player: one blast is told once
+static uint32 lastBlast[WORLD_MAX_PLAYERS];
+static const uint32 kBlastAgainMs = 500;
+// what the local player threw or launched in this game, until the client module takes it
+struct Thrown {
+    uint8_t weapon;
+    float position[3];
+    float velocity[3];
+};
+static Thrown thrown[16];
+static int thrownCount;
+// the weapon it last threw or launched: what its blasts are told as
+static int lastThrown;
+// a remote player's, being made here as its own game said (MpGameRemoteProjectile)
+static bool makingProjectile;
+static CVector makingPosition;
+static CVector makingSpeed;
+// the local player's fight: the last command it gave it, and how many it has given
+static uint8_t fightCommand;
+static uint8_t fightStrike;
+// each remote player's count of commands as last played here
+static uint8_t remoteStrike[WORLD_MAX_PLAYERS];
+static bool remoteFighting[WORLD_MAX_PLAYERS];
+// a remote player's weapon was put in its reloading state for the reload its own game is in
+static bool remoteReloading[WORLD_MAX_PLAYERS];
 // a remote player this game has shown dying
 static bool remoteDead[WORLD_MAX_PLAYERS];
 // a remote player never runs out: its own game decides when it fires
@@ -121,6 +151,74 @@ static bool IsGun(int weapon)
     if (weapon <= WEAPONTYPE_UNARMED || weapon >= WEAPONTYPE_LAST_WEAPONTYPE)
         return false;
     return CWeaponInfo::GetWeaponInfo((eWeaponType)weapon, WEAPONSKILL_STD)->GetWeaponFireType() == FIRETYPE_INSTANT_HIT;
+}
+
+// Fists, or what's held in them.
+static bool IsMelee(int weapon)
+{
+    return weapon >= WEAPONTYPE_UNARMED && weapon <= WEAPONTYPE_CANE;
+}
+
+// A weapon the game's gun task holds up and aims: guns, launchers, and what sprays.
+static bool IsAimed(int weapon)
+{
+    return (weapon >= WEAPONTYPE_PISTOL && weapon <= WEAPONTYPE_MINIGUN) ||
+           (weapon >= WEAPONTYPE_SPRAYCAN && weapon <= WEAPONTYPE_CAMERA);
+}
+
+// What is thrown or launched: the projectile's type, which for a launcher isn't the weapon's.
+static bool IsThrown(int weapon)
+{
+    return weapon == WEAPONTYPE_GRENADE || weapon == WEAPONTYPE_TEARGAS || weapon == WEAPONTYPE_MOLOTOV ||
+           weapon == WEAPONTYPE_ROCKET || weapon == WEAPONTYPE_ROCKET_HS || weapon == WEAPONTYPE_REMOTE_SATCHEL_CHARGE;
+}
+
+// The weapon a projectile comes from, which is what the server knows it by.
+static int WeaponOfProjectile(int projectile)
+{
+    if (projectile == WEAPONTYPE_ROCKET)
+        return WEAPONTYPE_ROCKETLAUNCHER;
+    if (projectile == WEAPONTYPE_ROCKET_HS)
+        return WEAPONTYPE_ROCKETLAUNCHER_HS;
+    return projectile;
+}
+
+static int ProjectileOfWeapon(int weapon)
+{
+    if (weapon == WEAPONTYPE_ROCKETLAUNCHER)
+        return WEAPONTYPE_ROCKET;
+    if (weapon == WEAPONTYPE_ROCKETLAUNCHER_HS)
+        return WEAPONTYPE_ROCKET_HS;
+    return weapon;
+}
+
+static bool IsRemotePlayer(CEntity *entity)
+{
+    return entity != NULL && entity->GetIsTypePed() && ((CPed *)entity)->IsPlayer() &&
+           ((CPlayerPed *)entity)->IsRemote();
+}
+
+static void QueueHit(CPed *remote, int weapon)
+{
+    if (hitCount >= (int)(sizeof(hits) / sizeof(hits[0])))
+        return;
+    hits[hitCount].slot = ((CPlayerPed *)remote)->GetPadNumber();
+    hits[hitCount].weapon = (uint8_t)weapon;
+    hitCount++;
+}
+
+static void QueueThrown(int weapon, const CVector &position, const CVector &speed)
+{
+    if (thrownCount >= (int)(sizeof(thrown) / sizeof(thrown[0])))
+        return;
+    Thrown &entry = thrown[thrownCount++];
+    entry.weapon = (uint8_t)weapon;
+    entry.position[0] = position.x;
+    entry.position[1] = position.y;
+    entry.position[2] = position.z;
+    entry.velocity[0] = speed.x * kStepsPerSecond;
+    entry.velocity[1] = speed.y * kStepsPerSecond;
+    entry.velocity[2] = speed.z * kStepsPerSecond;
 }
 
 // Has the weapon's models in memory, and keeps them there.
@@ -158,25 +256,121 @@ static bool IsDying(CPed *ped)
     return ped->GetPedState() == PED_DIE || ped->GetPedState() == PED_DEAD;
 }
 
-// Called by CWeapon::GenerateDamageEvent, with a bullet's hit on a ped. Between players the server decides: a hit
-// of the local player's on a remote player is kept for the server, a remote player's on the local player is the
-// other game's to report, and neither does anything in this game but show. Says whether the hit was taken in.
+// Called by CWeapon::GenerateDamageEvent, with a weapon's hit on a ped. Between players the server decides: a hit
+// of the local player's on a remote player (a bullet, a blow) is kept for the server, a remote player's on the
+// local player is the other game's to report, and neither does anything in this game but show. Gas and what
+// sprays are each game's own to take, as fire is. Says whether the hit was taken in.
 bool MpGameDamageHook(CPed *hit, CEntity *by, int weapon)
 {
     if (!online)
         return false;
     CPlayerPed *local = FindPlayerPed();
-    bool hitRemote = hit->IsPlayer() && ((CPlayerPed *)hit)->IsRemote();
-    bool byRemote = by != NULL && by->GetIsTypePed() && ((CPed *)by)->IsPlayer() && ((CPlayerPed *)by)->IsRemote();
-    if (hitRemote) {
-        if (by == local && IsGun(weapon) && hitCount < (int)(sizeof(hits) / sizeof(hits[0]))) {
-            hits[hitCount].slot = ((CPlayerPed *)hit)->GetPadNumber();
-            hits[hitCount].weapon = (uint8_t)weapon;
-            hitCount++;
-        }
+    bool told = IsGun(weapon) || IsMelee(weapon);
+    if (IsRemotePlayer(hit)) {
+        if (by == local && told)
+            QueueHit(hit, weapon);
         return true;
     }
-    return hit == local && byRemote;
+    return hit == local && IsRemotePlayer(by) && (told || weapon == WEAPONTYPE_EXPLOSION);
+}
+
+// Called by CWorld::TriggerExplosionSectorList for each ped a blast reaches: the local player's on a remote player
+// is kept for the server, as the weapon it last threw.
+void MpGameExplosionHook(CPed *ped, CEntity *owner)
+{
+    if (!online || owner == NULL || owner != FindPlayerPed() || lastThrown == 0 || !IsRemotePlayer(ped))
+        return;
+    int slot = ((CPlayerPed *)ped)->GetPadNumber();
+    uint32 now = CTimer::GetTimeInMilliseconds();
+    if (lastBlast[slot] != 0 && now - lastBlast[slot] < kBlastAgainMs)
+        return;
+    lastBlast[slot] = now != 0 ? now : 1;
+    QueueHit(ped, lastThrown);
+}
+
+// Whether a blast throws the ped without hurting it here: a remote player's on the local player, which the other
+// game reports.
+bool MpGameExplosionSpares(CPed *ped, CEntity *owner)
+{
+    return online && ped == FindPlayerPed() && IsRemotePlayer(owner);
+}
+
+// Called by CProjectileInfo::AddProjectile with what it's about to make. The local player's is kept for the
+// server; a remote player's is made only as its own game said, there and moving so. Says whether it's made.
+bool MpGameProjectileHook(CEntity *owner, int weapon, CMatrix *matrix, CVector *speed)
+{
+    if (!online || owner == NULL || !owner->GetIsTypePed() || !((CPed *)owner)->IsPlayer())
+        return true;
+    if (((CPlayerPed *)owner)->IsRemote()) {
+        if (!makingProjectile)
+            return false;
+        if (weapon == WEAPONTYPE_ROCKET || weapon == WEAPONTYPE_ROCKET_HS) {
+            // it points the way it goes
+            CVector forward = makingSpeed;
+            if (forward.Magnitude() > 0.0001f) {
+                forward.Normalise();
+                CVector right = CrossProduct(forward, CVector(0.0f, 0.0f, 1.0f));
+                if (right.Magnitude() < 0.001f)
+                    right = CVector(1.0f, 0.0f, 0.0f);
+                right.Normalise();
+                matrix->GetRight() = right;
+                matrix->GetForward() = forward;
+                matrix->GetUp() = CrossProduct(right, forward);
+            }
+        }
+        matrix->GetTranslate() = makingPosition;
+        *speed = makingSpeed;
+        return true;
+    }
+    if (IsThrown(weapon)) {
+        lastThrown = WeaponOfProjectile(weapon);
+        QueueThrown(lastThrown, matrix->GetTranslate(), *speed);
+    }
+    return true;
+}
+
+// Sets off the satchel charges this player laid, as CProjectileInfo::RemoveDetonatorProjectiles does everybody's.
+static void Detonate(CEntity *owner)
+{
+    for (int i = 0; i < MAX_PROJECTILES; i++) {
+        CProjectileInfo *info = &gaProjectileInfo[i];
+        CProjectile *projectile = CProjectileInfo::ms_apProjectile[i];
+        if (!info->m_bProjectileActive || projectile == NULL ||
+            info->m_eProjectileType != WEAPONTYPE_REMOTE_SATCHEL_CHARGE || info->m_pEntProjectileOwner != owner)
+            continue;
+        CExplosion::AddExplosion(NULL, owner, EXP_TYPE_GRENADE, projectile->GetPosition(), 0, true, -1.0f, false);
+        info->m_bProjectileActive = false;
+        info->RemoveFXSystem(false);
+        projectile->m_nFlags.bRemoveFromWorld = true;
+    }
+}
+
+// Called by CWorld::UseDetonator: on a server a player's detonator sets off its own charges, and the local
+// player's is told to the others. Says whether it was taken in.
+bool MpGameDetonatorHook(CEntity *user)
+{
+    if (!online)
+        return false;
+    Detonate(user);
+    if (user != NULL && user == FindPlayerPed()) {
+        lastThrown = WEAPONTYPE_REMOTE_SATCHEL_CHARGE;
+        QueueThrown(WEAPONTYPE_DETONATOR, user->GetPosition(), CVector(0.0f, 0.0f, 0.0f));
+    }
+    return true;
+}
+
+// Called by CTaskSimplePlayerOnFoot::ProcessPlayerWeapon with the command the local player gives its fight this
+// frame (0 for none): kept for the other games, which play it. Another player isn't killed by stealth: what a blow
+// does to it is the server's to decide. Returns the command to give.
+int MpGameFightHook(CPlayerPed *ped, CPed *target, int command)
+{
+    if (!online || command == 0 || ped != FindPlayerPed())
+        return command;
+    if (command == MCOMMAND_STEALTH_KILL && target != NULL && target->IsPlayer())
+        command = MCOMMAND_ATTACK_1;
+    fightCommand = (uint8_t)command;
+    fightStrike++;
+    return command;
 }
 
 // Called by CGameLogic::Update when the dead local player is to be put back in the world: -1 with no server (the
@@ -205,7 +399,7 @@ static void GiveLoadout(CPlayerPed *ped)
     }
     ped->SetCurrentWeapon(WEAPONTYPE_UNARMED);
     ped->m_nHealth = serverHealth;
-    ped->m_nArmour = 0.0f;
+    ped->m_nArmour = serverArmour;
     loadoutPending = false;
 }
 
@@ -222,11 +416,13 @@ void MpGameSetOnline(int connected)
     online = connected != 0;
 }
 
-void MpGameLocalSpawn(int placed, const float *position, float heading, uint8_t health, const uint8_t *weapons,
-                      const uint16_t *ammunition, int count)
+void MpGameLocalSpawn(int placed, const float *position, float heading, uint8_t health, uint8_t armour,
+                      const uint8_t *weapons, const uint16_t *ammunition, int count)
 {
     CPlayerPed *ped = FindPlayerPed();
     serverHealth = health;
+    serverArmour = armour;
+    lastThrown = 0;
     loadoutCount = count > MP_MAX_LOADOUT ? MP_MAX_LOADOUT : count;
     for (int i = 0; i < loadoutCount; i++) {
         loadoutWeapons[i] = weapons[i];
@@ -254,12 +450,15 @@ void MpGameLocalSpawn(int placed, const float *position, float heading, uint8_t 
     GiveLoadout(ped);
 }
 
-void MpGameLocalHealth(uint8_t health, int weapon)
+void MpGameLocalHealth(uint8_t health, uint8_t armour, int weapon)
 {
     CPlayerPed *ped = FindPlayerPed();
     serverHealth = health;
+    serverArmour = armour;
     if (ped == NULL || localDead)
         return;
+    if (ped->m_nArmour > (float)armour)
+        ped->m_nArmour = armour;
     if (health == 0) {
         localDead = true;
         if (!IsDying(ped))
@@ -267,6 +466,22 @@ void MpGameLocalHealth(uint8_t health, int weapon)
     } else if (ped->m_nHealth > (float)health) {
         ped->m_nHealth = health;
     }
+}
+
+int MpGameTakeProjectile(uint8_t *weapon, float *position, float *velocity)
+{
+    if (thrownCount == 0)
+        return 0;
+    // oldest first: a charge is laid before it's set off
+    *weapon = thrown[0].weapon;
+    for (int i = 0; i < 3; i++) {
+        position[i] = thrown[0].position[i];
+        velocity[i] = thrown[0].velocity[i];
+    }
+    thrownCount--;
+    for (int i = 0; i < thrownCount; i++)
+        thrown[i] = thrown[i + 1];
+    return 1;
 }
 
 int MpGameTakeHit(int *handle, uint8_t *weapon)
@@ -486,8 +701,14 @@ int MpGameLocalPlayer(MpPlayerState *state, int *vehicleHandle)
                 ped->m_nHealth = serverHealth;  // only the server heals
             else
                 serverHealth = ped->m_nHealth;
+            if (ped->m_nArmour > serverArmour)
+                ped->m_nArmour = serverArmour;
+            else
+                serverArmour = ped->m_nArmour;
         }
     }
+    float armour = localDead || dying ? 0.0f : CMaths::Min((float)MP_FULL_ARMOUR, ped->m_nArmour);
+    state->armour = (uint8_t)(armour + 0.999f);
     float health = localDead || dying ? 0.0f : CMaths::Min((float)MP_FULL_HEALTH, ped->m_nHealth);
     state->health = (uint8_t)(health + 0.999f);  // rounded up: a breath of health isn't death
 
@@ -496,7 +717,7 @@ int MpGameLocalPlayer(MpPlayerState *state, int *vehicleHandle)
     state->weapon = (uint8_t)(weapon > WEAPONTYPE_UNARMED && weapon < WEAPONTYPE_LAST_WEAPONTYPE ? weapon : 0);
     CTaskSimpleUseGun *gun = ped->GetPedIntelligence()->GetTaskUseGun();
     if (gun != NULL && !gun->GetIsFinished() && gun->GetWeaponInfo() != NULL && !ped->m_nPedFlags.bInVehicle &&
-        !dying && IsGun(weapon)) {
+        !dying && IsAimed(weapon)) {
         int command = gun->GetCurrentCommand();
         if (command == GCOMMAND_AIM || command == GCOMMAND_FIRE || command == GCOMMAND_FIREBURST ||
             command == GCOMMAND_RELOAD) {
@@ -504,7 +725,10 @@ int MpGameLocalPlayer(MpPlayerState *state, int *vehicleHandle)
             CVector from = ped->GetPosition() + CVector(0.0f, 0.0f, ATTACK_GUN_HEIGHT);
             CVector start, target;
             CEntity *locked = ped->GetWeaponLockOnTarget();
-            if (locked != NULL)
+            if (TheCamera.Using1stPersonWeaponMode())
+                // through a scope or a sight: where the camera looks
+                target = TheCamera.Cams[TheCamera.ActiveCam].Source + TheCamera.Cams[TheCamera.ActiveCam].Front * range;
+            else if (locked != NULL)
                 target = locked->GetPosition();
             else if (TheCamera.Cams[0].Mode == CCam::MODE_AIMWEAPON)
                 TheCamera.Find3rdPersonCamTargetVector(range, from, start, target);
@@ -517,6 +741,16 @@ int MpGameLocalPlayer(MpPlayerState *state, int *vehicleHandle)
             if (gun->GetIsFiring())
                 state->flags |= MP_STATE_FIRING;
         }
+    }
+    // Reloading is the weapon's own state: its clip is empty, and it's filled when the time is up.
+    if (IsAimed(weapon) && !ped->m_nPedFlags.bInVehicle && !dying &&
+        ped->GetWeapon()->GetWeaponState() == WEAPONSTATE_RELOADING)
+        state->flags |= MP_STATE_RELOADING;
+    // Its fight, with its fists or what's in them: the last command it gave it, and how many it has given.
+    if (ped->GetPedIntelligence()->GetTaskFighting() != NULL && !ped->m_nPedFlags.bInVehicle && !dying) {
+        state->flags |= MP_STATE_FIGHTING;
+        state->fight = fightCommand;
+        state->strike = fightStrike;
     }
     return 1;
 }
@@ -617,25 +851,87 @@ static void SetWeapon(CPlayerPed *ped, const MpPlayerState *state)
 // Has the remote player raise its gun at the place its own game aims at, and fire while that game fires: the
 // game's own gun task, told every frame as CTaskSimplePlayerOnFoot::ProcessPlayerWeapon tells the local player's.
 // What its bullets hit here is its own game's to report.
-static void SetGun(CPlayerPed *ped, const MpPlayerState *state)
+static void SetGun(int slot, CPlayerPed *ped, const MpPlayerState *state)
 {
     CPedIntelligence *intelligence = ped->GetPedIntelligence();
     CTaskSimpleUseGun *gun = intelligence->GetTaskUseGun();
     int weapon = ped->GetWeapon()->GetWeaponType();
-    bool aiming = (state->flags & MP_STATE_AIMING) && weapon == state->weapon && IsGun(weapon);
+    // Reloading, as its own game has it: the weapon here is put in the same state, which the game plays (and
+    // ends) by itself, and its gun task is told as CTaskSimplePlayerOnFoot::ProcessPlayerWeapon tells it.
+    CWeapon *held = ped->GetWeapon();
+    bool reloading = (state->flags & MP_STATE_RELOADING) && weapon == state->weapon && IsAimed(weapon);
+    if (reloading && !remoteReloading[slot]) {
+        held->m_eState = WEAPONSTATE_RELOADING;
+        held->m_nTimer = CTimer::GetTimeInMilliseconds() +
+                         CWeaponInfo::GetWeaponInfo((eWeaponType)weapon, WEAPONSKILL_STD)->GetWeaponReloadTime();
+    }
+    remoteReloading[slot] = reloading;
+    reloading = reloading && held->GetWeaponState() == WEAPONSTATE_RELOADING;
+    if (reloading && gun != NULL)
+        gun->ControlGun(ped, NULL, GCOMMAND_RELOAD);
+    bool aiming = (state->flags & MP_STATE_AIMING) && weapon == state->weapon && IsAimed(weapon);
     if (!aiming) {
         if (gun != NULL)
             gun->PlayerPassiveControlGun();
         return;
     }
     CVector target(state->aim[0], state->aim[1], state->aim[2]);
-    int8 command = state->flags & MP_STATE_FIRING ? GCOMMAND_FIRE : GCOMMAND_AIM;
+    int8 command = reloading ? GCOMMAND_RELOAD : state->flags & MP_STATE_FIRING ? GCOMMAND_FIRE : GCOMMAND_AIM;
     if (intelligence->GetTaskSecondaryAttack() == NULL) {
         intelligence->AddTaskSecondaryAttack(new CTaskSimpleUseGun(NULL, target, command, 1, false));
     } else if (gun != NULL) {
         gun->MpSetTarget(target);
         gun->ControlGun(ped, NULL, command);
     }
+}
+
+// Has the remote player fight as its own game has it fight: the game's own fight task, given the commands that
+// game gave its own, each once. What its blows hit here is its own game's to report.
+static void SetFight(int slot, CPlayerPed *ped, const MpPlayerState *state)
+{
+    CPedIntelligence *intelligence = ped->GetPedIntelligence();
+    CTaskSimpleFight *fight = intelligence->GetTaskFighting();
+    if (!(state->flags & MP_STATE_FIGHTING) || !IsMelee(ped->GetWeapon()->GetWeaponType())) {
+        if (fight != NULL && remoteFighting[slot])
+            fight->ControlFight(NULL, MCOMMAND_END_SLOW);
+        remoteFighting[slot] = false;
+        return;
+    }
+    // its first sample of a fight is of the command that started it
+    bool given = !remoteFighting[slot] || state->strike != remoteStrike[slot];
+    remoteFighting[slot] = true;
+    remoteStrike[slot] = state->strike;
+    int8 command = MCOMMAND_IDLE;
+    if (given && state->fight >= MCOMMAND_BLOCK && state->fight < MCOMMAND_STEALTH_KILL)
+        command = (int8)state->fight;
+    if (fight != NULL)
+        fight->ControlFight(NULL, command);
+    else if (command != MCOMMAND_IDLE && intelligence->GetTaskSecondaryAttack() == NULL)
+        intelligence->AddTaskSecondaryAttack(new CTaskSimpleFight(NULL, command, PLAYER_FIGHT_IDLE_PERIOD));
+}
+
+void MpGameRemoteProjectile(int slot, uint8_t weapon, const float *position, const float *velocity)
+{
+    CPlayerPed *ped = RemotePed(slot);
+    if (ped == NULL)
+        return;
+    if (weapon == WEAPONTYPE_DETONATOR) {
+        Detonate(ped);
+        return;
+    }
+    int projectile = ProjectileOfWeapon(weapon);
+    if (!IsThrown(projectile) || !LoadWeapon(weapon))
+        return;
+    makingPosition = CVector(position[0], position[1], position[2]);
+    makingSpeed = CVector(velocity[0], velocity[1], velocity[2]) * (1.0f / kStepsPerSecond);
+    CVector direction = makingSpeed;
+    if (direction.Magnitude() > 0.0001f)
+        direction.Normalise();
+    else
+        direction = ped->GetMatrix().GetForward();
+    makingProjectile = true;
+    CProjectileInfo::AddProjectile(ped, (eWeaponType)projectile, makingPosition, 0.0f, &direction, NULL);
+    makingProjectile = false;
 }
 
 // The driving commands on the slot's pad, as the keys of pad mode 0 that CVehicle::ProcessControlInputs reads:
@@ -1155,6 +1451,9 @@ int MpGameRemoteCreate(const MpPlayerState *state)
     remoteVehicle[slot] = -1;
     remoteSeat[slot] = 0;
     remoteDead[slot] = false;
+    remoteFighting[slot] = false;
+    remoteReloading[slot] = false;
+    lastBlast[slot] = 0;
 
     CPlayerPed::SetupPlayerPed(slot);
     CPlayerPed *ped = CWorld::Players[slot].pPed;
@@ -1205,7 +1504,9 @@ int MpGameRemoteUpdate(int slot, const MpPlayerState *state, int vehicleHandle)
         return 1;
     SetWeapon(ped, state);
     SetCommands(slot, ped, state);
-    SetGun(ped, state);
+    SetGun(slot, ped, state);
+    SetFight(slot, ped, state);
+    ped->m_nArmour = state->armour;
 
     // The commands move it as the game moves a player; this closes what gap is left to where its own game has it.
     CVector gap = CVector(state->position[0], state->position[1], state->position[2]) - ped->GetPosition();

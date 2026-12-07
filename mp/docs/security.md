@@ -56,12 +56,22 @@ is worth (to others in it, to a gamemode's rules) isn't decided yet.
 
 **As built (2026-12-07), lives.** The server holds each player's health and the weapons it gave it. A state can
 lower its player's health, never raise it, and can't hold a weapon the server didn't give (the state is dropped).
-A hit is believed when the shooter is alive and in the world, holds the gun it names in its last state, the gun
-is one that fires bullets, the target is alive, the two are within the gun's range plus 20 m as the server has
-them now, and the shooter has sent fewer than 60 hits in the last second; the damage is the server's table, not
-the claim's. A dead player's states and hits count for nothing until the server has put it back and it says it is
-there (within 8 m of the place). Not checked yet: where the target was when the shot was fired (the second of
-history), the gun's own rate of fire, ammunition, the direction the shooter faced, and anything in between.
+A hit is believed when the shooter is alive and in the world, holds the weapon it names in its last state, the
+weapon is one the server knows (a gun, fists or a blade, an explosive), the target is alive, the two are within
+the weapon's range plus a slack as the server has them now (20 m for a bullet or a blast, 4 m for a blow), the
+weapon can have hit that fast (each has its own rate, with two seconds' worth in hand for a bad network) and it
+has ammunition left (counted from hits and throws); the damage is the server's table, not the claim's, and
+armour, which is the server's as health is, takes it first. A dead player's states and hits count for nothing
+until the server has put it back and it says it is there (within 8 m of the place).
+
+What is thrown or launched is passed on to the games nearby when its player is alive, was given that weapon, has
+some left, and says it starts within 15 m of where the server has it, no faster than a rocket. A blast is believed
+only for a while after its player threw something (15 s; for satchel charges, after the detonator), and still
+counts if what it threw killed it meanwhile. A detonator with no charge laid does nothing.
+
+Left to each player's own game, so trusted from the victim and credited to nobody: fire, gas and paint, falls,
+crashes, drowning. Not checked yet: where the target was when the shot was fired (the second of history), where
+a blast was, the direction the shooter faced, and anything in between.
 
 A refused message costs the sender: violations are counted, logged with their evidence, and passed to the gamemode
 and to the server's own limits (correct, warn, kick).

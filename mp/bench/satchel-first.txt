@@ -1,0 +1,17 @@
+# Satchel charges (run it with satchel-second.txt and
+#   --spawn "1600,-2494,13.6,4.71;1605,-2494,13.6,1.57" --loadout "39:5"):
+# the two players stand face to face, 5 m apart. This one throws two charges at the other's feet, steps well back,
+# takes the detonator the game gave it with the first, and sets them off with its circle.
+0.5  warp 1600 -2494 13.6 4.71
+3.0  weapon 39
+4.0  mark throw
+4.0  pad ButtonCircle 255
+4.4  pad ButtonCircle 0
+8.0  pad ButtonCircle 255
+8.4  pad ButtonCircle 0
+10.0 warp 1580 -2494 13.6 4.71
+11.0 weapon 40
+12.0 mark detonator
+12.0 pad ButtonCircle 255
+12.2 pad ButtonCircle 0
+22.0 quit

@@ -4,7 +4,7 @@
 use crate::wire::{Reader, WireError, WireResult, Writer};
 
 /// Checked in the handshake: a client built from another version of this file is refused.
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 6;
 /// The largest datagram either side sends, which fits any path's MTU.
 pub const MAX_DATAGRAM: usize = 1200;
 /// Server ticks, and the most a client sends its own state, a second.
@@ -47,8 +47,21 @@ pub mod state_flags {
     pub const AIMING: u16 = 1 << 7;
     /// with AIMING: it's firing
     pub const FIRING: u16 = 1 << 8;
-    pub const ALL: u16 =
-        SPRINT | DUCK | JUMP | VEHICLE | HANDBRAKE | ENTERING | LEAVING | AIMING | FIRING;
+    /// its gun is being reloaded
+    pub const RELOADING: u16 = 1 << 9;
+    /// it's fighting with its hands or what it holds in them: `fight` and `strike` say how
+    pub const FIGHTING: u16 = 1 << 10;
+    pub const ALL: u16 = SPRINT
+        | DUCK
+        | JUMP
+        | VEHICLE
+        | HANDBRAKE
+        | ENTERING
+        | LEAVING
+        | AIMING
+        | FIRING
+        | RELOADING
+        | FIGHTING;
 }
 
 /// `PlayerState::move_amount` at a stick pushed all the way.
@@ -90,6 +103,14 @@ pub struct PlayerState {
     /// from a client, the health its own game has left it (it can say it's hurt, never that it's healed); from
     /// the server, the player's health as the server has it. 0 is dead.
     pub health: u8,
+    /// its armour, as its health: its game can say it has less, and the server says what it has. 0 to
+    /// `FULL_ARMOUR`.
+    pub armour: u8,
+    /// when `flags` has FIGHTING (not on the wire otherwise): what its fight is doing, as the game numbers a
+    /// fight's commands (idle, block, the attacks), 0 to `MAX_FIGHT_COMMAND`
+    pub fight: u8,
+    /// with `fight`: counts its strikes, so that each is played once
+    pub strike: u8,
     /// the place in the world its gun points at, when `flags` has AIMING; not on the wire otherwise
     pub aim: [f32; 3],
 }
@@ -111,6 +132,9 @@ impl Default for PlayerState {
             brake: 0,
             weapon: 0,
             health: FULL_HEALTH,
+            armour: 0,
+            fight: 0,
+            strike: 0,
             aim: [0.0; 3],
         }
     }
@@ -118,6 +142,10 @@ impl Default for PlayerState {
 
 /// A player's health when it's whole.
 pub const FULL_HEALTH: u8 = 100;
+/// A player's armour at its most.
+pub const FULL_ARMOUR: u8 = 100;
+/// The last of the game's commands to a fight.
+pub const MAX_FIGHT_COMMAND: u8 = 19;
 /// The weapons the game has, by its numbers.
 pub const MAX_WEAPON: u8 = 46;
 /// The most weapons a spawn gives.
@@ -128,11 +156,17 @@ pub const VEHICLE_MODELS: std::ops::RangeInclusive<u16> = 400..=611;
 
 impl PlayerState {
     /// on foot
-    pub const WIRE_LENGTH: usize = 38;
+    pub const WIRE_LENGTH: usize = 39;
     /// what a vehicle adds
     pub const VEHICLE_WIRE_LENGTH: usize = 4 + 1 + 3;
     /// what aiming adds
     pub const AIM_WIRE_LENGTH: usize = 12;
+    /// what fighting adds
+    pub const FIGHT_WIRE_LENGTH: usize = 2;
+
+    pub fn is_fighting(&self) -> bool {
+        self.flags & state_flags::FIGHTING != 0
+    }
 
     pub fn is_aiming(&self) -> bool {
         self.flags & state_flags::AIMING != 0
@@ -155,6 +189,11 @@ impl PlayerState {
             } else {
                 0
             }
+            + if self.is_fighting() {
+                Self::FIGHT_WIRE_LENGTH
+            } else {
+                0
+            }
     }
 
     pub fn write(&self, writer: &mut Writer) {
@@ -167,10 +206,15 @@ impl PlayerState {
         writer.u16(self.move_amount);
         writer.u8(self.weapon);
         writer.u8(self.health);
+        writer.u8(self.armour);
         if self.is_aiming() {
             for value in self.aim.iter() {
                 writer.f32(*value);
             }
+        }
+        if self.is_fighting() {
+            writer.u8(self.fight);
+            writer.u8(self.strike);
         }
         if self.has_vehicle() {
             writer.u32(self.vehicle_id);
@@ -192,10 +236,15 @@ impl PlayerState {
         state.move_amount = reader.u16()?;
         state.weapon = reader.u8()?;
         state.health = reader.u8()?;
+        state.armour = reader.u8()?;
         if state.is_aiming() {
             for value in state.aim.iter_mut() {
                 *value = reader.f32()?;
             }
+        }
+        if state.is_fighting() {
+            state.fight = reader.u8()?;
+            state.strike = reader.u8()?;
         }
         if state.has_vehicle() {
             state.vehicle_id = reader.u32()?;
@@ -228,6 +277,8 @@ impl PlayerState {
             && (self.flags & state_flags::FIRING == 0 || self.is_aiming())
             && self.weapon <= MAX_WEAPON
             && self.health <= FULL_HEALTH
+            && self.armour <= FULL_ARMOUR
+            && self.fight <= MAX_FIGHT_COMMAND
             && (!self.has_vehicle() || (self.seat < MAX_SEATS && self.vehicle_id != 0))
     }
 }
@@ -414,10 +465,27 @@ pub enum Message {
         position: [f32; 3],
         heading: f32,
         health: u8,
+        armour: u8,
         weapons: Vec<(u8, u16)>,
     },
-    /// server to client: the client's player's health is now this, by `by`'s `weapon` (0 for nobody's)
-    Health { health: u8, by: u16, weapon: u8 },
+    /// server to client: the client's player's health and armour are now these, by `by`'s `weapon` (0 for
+    /// nobody's)
+    Health {
+        health: u8,
+        armour: u8,
+        by: u16,
+        weapon: u8,
+    },
+    /// Something thrown or launched: a grenade, a rocket. Client to server: the client's player did, in its
+    /// game (`player_id` 0); server to client: `player_id` did, and the client's game makes the same thing
+    /// there, moving so. `velocity` is a second's. With the detonator as `weapon` nothing is made: that
+    /// player's charges go off.
+    Projectile {
+        player_id: u16,
+        weapon: u8,
+        position: [f32; 3],
+        velocity: [f32; 3],
+    },
     /// server to client: a player died, by `killer`'s `weapon` (0 for nobody's)
     Death {
         player_id: u16,
@@ -444,6 +512,7 @@ const TYPE_HIT: u8 = 24;
 const TYPE_SPAWN: u8 = 25;
 const TYPE_HEALTH: u8 = 26;
 const TYPE_DEATH: u8 = 27;
+const TYPE_PROJECTILE: u8 = 28;
 
 /// type and length
 pub const MESSAGE_HEADER_LENGTH: usize = 3;
@@ -475,6 +544,7 @@ impl Message {
             Message::Spawn { .. } => TYPE_SPAWN,
             Message::Health { .. } => TYPE_HEALTH,
             Message::Death { .. } => TYPE_DEATH,
+            Message::Projectile { .. } => TYPE_PROJECTILE,
         }
     }
 
@@ -556,6 +626,7 @@ impl Message {
                 position,
                 heading,
                 health,
+                armour,
                 weapons,
             } => {
                 writer.u8(*placed as u8);
@@ -564,6 +635,7 @@ impl Message {
                 }
                 writer.f32(*heading);
                 writer.u8(*health);
+                writer.u8(*armour);
                 let count = weapons.len().min(MAX_LOADOUT);
                 writer.u8(count as u8);
                 for (weapon, ammunition) in &weapons[..count] {
@@ -571,10 +643,28 @@ impl Message {
                     writer.u16(*ammunition);
                 }
             }
-            Message::Health { health, by, weapon } => {
+            Message::Health {
+                health,
+                armour,
+                by,
+                weapon,
+            } => {
                 writer.u8(*health);
+                writer.u8(*armour);
                 writer.u16(*by);
                 writer.u8(*weapon);
+            }
+            Message::Projectile {
+                player_id,
+                weapon,
+                position,
+                velocity,
+            } => {
+                writer.u16(*player_id);
+                writer.u8(*weapon);
+                for value in position.iter().chain(velocity.iter()) {
+                    writer.f32(*value);
+                }
             }
             Message::Death {
                 player_id,
@@ -671,6 +761,7 @@ impl Message {
                 let position = [reader.f32()?, reader.f32()?, reader.f32()?];
                 let heading = reader.f32()?;
                 let health = reader.u8()?;
+                let armour = reader.u8()?;
                 let count = reader.u8()? as usize;
                 let mut weapons = Vec::with_capacity(count.min(MAX_LOADOUT));
                 for _ in 0..count {
@@ -681,13 +772,21 @@ impl Message {
                     position,
                     heading,
                     health,
+                    armour,
                     weapons,
                 }
             }
             TYPE_HEALTH => Message::Health {
                 health: reader.u8()?,
+                armour: reader.u8()?,
                 by: reader.u16()?,
                 weapon: reader.u8()?,
+            },
+            TYPE_PROJECTILE => Message::Projectile {
+                player_id: reader.u16()?,
+                weapon: reader.u8()?,
+                position: [reader.f32()?, reader.f32()?, reader.f32()?],
+                velocity: [reader.f32()?, reader.f32()?, reader.f32()?],
             },
             TYPE_DEATH => Message::Death {
                 player_id: reader.u16()?,
@@ -844,6 +943,53 @@ mod tests {
             name: "Sweet".into(),
         });
         round_trip(Message::Left { player_id: 7 });
+        let fighting = PlayerState {
+            flags: state_flags::FIGHTING | state_flags::RELOADING,
+            armour: 60,
+            fight: MAX_FIGHT_COMMAND,
+            strike: 255,
+            ..state
+        };
+        assert!(fighting.commands_are_valid());
+        round_trip(Message::State(fighting));
+        assert_eq!(
+            Message::State(fighting).encode_body().len(),
+            PlayerState::WIRE_LENGTH + PlayerState::FIGHT_WIRE_LENGTH
+        );
+        assert!(!PlayerState {
+            fight: MAX_FIGHT_COMMAND + 1,
+            ..fighting
+        }
+        .commands_are_valid());
+        assert!(!PlayerState {
+            armour: FULL_ARMOUR + 1,
+            ..state
+        }
+        .commands_are_valid());
+        round_trip(Message::Hit {
+            target: 3,
+            weapon: 24,
+        });
+        round_trip(Message::Spawn {
+            placed: true,
+            position: [1.0, 2.0, 3.0],
+            heading: 0.5,
+            health: 100,
+            armour: 50,
+            weapons: vec![(24, 500), (16, 5)],
+        });
+        round_trip(Message::Health {
+            health: 40,
+            armour: 0,
+            by: 2,
+            weapon: 16,
+        });
+        round_trip(Message::Projectile {
+            player_id: 4,
+            weapon: 16,
+            position: [1.0, 2.0, 3.0],
+            velocity: [10.0, 0.0, 5.0],
+        });
     }
 
     #[test]

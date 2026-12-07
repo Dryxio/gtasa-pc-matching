@@ -3,6 +3,7 @@
 
     bench.py <game data folder> <name>=<script> [<name>=<script> ...] [--windowed] [--seconds N] [--keep]
              [--ping MS] [--jitter MS] [--loss PERCENT] [--spawn POINTS] [--loadout WEAPONS]
+             [--armour N]
 
 Each <name>=<script> starts a game whose player has that name and is played by that script (mp/client/src/client.cpp,
 $GTASA_MP_SCRIPT). The games run with no window (the headless build, build/headless-mp) unless --windowed (the
@@ -13,8 +14,8 @@ own games had them is printed, grouped by what the other player was doing (the m
 --ping, --jitter and --loss put a bad network between the games and the server: every datagram, each way, is held
 for half the ping plus up to the jitter (so datagrams overtake each other), or lost, PERCENT of them.
 
---spawn and --loadout are the server's $SAO_SPAWN and $SAO_LOADOUT (mp/server/src/main.rs): where players are put
-in the world and with which weapons.
+--spawn, --loadout and --armour are the server's $SAO_SPAWN, $SAO_LOADOUT and $SAO_ARMOUR (mp/server/src/main.rs):
+where players are put in the world, with which weapons and with how much armour.
 
 Then what a player would have seen: each game also traces, every frame and with the computer's clock, where it
 has what it simulates and where it shows what the others simulate ($GTASA_MP_TRACE). One game's "shows" against
@@ -199,7 +200,7 @@ def main():
     address = "127.0.0.1:%d" % port
     server_log = open(os.path.join(run, "server.log"), "w")
     server_environment = dict(os.environ)
-    for name, variable in (("--spawn", "SAO_SPAWN"), ("--loadout", "SAO_LOADOUT")):
+    for name, variable in (("--spawn", "SAO_SPAWN"), ("--loadout", "SAO_LOADOUT"), ("--armour", "SAO_ARMOUR")):
         if name in arguments:
             server_environment[variable] = arguments[arguments.index(name) + 1]
     processes = [
@@ -267,7 +268,12 @@ def main():
         # weapons, health and death: what this game was told and what it reported
         fights = [
             ("put in the world", r"^mp: put in the world"),
-            ("bullets that hit a player", r"^mp: hit player"),
+            ("hits on a player", r"^mp: hit player"),
+            ("things thrown", r"^mp: threw weapon"),
+            ("seen thrown", r"^mp: player \d+ threw weapon \d+$"),
+            ("fight commands", r"^mp: own fight command"),
+            ("reloads", r"^mp: own reload"),
+            ("reloads seen", r"^mp: player \d+ reloads"),
             ("times hurt by a player", r"^mp: health \d+, by player [1-9]"),
             ("deaths it was told of", r"^mp: player \d+ died"),
         ]
@@ -276,6 +282,12 @@ def main():
             print("   " + ";  ".join("%s: %d" % entry for entry in counts))
             healths = re.findall(r"^mp: own health (\d+), weapon (\d+)$", text, re.M)
             print("   own health, weapon: " + " ".join("%s/%s" % entry for entry in healths[:40]))
+            armours = re.findall(r"^mp: own armour (\d+)$", text, re.M)
+            if armours != ["0"]:
+                print("   own armour: " + " ".join(armours[:40]))
+            weapons = re.findall(r"^mp: hit player \d+ with weapon (\d+)$", text, re.M)
+            if weapons:
+                print("   hit with weapons: " + " ".join("%s x%d" % (w, weapons.count(w)) for w in sorted(set(weapons), key=int)))
         # vehicles' damage: what this game had or showed last, for each vehicle
         damage = {}
         for vehicle, side, what in re.findall(r"^mp: vehicle (\d+) (has|shows): (.*)$", text, re.M):

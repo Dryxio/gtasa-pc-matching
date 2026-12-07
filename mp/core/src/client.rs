@@ -72,10 +72,24 @@ pub enum PlayerEvent {
         position: [f32; 3],
         heading: f32,
         health: u8,
+        armour: u8,
         weapons: Vec<(u8, u16)>,
     },
+    /// another player threw or launched this, there and moving so (a second's); with the detonator as `weapon`,
+    /// its charges go off
+    Projectile {
+        player_id: u16,
+        weapon: u8,
+        position: [f32; 3],
+        velocity: [f32; 3],
+    },
     /// this client's player's health is now this, by `by`'s `weapon` (0 for nobody's)
-    Health { health: u8, by: u16, weapon: u8 },
+    Health {
+        health: u8,
+        armour: u8,
+        by: u16,
+        weapon: u8,
+    },
     /// a player died (this client's too), by `killer`'s `weapon` (0 for nobody's)
     Death {
         player_id: u16,
@@ -238,6 +252,16 @@ impl Client {
     /// Tells the server a bullet of this client's player hit `target` in its game.
     pub fn hit(&mut self, target: u16, weapon: u8) {
         self.send_reliable(Message::Hit { target, weapon });
+    }
+
+    /// The client's player threw or launched this in its game (or, with the detonator, set its charges off).
+    pub fn projectile(&mut self, weapon: u8, position: [f32; 3], velocity: [f32; 3]) {
+        self.send_reliable(Message::Projectile {
+            player_id: 0,
+            weapon,
+            position,
+            velocity,
+        });
     }
 
     fn send_reliable(&mut self, message: Message) {
@@ -452,17 +476,38 @@ impl Client {
                 position,
                 heading,
                 health,
+                armour,
                 weapons,
             } => self.player_events.push_back(PlayerEvent::Spawn {
                 placed,
                 position,
                 heading,
                 health,
+                armour,
                 weapons,
             }),
-            Message::Health { health, by, weapon } => self
-                .player_events
-                .push_back(PlayerEvent::Health { health, by, weapon }),
+            Message::Health {
+                health,
+                armour,
+                by,
+                weapon,
+            } => self.player_events.push_back(PlayerEvent::Health {
+                health,
+                armour,
+                by,
+                weapon,
+            }),
+            Message::Projectile {
+                player_id,
+                weapon,
+                position,
+                velocity,
+            } => self.player_events.push_back(PlayerEvent::Projectile {
+                player_id,
+                weapon,
+                position,
+                velocity,
+            }),
             Message::Death {
                 player_id,
                 killer,

@@ -1,0 +1,3 @@
+# The other side of satchel-first.txt: this player stands there.
+0.5  warp 1605 -2494 13.6 1.57
+22.0 quit

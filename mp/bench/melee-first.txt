@@ -1,0 +1,29 @@
+# A fight with fists, then a blade (run it with melee-second.txt and
+#   --spawn "1600,-2494,13.6,4.71;1601.2,-2494,13.6,1.57" --loadout "8:1,24:100"):
+# the two players stand face to face, an arm's length apart. This one punches the other four times, then takes a
+# katana to it until it's dead. A blow is the pad's circle, as a player's.
+0.5  warp 1600 -2494 13.6 4.71
+3.0  weapon 0
+4.0  mark punch
+4.0  pad ButtonCircle 255
+4.2  pad ButtonCircle 0
+5.0  pad ButtonCircle 255
+5.2  pad ButtonCircle 0
+6.0  pad ButtonCircle 255
+6.2  pad ButtonCircle 0
+7.0  pad ButtonCircle 255
+7.2  pad ButtonCircle 0
+10.0 weapon 8
+11.0 mark blade
+11.0 pad ButtonCircle 255
+11.2 pad ButtonCircle 0
+12.0 pad ButtonCircle 255
+12.2 pad ButtonCircle 0
+13.0 pad ButtonCircle 255
+13.2 pad ButtonCircle 0
+14.0 pad ButtonCircle 255
+14.2 pad ButtonCircle 0
+15.0 pad ButtonCircle 255
+15.2 pad ButtonCircle 0
+16.0 weapon 0
+24.0 quit

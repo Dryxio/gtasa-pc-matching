@@ -767,7 +767,10 @@ fn next_player_event(clients: &mut [&mut Client], of: usize) -> PlayerEvent {
 /// clients put in the world there: the shooter `a` holding the M4 and `b`.
 fn with_two_armed(mut config: Config) -> (Running, Client, Client) {
     config.spawn_points = vec![([0.0, 0.0, 13.0], 0.0), ([10.0, 0.0, 13.0], 0.0)];
-    config.loadout = vec![(22, 100), (31, 100)];
+    if config.loadout.is_empty() {
+        config.loadout = vec![(22, 100), (31, 100)];
+    }
+    let loadout = config.loadout.clone();
     config.respawn_delay = Duration::from_millis(300);
     let server = Running::start(config);
     let (mut a, mut b) = (server.client("a"), server.client("b"));
@@ -783,12 +786,12 @@ fn with_two_armed(mut config: Config) -> (Running, Client, Client) {
         } => {
             assert_eq!(position, [0.0, 0.0, 13.0]);
             assert_eq!(health, 100);
-            assert_eq!(weapons, &vec![(22, 100), (31, 100)]);
+            assert_eq!(weapons, &loadout);
         }
         other => panic!("not put in the world: {other:?}"),
     }
     a.set_state(PlayerState {
-        weapon: 31,
+        weapon: loadout.last().unwrap().0,
         ..at(0.0, 0.0)
     });
     b.set_state(at(-500.0, 500.0));
@@ -847,7 +850,7 @@ fn bullets_hurt_kill_and_the_dead_come_back() {
     a.hit(target, 31);
     let hurt = next_player_event(&mut [&mut a, &mut b], 1);
     assert!(
-        matches!(hurt, PlayerEvent::Health { health: 70, by, weapon: 31 } if by == shooter),
+        matches!(hurt, PlayerEvent::Health { health: 70, by, weapon: 31, .. } if by == shooter),
         "{hurt:?}"
     );
     let seen = pump(&mut [&mut a, &mut b], Duration::from_secs(5), |clients| {
@@ -968,4 +971,196 @@ fn a_cheats_bullets_and_weapons_are_refused() {
     assert!(stats.hits_refused >= 2, "{}", stats.hits_refused);
     assert!(stats.bad_weapon >= 1);
     assert!(stats.too_many_messages >= 30, "{}", stats.too_many_messages);
+}
+
+fn armour_of(client: &Client, name: &str) -> Option<u8> {
+    client
+        .remotes()
+        .find(|remote| remote.name == name)
+        .and_then(|remote| remote.sample)
+        .map(|(state, _)| state.armour)
+}
+
+/// What the server says of `b`'s health and armour once nothing more comes.
+fn settle(a: &mut Client, b: &mut Client) -> (u8, u8) {
+    pump(&mut [a, b], Duration::from_millis(400), |_| false);
+    (health_of(a, "b").unwrap(), armour_of(a, "b").unwrap())
+}
+
+#[test]
+fn armour_takes_the_hits_first() {
+    let mut config = Config::default();
+    config.armour = 50;
+    let (server, mut a, mut b) = with_two_armed(config);
+    let target = b.player_id().unwrap();
+    // its game hasn't given it its armour yet: that isn't armour lost
+    assert_eq!(settle(&mut a, &mut b), (100, 50));
+    b.set_state(PlayerState {
+        armour: 50,
+        ..at(10.0, 0.0)
+    });
+    assert_eq!(settle(&mut a, &mut b), (100, 50));
+
+    a.hit(target, 31);
+    let hurt = next_player_event(&mut [&mut a, &mut b], 1);
+    assert!(
+        matches!(
+            hurt,
+            PlayerEvent::Health {
+                health: 100,
+                armour: 20,
+                ..
+            }
+        ),
+        "{hurt:?}"
+    );
+    // the next one takes what's left of the armour, and the rest from its health
+    a.hit(target, 31);
+    assert_eq!(settle(&mut a, &mut b), (90, 0));
+
+    // its game can say it has less armour, never more
+    b.set_state(PlayerState {
+        armour: 100,
+        ..at(10.0, 0.0)
+    });
+    assert_eq!(settle(&mut a, &mut b), (90, 0));
+    assert_eq!(server.stop().violations(), 0);
+}
+
+#[test]
+fn fists_and_blades_reach_an_arms_length() {
+    let mut config = Config::default();
+    config.loadout = vec![(22, 100), (8, 1)];
+    let (server, mut a, mut b) = with_two_armed(config);
+    let target = b.player_id().unwrap();
+
+    // ten metres away: a blade doesn't reach, a bullet would
+    a.hit(target, 8);
+    assert_eq!(settle(&mut a, &mut b), (100, 0));
+    b.set_state(at(2.0, 0.0));
+    let near = pump(&mut [&mut a, &mut b], Duration::from_secs(5), |clients| {
+        position_of(clients[0], "b") == Some([2.0, 0.0, 13.0])
+    });
+    assert!(near);
+    a.hit(target, 8);
+    assert_eq!(settle(&mut a, &mut b), (65, 0));
+    // fists are everybody's, when nothing is in its hands
+    a.hit(target, 0);
+    assert_eq!(settle(&mut a, &mut b), (65, 0));
+    a.set_state(at(0.0, 0.0));
+    pump(&mut [&mut a, &mut b], Duration::from_millis(300), |_| false);
+    a.hit(target, 0);
+    assert_eq!(settle(&mut a, &mut b), (60, 0));
+    let stats = server.stop();
+    assert_eq!((stats.hits, stats.hits_refused, stats.bad_hit), (2, 1, 1));
+}
+
+#[test]
+fn a_gun_hits_as_fast_as_it_fires_and_as_long_as_it_has_ammunition() {
+    let mut config = Config::default();
+    config.loadout = vec![(31, 100), (22, 3)];
+    config.armour = 100;
+    let (server, mut a, mut b) = with_two_armed(config);
+    let target = b.player_id().unwrap();
+
+    // a pistol makes six hits a second, and has two seconds' worth in hand at most; it has three rounds
+    for _ in 0..3 {
+        a.hit(target, 22);
+    }
+    assert_eq!(settle(&mut a, &mut b), (100, 25));
+    sleep(Duration::from_secs(1));
+    a.hit(target, 22);
+    assert_eq!(settle(&mut a, &mut b), (100, 25));
+    let stats = server.stop();
+    assert_eq!((stats.hits, stats.hits_refused), (3, 1));
+    assert_eq!(stats.violations(), 0);
+
+    let mut config = Config::default();
+    config.loadout = vec![(31, 100), (24, 100)];
+    config.armour = 100;
+    let (server, mut a, mut b) = with_two_armed(config);
+    let target = b.player_id().unwrap();
+    // a desert eagle makes four hits a second: of forty at once, eight count at most
+    for _ in 0..40 {
+        a.hit(target, 24);
+    }
+    pump(&mut [&mut a, &mut b], Duration::from_millis(400), |_| false);
+    let stats = server.stop();
+    assert!(stats.hits >= 1 && stats.hits <= 10, "{}", stats.hits);
+    assert_eq!(stats.hits + stats.hits_refused, 40);
+}
+
+fn next_projectile(clients: &mut [&mut Client], of: usize) -> Option<(u16, u8, [f32; 3])> {
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_millis(600) {
+        for client in clients.iter_mut() {
+            client.update();
+        }
+        while let Some(event) = clients[of].poll_player_event() {
+            if let PlayerEvent::Projectile {
+                player_id,
+                weapon,
+                position,
+                ..
+            } = event
+            {
+                return Some((player_id, weapon, position));
+            }
+        }
+        sleep(Duration::from_millis(10));
+    }
+    None
+}
+
+#[test]
+fn what_is_thrown_is_shown_to_the_others_and_hurts_only_then() {
+    let mut config = Config::default();
+    config.loadout = vec![(22, 100), (39, 2), (16, 1)];
+    let (server, mut a, mut b) = with_two_armed(config);
+    let target = b.player_id().unwrap();
+    let thrower = a.player_id().unwrap();
+
+    // a blast with nothing thrown
+    a.hit(target, 16);
+    assert_eq!(settle(&mut a, &mut b), (100, 0));
+
+    // a grenade: the other is told, and its blast counts
+    a.projectile(16, [0.0, 1.0, 14.0], [5.0, 0.0, 5.0]);
+    assert_eq!(
+        next_projectile(&mut [&mut a, &mut b], 1),
+        Some((thrower, 16, [0.0, 1.0, 14.0]))
+    );
+    a.hit(target, 16);
+    assert_eq!(settle(&mut a, &mut b), (20, 0));
+    // it had one
+    a.projectile(16, [0.0, 1.0, 14.0], [5.0, 0.0, 5.0]);
+    assert_eq!(next_projectile(&mut [&mut a, &mut b], 1), None);
+
+    // a satchel charge hurts once it's set off; the detonator with nothing laid does nothing
+    a.projectile(39, [0.0, 1.0, 14.0], [5.0, 0.0, 5.0]);
+    assert!(next_projectile(&mut [&mut a, &mut b], 1).is_some());
+    a.projectile(40, [0.0; 3], [0.0; 3]);
+    assert_eq!(
+        next_projectile(&mut [&mut a, &mut b], 1).map(|(_, weapon, _)| weapon),
+        Some(40)
+    );
+    a.projectile(40, [0.0; 3], [0.0; 3]);
+    assert_eq!(next_projectile(&mut [&mut a, &mut b], 1), None);
+
+    // from too far from its player, too fast, of a weapon it wasn't given, of one that isn't thrown
+    a.projectile(39, [300.0, 1.0, 14.0], [5.0, 0.0, 5.0]);
+    a.projectile(39, [0.0, 1.0, 14.0], [5000.0, 0.0, 5.0]);
+    a.projectile(35, [0.0, 1.0, 14.0], [5.0, 0.0, 5.0]);
+    a.projectile(22, [0.0, 1.0, 14.0], [5.0, 0.0, 5.0]);
+    assert_eq!(next_projectile(&mut [&mut a, &mut b], 1), None);
+    let stats = server.stop();
+    assert_eq!(
+        (
+            stats.projectiles,
+            stats.projectiles_refused,
+            stats.bad_projectile
+        ),
+        (3, 4, 2)
+    );
+    assert_eq!((stats.hits, stats.hits_refused), (1, 1));
 }

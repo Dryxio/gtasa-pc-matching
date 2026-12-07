@@ -57,15 +57,22 @@ int MpGameRemotePlace(int handle, float *position);
 // Whether there is a server: with one, what a bullet does to a player is the server's to decide, and so is where
 // and when the local player comes back from its death.
 void MpGameSetOnline(int connected);
-// The next bullet of the local player's that hit a remote player in this game: its handle and the weapon, and 1;
-// or 0 when there is none left.
+// The next hit of the local player's on a remote player in this game (a bullet, a blow, a blast): its handle and
+// the weapon, and 1; or 0 when there is none left.
 int MpGameTakeHit(int *handle, uint8_t *weapon);
+// The next thing the local player threw or launched in this game: the weapon, where it started and how it moves
+// (a second's), and 1; or 0 when there is none left. With the detonator as weapon, it set its charges off.
+int MpGameTakeProjectile(uint8_t *weapon, float *position, float *velocity);
+// A remote player threw or launched this in its own game: it's made here, there and moving so. With the detonator
+// as weapon, the charges it laid here go off.
+void MpGameRemoteProjectile(int handle, uint8_t weapon, const float *position, const float *velocity);
 // The server put the local player in the world: there (or, when placed is 0, where it is), with this health and
-// these weapons and no others. If the player is dead it comes back there once the game has played its death.
-void MpGameLocalSpawn(int placed, const float *position, float heading, uint8_t health, const uint8_t *weapons,
-                      const uint16_t *ammunition, int count);
-// The local player's health is this now, as the server has it, by this weapon: at 0 it dies.
-void MpGameLocalHealth(uint8_t health, int weapon);
+// armour and these weapons and no others. If the player is dead it comes back there once the game has played its
+// death.
+void MpGameLocalSpawn(int placed, const float *position, float heading, uint8_t health, uint8_t armour,
+                      const uint8_t *weapons, const uint16_t *ammunition, int count);
+// The local player's health and armour are these now, as the server has them, by this weapon: at 0 it dies.
+void MpGameLocalHealth(uint8_t health, uint8_t armour, int weapon);
 
 // ---- test scripts ($GTASA_MP_SCRIPT, client.cpp) ----
 

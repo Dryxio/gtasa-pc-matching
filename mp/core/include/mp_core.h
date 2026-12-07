@@ -30,6 +30,8 @@ enum {
     MP_STATE_LEAVING = 1 << 6,    // with MP_STATE_VEHICLE: still in its seat, getting out of it
     MP_STATE_AIMING = 1 << 7,     // its gun is up: aim is the place it points at
     MP_STATE_FIRING = 1 << 8,     // with MP_STATE_AIMING: it's firing
+    MP_STATE_RELOADING = 1 << 9,  // it's reloading its gun
+    MP_STATE_FIGHTING = 1 << 10,  // fists or a blade are up: fight and strike say what they do
 };
 #define MP_MOVE_AMOUNT_FULL 128
 
@@ -54,9 +56,13 @@ typedef struct MpPlayerState {
     // sent: the health the player's own game has left it. Received: its health as the server has it. 0 to
     // MP_FULL_HEALTH, 0 is dead.
     uint8_t health;
+    uint8_t armour;       // as health: 0 to MP_FULL_ARMOUR
+    uint8_t fight;        // with MP_STATE_FIGHTING: the fight's command, as the game numbers them
+    uint8_t strike;       // with MP_STATE_FIGHTING: counts its strikes, so that each is played once
     float aim[3];         // with MP_STATE_AIMING: the place in the world its gun points at
 } MpPlayerState;
 #define MP_FULL_HEALTH 100
+#define MP_FULL_ARMOUR 100
 #define MP_MAX_LOADOUT 13
 
 typedef struct MpRemotePlayer {
@@ -111,18 +117,23 @@ typedef struct MpVehicleEvent {
 
 // What the server decided about players' lives.
 enum {
-    MP_PLAYER_SPAWN = 1,   // this game's player is put at position, facing heading, with health and the weapons
-    MP_PLAYER_HEALTH = 2,  // this game's player's health is now health, by the player by's weapon (0: nobody's)
+    MP_PLAYER_SPAWN = 1,   // this game's player is put at position, facing heading, with health, armour and the weapons
+    MP_PLAYER_HEALTH = 2,  // this game's player's health and armour are now these, by the player by's weapon (0: nobody's)
     MP_PLAYER_DEATH = 3,   // player_id died, by the player by's weapon (0: nobody's)
+    // player_id threw or launched weapon's projectile, at position and moving at velocity; with the detonator as
+    // weapon, its charges go off
+    MP_PLAYER_PROJECTILE = 4,
 };
 
 typedef struct MpPlayerEvent {
     int32_t kind;
     float position[3];
     float heading;
+    float velocity[3];  // with MP_PLAYER_PROJECTILE: how it moves, a second's
     uint8_t health;
     uint8_t weapon;
     uint8_t placed;  // with MP_PLAYER_SPAWN: 1 when the server puts the player at position, 0 when it stays where it is
+    uint8_t armour;  // with MP_PLAYER_SPAWN and MP_PLAYER_HEALTH
     uint16_t player_id;
     uint16_t by;
     uint16_t weapon_count;
@@ -168,6 +179,9 @@ int32_t mp_core_client_poll_player_event(MpCoreClient *client, MpPlayerEvent *ou
 // Tells the server a bullet of this game's player hit the player target in this game. What that does is the
 // server's to decide.
 void mp_core_client_hit(MpCoreClient *client, uint16_t target, uint8_t weapon);
+// This game's player threw or launched this (a grenade, a rocket…): where it starts and how it moves, a second's.
+// With the detonator as weapon, its charges go off. The server passes it on to the games nearby.
+void mp_core_client_projectile(MpCoreClient *client, uint8_t weapon, const float *position, const float *velocity);
 
 #ifdef __cplusplus
 }

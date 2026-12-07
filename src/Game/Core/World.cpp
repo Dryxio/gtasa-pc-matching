@@ -1363,6 +1363,14 @@ void CWorld::TriggerExplosion(const CVector &vecPosition, float fEffectRadius, f
 // LocalStrength * DamagePercentage * 1100, the vehicle's matrix read without allocating one, the vehicle's push as
 // Min(1, mass / std) * LocalStrength * impulse, and a ped's fall as time step * mass * 0.008. Android's unused
 // vecPhysicalPosition stays: without it cl keeps vecDistance.x in memory instead of on the FPU stack
+#if defined(GTA_MP)
+// Between players the server decides what a blast does (mp/client/src/game_bridge.cpp): the local player's on a
+// remote player is told to the server, and a remote player's throws the local player without hurting it here
+// (the second says whether that is the case).
+void MpGameExplosionHook(CPed *pPed, CEntity *pExplosionOwner);
+bool MpGameExplosionSpares(CPed *pPed, CEntity *pExplosionOwner);
+#endif
+
 void CWorld::TriggerExplosionSectorList(CPtrList &list, const CVector &vecPosition, float fEffectRadius,
                                         float fImpulseMagnitude, CEntity *pExplodingEntity, CEntity *pExplosionOwner,
                                         bool BlowUpQuick, float DamagePercentage)
@@ -1383,6 +1391,11 @@ void CWorld::TriggerExplosionSectorList(CPtrList &list, const CVector &vecPositi
         {
             if (pPhysical->GetIsTypeObject())
                 ((CObject *)pPhysical)->TryToExplode();
+
+#if defined(GTA_MP)
+            if (pPhysical->GetIsTypePed())
+                MpGameExplosionHook((CPed *)pPhysical, pExplosionOwner);
+#endif
 
             if (!pPhysical->GetIgnoresExplosions())
             {
@@ -1576,9 +1589,16 @@ void CWorld::TriggerExplosionSectorList(CPtrList &list, const CVector &vecPositi
                                     pPed->ApplyMoveForce(vecForce);
                                 }
 
+#if defined(GTA_MP)
+                                CPedDamageResponseCalculator damageResponseCalculator(
+                                    pExplosionOwner,
+                                    MpGameExplosionSpares(pPed, pExplosionOwner) ? 0.0f : LocalStrength * 250.0f,
+                                    WEAPONTYPE_EXPLOSION, PED_SPHERE_CHEST, false);
+#else
                                 CPedDamageResponseCalculator damageResponseCalculator(
                                     pExplosionOwner, LocalStrength * 250.0f, WEAPONTYPE_EXPLOSION, PED_SPHERE_CHEST,
                                     false);
+#endif
                                 CEventDamage event(pExplosionOwner, CTimer::GetTimeInMilliseconds(),
                                                    WEAPONTYPE_EXPLOSION, PED_SPHERE_CHEST, dir, false,
                                                    pPed->m_nPedFlags.bInVehicle);
@@ -3263,6 +3283,10 @@ void CWorld::RepositionOneObject(CEntity *pEntity)
     }
 }
 
+#if defined(GTA_MP)
+bool MpGameDetonatorHook(CEntity *pUser);
+#endif
+
 void CWorld::UseDetonator(CEntity *pUser)
 {
     CVehiclePool &VehiclePool = CPools::GetVehiclePool();
@@ -3287,6 +3311,12 @@ void CWorld::UseDetonator(CEntity *pUser)
         }
     }
 
+#if defined(GTA_MP)
+    // on a server a player's detonator sets off its own charges, not everybody's, and the others are told
+    // (mp/client/src/game_bridge.cpp)
+    if (MpGameDetonatorHook(pUser))
+        return;
+#endif
     CProjectileInfo::RemoveDetonatorProjectiles();
 }
 

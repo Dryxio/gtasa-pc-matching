@@ -1,9 +1,9 @@
 //! The dedicated server's program: `sao-server [address]`, by default 0.0.0.0:7777.
 //!
-//! Until gamemodes decide them, two things come from the environment: `$SAO_SPAWN`, the places players are put in
+//! Until gamemodes decide them, three things come from the environment: `$SAO_SPAWN`, the places players are put in
 //! the world, in turn, as `x,y,z,heading;x,y,z,heading` (none: where each player's game has it), and
 //! `$SAO_LOADOUT`, the weapons a player is put there with, as `weapon:ammunition,weapon:ammunition` with the game's
-//! weapon numbers (none: no weapon).
+//! weapon numbers (none: no weapon). `$SAO_ARMOUR` is the armour they're put there with, 0 to 100 (none: 0).
 
 use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
@@ -70,6 +70,15 @@ fn main() -> ExitCode {
                 config.loadout = weapons;
                 config.loadout.truncate(sao_core::proto::MAX_LOADOUT);
             })
+        }),
+        ("SAO_ARMOUR", |config: &mut Config, text: &str| {
+            match text.trim().parse::<u8>() {
+                Ok(armour) if armour <= sao_core::proto::FULL_ARMOUR => {
+                    config.armour = armour;
+                    Ok(())
+                }
+                _ => Err(format!("{text:?} isn't an armour, 0 to 100")),
+            }
         }),
     ] {
         if let Ok(text) = std::env::var(name) {

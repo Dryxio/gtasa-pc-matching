@@ -97,6 +97,10 @@ void CProjectileInfo::RemoveNotAdd(CEntity *pProjOwner, eWeaponType ProjType, CV
         CExplosion::AddExplosion(NULL, pProjOwner, EXP_TYPE_ROCKET, vecPosn, 0, true, -1.0f, false);
 }
 
+#if defined(GTA_MP)
+bool MpGameProjectileHook(CEntity *pOwner, int nWeaponType, CMatrix *pMatrix, CVector *pMoveSpeed);
+#endif
+
 bool CProjectileInfo::AddProjectile(CEntity *pEntProjOwner, eWeaponType ProjType, CVector vecInitialPosition,
                                     float ThrowForce, CVector *pFireDirn, CEntity *pTargetEntity)
 {
@@ -246,6 +250,14 @@ bool CProjectileInfo::AddProjectile(CEntity *pEntProjOwner, eWeaponType ProjType
     default:
         break;
     }
+
+#if defined(GTA_MP)
+    // What a player throws or launches is made in its own game, which tells the others where it starts and how it
+    // moves: the local player's is told to the server, a remote player's is made as its game said, and one this
+    // game would make for a remote player by itself isn't (mp/client/src/game_bridge.cpp)
+    if (!MpGameProjectileHook(pEntProjOwner, (int)ProjType, &mat, &vecMoveSpeed))
+        return false;
+#endif
 
     // libGTASA's DWARF has i and physical in one block (449-554) that no test row opens
     {
