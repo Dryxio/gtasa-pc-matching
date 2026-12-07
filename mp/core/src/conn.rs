@@ -122,6 +122,20 @@ impl Connection {
         }
     }
 
+    /// When the other side sent its last datagram, on this side's clock (`clock_ms` is now): what it stamped, less
+    /// the difference between the two clocks. Never later than now, nor more than `oldest_ms` before it: the stamp
+    /// is the other side's word. Now, until the difference between the clocks is known.
+    pub fn sent_at(&self, clock_ms: u32, oldest_ms: u32) -> u32 {
+        let (Some((their_clock, _)), Some(offset)) = (self.their_clock, self.clock_offset_ms)
+        else {
+            return clock_ms;
+        };
+        let age = clock_ms as f64 + offset - their_clock as f64;
+        // the clocks wrap: the age is the short way round
+        let age = (age + 2147483648.0).rem_euclid(4294967296.0) - 2147483648.0;
+        clock_ms.wrapping_sub(age.clamp(0.0, oldest_ms as f64) as u32)
+    }
+
     /// Puts a message on the reliable lane: it's sent with the next datagram, and again until acknowledged.
     pub fn queue_reliable(&mut self, message: &Message) {
         debug_assert!(message.is_reliable());
@@ -486,5 +500,33 @@ mod tests {
             received.len(),
             MAX_PAYLOAD / (MESSAGE_HEADER_LENGTH + PlayerState::WIRE_LENGTH)
         );
+    }
+
+    #[test]
+    fn a_datagram_is_dated_when_it_was_sent() {
+        let (mut client, mut server, start) = pair();
+        // the client's clock is 5000 ahead of the server's, and the way takes 40 ms each way
+        let way = Duration::from_millis(40);
+        let mut at = start;
+        for round in 0..20u32 {
+            let server_clock = 1000 + round * 100;
+            let datagram = server.build_datagram(at, server_clock, |_| Vec::new());
+            at += way;
+            client
+                .open_datagram(at, server_clock + 5040, &datagram)
+                .unwrap();
+            let datagram = client.build_datagram(at, server_clock + 5040, |_| Vec::new());
+            at += way;
+            server
+                .open_datagram(at, server_clock + 80, &datagram)
+                .unwrap();
+            at += Duration::from_millis(20);
+        }
+        // the last one came at 2980 on the server's clock and left 40 ms before
+        let sent = server.sent_at(2980, 500);
+        assert!((2935..=2945).contains(&sent), "{sent}");
+        // what it claims is bounded: no older than allowed, never after now
+        assert_eq!(server.sent_at(2980 + 10_000, 500), 2980 + 10_000 - 500);
+        assert_eq!(server.sent_at(2000, 500), 2000);
     }
 }

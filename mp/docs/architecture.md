@@ -228,3 +228,12 @@ Built with phase 2, not after:
 - How much a simulation host costs, hence how many NPCs the server can own.
 - The cell size, the budget and the rates: all *(start)*.
 - How a player proves who they are (accounts), and the server list. Phase 6.
+
+## As built (2026-12-07), time
+
+Every sample has a time on the server's clock: when its game sent it (the datagram's clock, less the difference
+between the clocks, bounded by the server). A game shows a player on foot 100 ms before now, between two samples
+when it has them. It shows a vehicle at now: always past its newest sample, carried on by its speed, its turn
+speed and its change of speed, for 500 ms at most. `mp/bench/bench.py --ping --jitter --loss` measures both
+against where the other game really had them.
+

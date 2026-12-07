@@ -39,6 +39,14 @@ using Clock = std::chrono::steady_clock;
 const uint32_t kInterpolationDelayMs = 100;
 // With no newer sample, a remote player keeps going at its last velocity for this long, then stops.
 const uint32_t kMaxExtrapolationMs = 250;
+// A vehicle is shown this long before now on the server's clock ($GTASA_MP_VEHICLE_DELAY_MS, for the bench): less
+// than the samples take to come, so it's always shown past its newest sample, where it should be by now.
+uint32_t vehicleDelayMs = 0;
+// A vehicle goes on as it was going for this long past its newest sample, and then stays there.
+const uint32_t kMaxVehicleExtrapolationMs = 500;
+// The most a vehicle is taken to gain or lose speed, in metres a second, a second: what a crash measures isn't
+// what it goes on doing.
+const float kMaxGain = 15.0f;
 // A remote player is shown when it comes within the first distance and no longer beyond the second.
 const float kStreamInDistance = 150.0f;
 const float kStreamOutDistance = 170.0f;
@@ -207,6 +215,21 @@ MpPlayerState StateAt(std::deque<Sample> &samples, uint32_t time)
     return state;
 }
 
+// v turned about the axis `turn` (its length the radians a second) for `seconds`.
+void Turned(float *v, const float *turn, float seconds)
+{
+    float rate = std::sqrt(turn[0] * turn[0] + turn[1] * turn[1] + turn[2] * turn[2]);
+    float angle = rate * seconds;
+    if (angle < 1e-5f)
+        return;
+    float k[3] = {turn[0] / rate, turn[1] / rate, turn[2] / rate};
+    float c = std::cos(angle), sn = std::sin(angle);
+    float dot = k[0] * v[0] + k[1] * v[1] + k[2] * v[2];
+    float cross[3] = {k[1] * v[2] - k[2] * v[1], k[2] * v[0] - k[0] * v[2], k[0] * v[1] - k[1] * v[0]};
+    for (int axis = 0; axis < 3; axis++)
+        v[axis] = v[axis] * c + cross[axis] * sn + k[axis] * dot * (1.0f - c);
+}
+
 // Where a vehicle another game simulates is at `time`, as StateAt.
 MpVehicleState VehicleStateAt(std::deque<VehicleSample> &samples, uint32_t time)
 {
@@ -237,13 +260,57 @@ MpVehicleState VehicleStateAt(std::deque<VehicleSample> &samples, uint32_t time)
             state.rotation[i] = Lerp(first.state.rotation[i], side * second.state.rotation[i], t);
         return state;
     }
+    // Past the newest sample: where the vehicle should be by now if it went on as it was going, which is turning
+    // at its turn speed and gaining or losing speed as between its last two samples. That is what lets it be
+    // shown where it is rather than where it was when the sample left its game.
     const VehicleSample &newest = samples.back();
-    uint32_t ahead = time - newest.time;
-    if (ahead > kMaxExtrapolationMs)
-        ahead = kMaxExtrapolationMs;
+    float ahead = (float)std::min<uint32_t>(time - newest.time, kMaxVehicleExtrapolationMs) / 1000.0f;
     MpVehicleState state = newest.state;
-    for (int axis = 0; axis < 3; axis++)
-        state.position[axis] += newest.state.velocity[axis] * ((float)ahead / 1000.0f);
+    const float *speed = newest.state.velocity;
+    float gain[3] = {0.0f, 0.0f, 0.0f};  // metres a second, a second
+    if (samples.size() > 1) {
+        const VehicleSample &before = samples[samples.size() - 2];
+        uint32_t span = newest.time - before.time;
+        if (span >= 20 && span <= kMaxSampleSpanMs) {
+            for (int axis = 0; axis < 3; axis++)
+                gain[axis] = (speed[axis] - before.state.velocity[axis]) * 1000.0f / (float)span;
+            float size = std::sqrt(gain[0] * gain[0] + gain[1] * gain[1] + gain[2] * gain[2]);
+            if (size > kMaxGain) {
+                for (int axis = 0; axis < 3; axis++)
+                    gain[axis] *= kMaxGain / size;
+            }
+        }
+    }
+    // it slows to a stop, not through it and back
+    float along = speed[0] * gain[0] + speed[1] * gain[1] + speed[2] * gain[2];
+    float fast = speed[0] * speed[0] + speed[1] * speed[1] + speed[2] * speed[2];
+    float moving = ahead;
+    if (along < 0.0f && fast > 0.0f && -fast / along < moving)
+        moving = -fast / along;
+    // the way it has gone: its speed halfway, turned by half the turn (the chord of the arc)
+    float travel[3], after[3];
+    for (int axis = 0; axis < 3; axis++) {
+        travel[axis] = (speed[axis] + 0.5f * gain[axis] * moving) * moving;
+        after[axis] = moving < ahead ? 0.0f : speed[axis] + gain[axis] * moving;
+    }
+    const float *turn = newest.state.turn_speed;  // radians a second, about the world's axes
+    Turned(travel, turn, 0.5f * ahead);
+    Turned(after, turn, ahead);
+    for (int axis = 0; axis < 3; axis++) {
+        state.position[axis] += travel[axis];
+        state.velocity[axis] = after[axis];
+    }
+    // the orientation, turned by the whole turn: q' = turn * q
+    float angle = std::sqrt(turn[0] * turn[0] + turn[1] * turn[1] + turn[2] * turn[2]) * ahead;
+    if (angle > 1e-5f) {
+        float scale = std::sin(angle * 0.5f) * ahead / angle;
+        float r[4] = {turn[0] * scale, turn[1] * scale, turn[2] * scale, std::cos(angle * 0.5f)};
+        const float *q = newest.state.rotation;
+        state.rotation[0] = r[3] * q[0] + r[0] * q[3] + r[1] * q[2] - r[2] * q[1];
+        state.rotation[1] = r[3] * q[1] - r[0] * q[2] + r[1] * q[3] + r[2] * q[0];
+        state.rotation[2] = r[3] * q[2] + r[0] * q[1] - r[1] * q[0] + r[2] * q[3];
+        state.rotation[3] = r[3] * q[3] - r[0] * q[0] - r[1] * q[1] - r[2] * q[2];
+    }
     return state;
 }
 
@@ -274,18 +341,15 @@ void NameOwnVehicle(MpPlayerState &own, int handle)
         own.vehicle_id = known->second;
         return;
     }
+    // asked again after a while, as the server refuses a vehicle too far from where it has the player: with the
+    // same token, so that an answer that was only late doesn't make the server name the vehicle twice
     auto asked = tokenByHandle.find(handle);
     Clock::time_point now = Clock::now();
-    if (asked != tokenByHandle.end() && now - asked->second.when >= kRegisterAgain) {
-        handleByToken.erase(asked->second.token);
-        tokenByHandle.erase(asked);
-        asked = tokenByHandle.end();
-    }
-    if (asked == tokenByHandle.end()) {
+    if (asked == tokenByHandle.end() || now - asked->second.when >= kRegisterAgain) {
         MpVehicleState state = {};
         uint16_t model = 0;
         if (MpGameVehicleRead(handle, &state, &model)) {
-            uint32_t token = nextToken++;
+            uint32_t token = asked == tokenByHandle.end() ? nextToken++ : asked->second.token;
             tokenByHandle[handle] = {token, now};
             handleByToken[token] = handle;
             mp_core_client_register_vehicle(client, token, model, &state);
@@ -405,7 +469,7 @@ void UpdateVehicles(bool haveOwn, const MpPlayerState &own)
         VehicleView &view = entry.second;
         if (view.owned || view.samples.empty())
             continue;
-        uint32_t time = serverTime >= 0 ? (uint32_t)serverTime - kInterpolationDelayMs : view.samples.back().time;
+        uint32_t time = serverTime >= 0 ? (uint32_t)serverTime - vehicleDelayMs : view.samples.back().time;
         MpVehicleState state = VehicleStateAt(view.samples, time);
         float distance = Distance(state.position, own.position);
         if (view.handle >= 0) {
@@ -598,6 +662,8 @@ void MpClientStart(void)
     if (const char *every = getenv("GTASA_MP_REPORT_MS"))
         reportInterval = std::chrono::milliseconds(atoi(every) > 0 ? atoi(every) : 5000);
     trace = getenv("GTASA_MP_TRACE") != nullptr;
+    if (const char *delay = getenv("GTASA_MP_VEHICLE_DELAY_MS"))
+        vehicleDelayMs = (uint32_t)atoi(delay);
     const char *server = getenv("GTASA_MP_SERVER");
     if (server == nullptr || server[0] == '\0') {
         fprintf(stderr, "mp: no server ($GTASA_MP_SERVER): single player\n");
@@ -638,6 +704,10 @@ void Trace(int playerId, const MpPlayerState &own)
         fprintf(stderr, "mp: %s v%u %lld %.3f %.3f %.3f %s\n", entry.second.owned ? "has" : "shows",
                 (unsigned)entry.first, ms, state.position[0], state.position[1], state.position[2],
                 entry.second.driven || entry.second.owned ? "car" : "empty");
+        // and which way it points, on the ground, in degrees
+        const float *q = state.rotation;
+        fprintf(stderr, "mp: yaw %s v%u %lld %.2f\n", entry.second.owned ? "has" : "shows", (unsigned)entry.first, ms,
+                std::atan2(2.0f * (q[3] * q[2] + q[0] * q[1]), 1.0f - 2.0f * (q[1] * q[1] + q[2] * q[2])) * 57.29578f);
     }
 }
 

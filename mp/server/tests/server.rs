@@ -306,6 +306,23 @@ fn seen_vehicle(client: &Client, vehicle_id: u32) -> Option<RemoteVehicle> {
         .copied()
 }
 
+/// Asking twice for the same vehicle, as a game does when the answer is late, names it once.
+#[test]
+fn a_vehicle_asked_for_twice_is_named_once() {
+    let (_server, mut driver, mut watcher, vehicle_id) = with_a_vehicle(Config::default());
+    driver.register_vehicle(77, 411, vehicle_at(11.0, 10.0));
+    let again = loop {
+        if let VehicleEvent::Registered {
+            token: 77,
+            vehicle_id,
+        } = next_event(&mut [&mut driver, &mut watcher], 0)
+        {
+            break vehicle_id;
+        }
+    };
+    assert_eq!(again, vehicle_id);
+}
+
 /// A registered vehicle reaches the others from its owner, and goes to whoever sits at its wheel next.
 #[test]
 fn a_vehicle_is_the_worlds_and_changes_hands() {

@@ -47,6 +47,8 @@ pub struct Config {
     pub max_vehicles_per_player: usize,
     /// how far from a vehicle a player may be to register it or take a seat in it
     pub seat_distance: f32,
+    /// how long before it came a sample can say it was sent, in milliseconds: older than that it's taken as that
+    pub max_sample_age_ms: u32,
     /// an empty vehicle's owner keeps it within this distance; further, it goes to the nearest player
     pub owner_distance: f32,
     /// the most vehicles a client may register a second
@@ -67,6 +69,7 @@ impl Default for Config {
             vehicle_range: 300.0,
             max_vehicles_per_player: 8,
             seat_distance: 20.0,
+            max_sample_age_ms: 500,
             owner_distance: 200.0,
             max_registers_per_second: 4,
         }
@@ -121,6 +124,8 @@ pub struct Stats {
     pub seats_refused: u64,
     /// vehicle samples from a game that doesn't simulate the vehicle (any more)
     pub not_the_owner: u64,
+    /// samples left out because a datagram sent after theirs came first
+    pub overtaken: u64,
     /// the longest tick, and all of them together
     pub tick_max: Duration,
     pub tick_total: Duration,
@@ -179,9 +184,13 @@ struct Vehicle {
     owner: u16,
     /// the player that made it the world's, for the limit on how many one may
     registered_by: u16,
-    /// the last sample accepted, the server's clock for it, and when it came
+    /// the token it was registered with: the same player asking again with it is told the same vehicle
+    token: u32,
+    /// the last sample accepted, when it was sent on the server's clock, and when it came
     state: VehicleState,
     time_ms: u32,
+    /// the player that sample came from
+    stamped_by: u16,
     when: Instant,
     /// the tick its state last changed
     changed: u64,
@@ -270,6 +279,11 @@ fn check_vehicle(
         }
     }
     Ok(())
+}
+
+/// `time` is before `reference`, on clocks that wrap
+fn is_before(time: u32, reference: u32) -> bool {
+    time != reference && reference.wrapping_sub(time) < u32::MAX / 2
 }
 
 /// `outbox`'s player for a message to everybody
@@ -631,6 +645,11 @@ impl Server {
             player.states_this_second = 0;
             player.registers_this_second = 0;
         }
+        // when the client sent this, on the server's clock: its samples are of then, not of when they arrive, so
+        // that the way here being longer for one datagram than the next doesn't bend the path the others are shown
+        let sent = player
+            .connection
+            .sent_at(clock, self.config.max_sample_age_ms);
         let tick = self.tick;
         for message in messages {
             let violation = match message {
@@ -639,7 +658,15 @@ impl Server {
                     if player.states_this_second > self.config.max_states_per_second {
                         Some(Violation::TooManyMessages)
                     } else {
+                        let stale = player
+                            .sample
+                            .map_or(false, |(_, before, _)| is_before(sent, before));
                         match check_state(&self.config, player.sample.as_ref(), &state, now) {
+                            // overtaken on the way by a datagram sent after it
+                            Ok(()) if stale => {
+                                self.stats.overtaken += 1;
+                                None
+                            }
                             Ok(()) => {
                                 // the seat it says it has or asks for is the server's to give
                                 let seat = take_seat(
@@ -650,7 +677,7 @@ impl Server {
                                     &mut self.outbox,
                                 );
                                 if seat {
-                                    player.sample = Some((state, clock, now));
+                                    player.sample = Some((state, sent, now));
                                 } else {
                                     self.stats.seats_refused += 1;
                                     let told = player.last_refusal.map_or(false, |when| {
@@ -679,13 +706,24 @@ impl Server {
                             self.stats.not_the_owner += 1; // crossed a change of hands
                             continue;
                         }
+                        let same_sender = vehicle.stamped_by == player.id;
                         match check_vehicle(&self.config, Some(&*vehicle), &state, now) {
+                            Ok(()) if same_sender && is_before(sent, vehicle.time_ms) => {
+                                self.stats.overtaken += 1;
+                            }
                             Ok(()) => {
                                 if vehicle.state != state {
                                     vehicle.changed = tick;
                                 }
                                 vehicle.state = state;
-                                vehicle.time_ms = clock;
+                                // a new owner's first samples may be stamped before the last owner's: the
+                                // vehicle's time never goes back
+                                vehicle.time_ms = if is_before(sent, vehicle.time_ms) {
+                                    vehicle.time_ms.wrapping_add(1)
+                                } else {
+                                    sent
+                                };
+                                vehicle.stamped_by = player.id;
                                 vehicle.when = now;
                             }
                             Err(found) => violation = Some(found),
@@ -702,8 +740,21 @@ impl Server {
                     let near = player.sample.map_or(false, |(own, _, _)| {
                         distance(&own.position, &state.position) <= self.config.seat_distance
                     });
+                    // asked before, and the answer was late or lost on the client's side: the same vehicle
+                    let named = self
+                        .vehicles
+                        .values()
+                        .find(|vehicle| {
+                            vehicle.registered_by == player.id && vehicle.token == token
+                        })
+                        .map(|vehicle| vehicle.id);
                     if player.registers_this_second > self.config.max_registers_per_second {
                         Some(Violation::TooManyMessages)
+                    } else if let Some(vehicle_id) = named {
+                        player
+                            .connection
+                            .queue_reliable(&Message::VehicleRegistered { token, vehicle_id });
+                        None
                     } else if !VEHICLE_MODELS.contains(&model)
                         || !near
                         || check_vehicle(&self.config, None, &state, now).is_err()
@@ -741,8 +792,10 @@ impl Server {
                                     model,
                                     owner: player.id,
                                     registered_by: player.id,
+                                    token,
                                     state,
-                                    time_ms: clock,
+                                    time_ms: sent,
+                                    stamped_by: player.id,
                                     when: now,
                                     changed: tick,
                                     seats: [0; MAX_SEATS as usize],

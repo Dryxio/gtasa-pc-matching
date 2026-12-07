@@ -288,6 +288,30 @@ def main():
                     now[int(len(now) * 0.95)],
                 )
             )
+    # and which way the vehicles pointed: shown against real, at the same moment
+    yaws = {}
+    for name, _ in players:
+        text = open(os.path.join(run, name + ".log"), errors="replace").read()
+        for kind, entity, ms, yaw in re.findall(r"^mp: yaw (has|shows) (v\d+) (\d+) (-?[\d.]+)$", text, re.M):
+            yaws.setdefault((name, kind, entity), []).append((int(ms) / 1000.0, float(yaw)))
+    for (name, kind, entity), shows in sorted(yaws.items()):
+        if kind != "shows":
+            continue
+        for (other, other_kind, other_entity), has in yaws.items():
+            if other == name or other_kind != "has" or other_entity != entity:
+                continue
+            times = [sample[0] for sample in has]
+            turned = []
+            for when, yaw in shows:
+                index = bisect.bisect_left(times, when)
+                if 0 < index < len(has) and has[index][0] - has[index - 1][0] < 0.25:
+                    turned.append(abs((yaw - has[index][1] + 180.0) % 360.0 - 180.0))
+            if turned:
+                turned.sort()
+                print(
+                    "   %s saw vehicle %s pointing %.1f degrees off (median), %.1f at 95%%, %.1f worst"
+                    % (name, entity[1:], turned[len(turned) // 2], turned[int(len(turned) * 0.95)], turned[-1])
+                )
     if network:
         print(
             "bench: network: ping %.0f ms, jitter %.0f ms, loss %.0f%%: %d datagrams passed, %d lost"

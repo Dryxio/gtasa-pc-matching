@@ -97,3 +97,11 @@ A server sends scripts and files to the player. A hostile server is as real a th
 - The decoding code is fuzzed.
 - Every refusal is logged with what was claimed and what was allowed, so a rule that's too strict or too loose shows
   in the numbers.
+
+## When a sample was sent
+
+A sample is dated by the clock its datagram carries, which is the client's word. The server takes it for no
+older than `max_sample_age_ms` (500) and never later than now, so a client that lies about it moves where the
+others see it by half a second of its own movement at most. The speed check doesn't use that date: it still
+measures between the moments two samples arrived. A sample dated before the last one accepted from the same
+sender was overtaken on the way and is left out.

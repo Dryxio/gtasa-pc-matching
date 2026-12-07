@@ -156,21 +156,28 @@ Measured the same way with the bench (2026-12-07), headless:
 | `passenger-*` | a driver and a passenger, 140 m down the runway | 5 cm mean seen from the passenger's game |
 
 With a bad network (2026-12-07), a car another game drives to 180 km/h (`driving-*`), as the watcher's game
-showed it against where the driver's game had it:
+showed it against where the driver's game had it at that moment:
 
-| Ping, jitter, loss | Shown behind by | Off the real path: median | 95% of the frames | worst |
-|---|---|---|---|---|
-| none (loopback) | 110 ms | 2 cm | 11 cm | 0.7 m |
-| 100 ms, 20 ms, 2% | 170 ms | 2 cm | 16 cm | 0.5 m |
-| 200 ms, 50 ms, 5% | 230 ms | 3 cm | 26 cm | 0.7 m |
-| 300 ms, 100 ms, 15% | 300 ms | 3 cm | 64 cm | 1.1 m |
+| Ping, jitter, loss | From where it really was: median | 95% of the frames | Pointing off by, 95% |
+|---|---|---|---|
+| none (loopback) | 12 cm | 0.5 m | 3 degrees |
+| 100 ms, 20 ms, 2% | 9 cm | 0.5 m | 6 degrees |
+| 200 ms, 50 ms, 5% | 15 cm | 1.5 m | 14 degrees |
+| 300 ms, 100 ms, 15% | 57 cm | 3.4 m | 22 degrees |
 
-A player on foot stays within 2 cm of its path (median) at every one of those; for 95% of the frames it's 5 to
-41 cm, which varies from run to run more than with the network. The swap and the passenger runs go through at 300 ms, 100 ms, 15%: the vehicle is registered, the seats
-are given, it changes hands. The server refuses no more samples than on the loopback. What the delay costs is
-the "behind": a car at 180 km/h shown 300 ms late is shown 15 m behind where it is. Nothing is done about that
-yet (showing it where it should be by now rather than where it was), and the server stamps a sample when it
-arrives, so the jitter on the way up becomes the unevenness of the path, which is the 95% column growing.
+Two things make that. A sample is dated when its game sent it, not when it reached the server: the datagram
+carries its sender's clock, the server knows the difference between the two clocks, and it takes the date no
+older than 500 ms and never after now, so the way up being longer for one datagram than the next doesn't bend
+the path. And a vehicle is shown where it should be by now: past its newest sample, turning at its turn speed
+and gaining or losing speed as between its last two samples, for at most 500 ms. Before those two, the same
+runs showed the car where it had been 110 to 300 ms earlier: 1.6 m from where it was (median) on the loopback
+and 4.7 m at the worst network, 5 to 15 m for 95% of the frames. What's left at the worst network is the
+manoeuvres (a swerve, a handbrake turn) that nothing announced 400 ms before.
+
+A player on foot is still shown in the past (100 ms on the loopback, up to 270 ms at the worst network) and
+within 2 cm of its path (median); showing it ahead would overshoot each time it stops. The swap and the passenger
+runs go through at 300 ms, 100 ms, 15%. That network found one fault, mended: a game that asked twice for the
+same vehicle, the answer being late, got two.
 
 Seen in the screenshots of the windowed runs: the car going by with its driver; the driver's door opening and the
 driver getting out; the car staying where it was left; the other player running to it; driver and passenger sat
