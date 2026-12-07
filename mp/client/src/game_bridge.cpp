@@ -2323,6 +2323,12 @@ int MpGameTestCommand(const char *line)
                     : MP_KEY_OTHER);
         return 1;
     }
+    if (strcmp(line, "gait") == 0) {
+        // which of the game's groups of animations the local player moves with, and the story's player's own
+        if (ped != NULL)
+            fprintf(stderr, "mp: gait %d (the story's player's: %d)\n", (int)ped->m_motionAnimGroup, (int)ANIM_PLAYER_PED);
+        return 1;
+    }
     if (strncmp(line, "type ", 5) == 0) {
         // what the keyboard writes in the line being typed
         MpUiTyped(line + 5);

@@ -48,6 +48,7 @@ This folder is not part of the upstream project (Almamu/gtasa-pc-matching). It l
 | `port/linux/platform/window_sdl2.cpp` | the events' loop, at `SDL_KEYDOWN` and a new `SDL_TEXTINPUT` | `MpClientKeyDown()`, `MpClientKeyUp()`, `MpClientTyped()`, `MpClientTyping()`: the chat takes the key that opens it and, while a line is typed, every key; `Tab` held shows the scores |
 | `src/Game/Control/script.cpp` | the top of `CTheScripts::Process` | `MpGameWorldIsServers()`: given a server, the story's script doesn't run and the player is made by the module |
 | `src/Game/Core/main.cpp` | the end of `Render2dStuffAfterFade` | `MpGameDrawUi()`: the chat, the kill feed and the players' names, drawn over the game's own display |
+| `src/Game/Peds/PlayerPed.cpp` | where the player's group of movement animations is chosen | under a server every player walks as its model does, as the game's second player already did |
 | `src/Game/Weapons/Weapon.cpp` | the top of `CWeapon::GenerateDamageEvent` | `MpGameDamageHook()`: a bullet or a blow on a remote player, or a remote player's, does nothing here; the local player's is told to the server, with the piece of the body it hit; a remote player's gas or spray on the local player is told as its doing |
 | `src/Game/Vehicles/Vehicle.cpp` | the top of `CVehicle::InflictDamage` | `MpGameVehicleDamageHook()`: a vehicle is damaged by the game that simulates it; the local player's bullet on another game's is told to the server, and a remote player's shown bullet does nothing to this game's |
 | `src/Game/Weapons/Weapon.cpp` | `CWeapon::FireInstantHit` and `CWeapon::DoBulletImpact`, where a bullet bursts a tyre | the same hook, with the wheel |
@@ -331,7 +332,9 @@ Known gaps, next:
   as before. A new game or a loaded save while connected isn't handled.
 - **What a player looks like** is one of the game's peds (276 models) or the story's player in its first clothes:
   no clothes, haircut or tattoos of the story's player yet. A model is loaded when first seen, which stops the
-  game for a moment. Every model walks as the story's player does. The server doesn't keep a player's looks from
+  game for a moment. A model walks as it does in the game while its hands are empty or hold a small weapon, and
+  as the story's player with a rifle, a bat, a rocket launcher or a chainsaw (only the story's player has those
+  stances); the server can't yet choose a player's walk apart from its model. The server doesn't keep a player's looks from
   one visit to the next.
 - **The bots** walk a circle at one height, through walls and slopes: fine for load, not for judging movement.
 - The client is only updated while a game is being played, so a long load would time it out; a new game or a

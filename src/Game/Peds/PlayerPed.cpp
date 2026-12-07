@@ -54,6 +54,10 @@
 #include "../Task/TaskBasic.h"
 #include "Gangs.h"
 
+#if defined(GTA_MP)
+bool MpGameWorldIsServers();  // mp/client/src/game_bridge.cpp
+#endif
+
 bool CPlayerPed::bHasDisplayedPlayerQuitEnterCarHelpText;
 // nothing in the original refers to c0bc14, between playerIdlesAnimBlock and bHasDisplayedPlayerQuitEnterCarHelpText in .bss:
 // a placeholder for what's there. These three are in the reverse of the original's order, as the precompiled
@@ -1331,8 +1335,15 @@ void CPlayerPed::ProcessAnimGroups()
             requiredMotionGroup = ANIM_PLAYER_PED;
     }
 
+#if defined(GTA_MP)
+    // Under a server every player walks as its model does, as the game's second player does (unarmed: with a
+    // weapon's own stance it moves as the story's player, which alone has those)
+    if (requiredMotionGroup == ANIM_PLAYER_PED && (GetPedType() == PEDTYPE_PLAYER2 || MpGameWorldIsServers()) &&
+        ((CPedModelInfo *)CModelInfo::GetModelInfo(GetModelIndex()))->GetMotionAnimGroup() != ANIM_PLAYER_PED)
+#else
     if (requiredMotionGroup == ANIM_PLAYER_PED && GetPedType() == PEDTYPE_PLAYER2 &&
         ((CPedModelInfo *)CModelInfo::GetModelInfo(GetModelIndex()))->GetMotionAnimGroup() != ANIM_PLAYER_PED)
+#endif
     {
         requiredMotionGroup = ((CPedModelInfo *)CModelInfo::GetModelInfo(GetModelIndex()))->GetMotionAnimGroup();
     }
