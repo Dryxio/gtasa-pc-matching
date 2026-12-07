@@ -39,6 +39,12 @@ export interface Events {
     player: number;
     line: string;
   };
+  /** A player's way went through a place it was waited for at (the watch call): the watch's number, and when on the server's clock, in milliseconds, to a fraction (between the two samples of the player's that the place lies between). The watch is over. */
+  playerReached: {
+    player: number;
+    id: number;
+    time: number;
+  };
   /** Where the players are, ten times a second. Each entry is [id, x, y, z, heading, health, armour, weapon, vehicle (0: on foot), alive (0 or 1), action (what it is at: setPose's numbers)]. */
   state: {
     /** the server's clock, in milliseconds */
@@ -130,5 +136,44 @@ export interface Calls {
     loadout?: { weapon: number; rounds?: number }[];
     armour?: number;
     respawnMs?: number;
+  };
+  /** Puts the player in a world: it sees, and is seen by, the players and vehicles of the same world only. Everybody starts in world 0. The vehicle it drives goes with it, and its passengers. */
+  setWorld: {
+    player: number;
+    world: number;
+  };
+  /** Gives a living player a vehicle of that model (the game's number, 400 to 611) at position (where it is, if none), facing heading, sat at its wheel, in place of the one it was last given so. Model 0 takes that one away and leaves the player on foot. */
+  mount: {
+    player: number;
+    model: number;
+    position?: [number, number, number];
+    heading?: number;
+  };
+  /** Holds the player, and the vehicle it drives, where it is (on true, the default), or lets it go afterMs from now (on false). Answers with the moment on the server's clock, in milliseconds: every game lets go at that moment, whatever its ping. */
+  hold: {
+    player: number;
+    on?: boolean;
+    afterMs?: number;
+  };
+  /** Waits for the player at a place: playerReached is told once, when its way goes within radius of position. id (0 to 255) is the gamemode's number for it; a watch with a number already used takes its place. 16 at most for a player. */
+  watch: {
+    player: number;
+    id: number;
+    position: [number, number, number];
+    radius: number;
+  };
+  /** No longer waits for the player at that place, or at any when no id is given. */
+  unwatch: {
+    player: number;
+    id?: number;
+  };
+  /** Shows the player, and nobody else, a mark in the world and on its map, by a number of the gamemode's (0 to 255): kind 1 a checkpoint whose arrow points toward the next place, 2 the last checkpoint, 0 takes the mark away. size is how wide it is (6 if none). */
+  mark: {
+    player: number;
+    id: number;
+    kind: number;
+    position?: [number, number, number];
+    toward?: [number, number, number];
+    size?: number;
   };
 }

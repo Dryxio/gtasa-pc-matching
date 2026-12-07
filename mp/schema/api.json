@@ -4,103 +4,380 @@
     "start": {
       "doc": "The gamemode's program has started (or started again) and the server knows it: the players already there.",
       "fields": {
-        "protocol": {"type": "int", "doc": "the network protocol's version"},
-        "players": {"type": "{id: player, name: text, skin: int, alive: bool}[]", "doc": "who is connected"}
+        "protocol": {
+          "type": "int",
+          "doc": "the network protocol's version"
+        },
+        "players": {
+          "type": "{id: player, name: text, skin: int, alive: bool}[]",
+          "doc": "who is connected"
+        }
       }
     },
     "playerJoin": {
       "doc": "A player connected.",
-      "fields": {"player": {"type": "player"}, "name": {"type": "text"}}
+      "fields": {
+        "player": {
+          "type": "player"
+        },
+        "name": {
+          "type": "text"
+        }
+      }
     },
     "playerLeave": {
       "doc": "A player is gone: it left, timed out or was kicked.",
-      "fields": {"player": {"type": "player"}, "reason": {"type": "text"}}
+      "fields": {
+        "player": {
+          "type": "player"
+        },
+        "reason": {
+          "type": "text"
+        }
+      }
     },
     "playerSpawn": {
       "doc": "A player was put in the world: when it joined, and each time it comes back from dying.",
-      "fields": {"player": {"type": "player"}}
+      "fields": {
+        "player": {
+          "type": "player"
+        }
+      }
     },
     "playerDeath": {
       "doc": "A player died. killer is 0 when nobody did it; weapon is the game's number for what did (51: a blast, 54: a fall, 0: unknown).",
-      "fields": {"player": {"type": "player"}, "killer": {"type": "int"}, "weapon": {"type": "int"}}
+      "fields": {
+        "player": {
+          "type": "player"
+        },
+        "killer": {
+          "type": "int"
+        },
+        "weapon": {
+          "type": "int"
+        }
+      }
     },
     "playerChat": {
       "doc": "A player said a line in the chat (already shown to everybody).",
-      "fields": {"player": {"type": "player"}, "text": {"type": "text"}}
+      "fields": {
+        "player": {
+          "type": "player"
+        },
+        "text": {
+          "type": "text"
+        }
+      }
     },
     "playerCommand": {
       "doc": "A player wrote a line that starts with a slash: the line without the slash. Nobody else saw it.",
-      "fields": {"player": {"type": "player"}, "line": {"type": "text"}}
+      "fields": {
+        "player": {
+          "type": "player"
+        },
+        "line": {
+          "type": "text"
+        }
+      }
+    },
+    "playerReached": {
+      "doc": "A player's way went through a place it was waited for at (the watch call): the watch's number, and when on the server's clock, in milliseconds, to a fraction (between the two samples of the player's that the place lies between). The watch is over.",
+      "fields": {
+        "player": {
+          "type": "player"
+        },
+        "id": {
+          "type": "int"
+        },
+        "time": {
+          "type": "number"
+        }
+      }
     },
     "state": {
       "doc": "Where the players are, ten times a second. Each entry is [id, x, y, z, heading, health, armour, weapon, vehicle (0: on foot), alive (0 or 1), action (what it is at: setPose's numbers)].",
       "fields": {
-        "time": {"type": "int", "doc": "the server's clock, in milliseconds"},
-        "players": {"type": "number[][]"}
+        "time": {
+          "type": "int",
+          "doc": "the server's clock, in milliseconds"
+        },
+        "players": {
+          "type": "number[][]"
+        }
       }
     }
   },
   "calls": {
-    "hello": {"doc": "The first thing a gamemode's program says; answered with the start event.", "fields": {}},
-    "log": {"doc": "A line for the server's log.", "fields": {"text": {"type": "text"}}},
+    "hello": {
+      "doc": "The first thing a gamemode's program says; answered with the start event.",
+      "fields": {}
+    },
+    "log": {
+      "doc": "A line for the server's log.",
+      "fields": {
+        "text": {
+          "type": "text"
+        }
+      }
+    },
     "message": {
       "doc": "A line in the chat that is nobody's (the server's voice), to one player or, with no player, to everybody.",
-      "fields": {"player": {"type": "player?"}, "text": {"type": "text"}}
+      "fields": {
+        "player": {
+          "type": "player?"
+        },
+        "text": {
+          "type": "text"
+        }
+      }
     },
     "giveWeapon": {
       "doc": "Gives a weapon, by the game's number, with its rounds (500 when left out), in place of what the player had of it.",
-      "fields": {"player": {"type": "player"}, "weapon": {"type": "int"}, "rounds": {"type": "int?"}}
+      "fields": {
+        "player": {
+          "type": "player"
+        },
+        "weapon": {
+          "type": "int"
+        },
+        "rounds": {
+          "type": "int?"
+        }
+      }
     },
-    "removeWeapons": {"doc": "Takes every weapon from the player.", "fields": {"player": {"type": "player"}}},
+    "removeWeapons": {
+      "doc": "Takes every weapon from the player.",
+      "fields": {
+        "player": {
+          "type": "player"
+        }
+      }
+    },
     "setHealth": {
       "doc": "The player's health, 0 to 100; 0 kills it.",
-      "fields": {"player": {"type": "player"}, "amount": {"type": "int"}}
+      "fields": {
+        "player": {
+          "type": "player"
+        },
+        "amount": {
+          "type": "int"
+        }
+      }
     },
     "setArmour": {
       "doc": "The player's armour, 0 to 100.",
-      "fields": {"player": {"type": "player"}, "amount": {"type": "int"}}
+      "fields": {
+        "player": {
+          "type": "player"
+        },
+        "amount": {
+          "type": "int"
+        }
+      }
     },
-    "kill": {"doc": "Kills the player; nobody is credited.", "fields": {"player": {"type": "player"}}},
+    "kill": {
+      "doc": "Kills the player; nobody is credited.",
+      "fields": {
+        "player": {
+          "type": "player"
+        }
+      }
+    },
     "place": {
       "doc": "Puts a living player somewhere, on foot, facing heading (radians, 0 is north, counter-clockwise).",
-      "fields": {"player": {"type": "player"}, "position": {"type": "position"}, "heading": {"type": "number?"}}
+      "fields": {
+        "player": {
+          "type": "player"
+        },
+        "position": {
+          "type": "position"
+        },
+        "heading": {
+          "type": "number?"
+        }
+      }
     },
     "setPose": {
       "doc": "What the player is at until told otherwise or until it ends it: one of the actions (0 none, 1 jetpack, 2 hands up, 3 cuffed, 4 phone, 5 sit, 6 smoke, 7 beer, 8 wine, 9 sprunk, 10 to 13 dances, 14 carry, 15 piss), or an animation of the game's by its file (library) and its own name. All left out: whatever it was at ends.",
       "fields": {
-        "player": {"type": "player"},
-        "action": {"type": "int?"},
-        "library": {"type": "text?"},
-        "name": {"type": "text?"},
-        "loop": {"type": "bool?"},
-        "freeze": {"type": "bool?", "doc": "holds its last frame"},
-        "moves": {"type": "bool?", "doc": "the animation moves the body"},
-        "upperBody": {"type": "bool?", "doc": "the legs stay free"}
+        "player": {
+          "type": "player"
+        },
+        "action": {
+          "type": "int?"
+        },
+        "library": {
+          "type": "text?"
+        },
+        "name": {
+          "type": "text?"
+        },
+        "loop": {
+          "type": "bool?"
+        },
+        "freeze": {
+          "type": "bool?",
+          "doc": "holds its last frame"
+        },
+        "moves": {
+          "type": "bool?",
+          "doc": "the animation moves the body"
+        },
+        "upperBody": {
+          "type": "bool?",
+          "doc": "the legs stay free"
+        }
       }
     },
     "setSkin": {
       "doc": "What the player looks like: one of the game's ped models (0 is the story's player).",
-      "fields": {"player": {"type": "player"}, "skin": {"type": "int"}}
+      "fields": {
+        "player": {
+          "type": "player"
+        },
+        "skin": {
+          "type": "int"
+        }
+      }
     },
     "setClock": {
       "doc": "The world's time of day, for everybody.",
-      "fields": {"hour": {"type": "int"}, "minute": {"type": "int?"}}
+      "fields": {
+        "hour": {
+          "type": "int"
+        },
+        "minute": {
+          "type": "int?"
+        }
+      }
     },
     "setWeather": {
       "doc": "The world's weather, for everybody, as the game numbers them (1 sunny, 8 storm, 9 fog, 16 rain, 19 sandstorm).",
-      "fields": {"weather": {"type": "int"}}
+      "fields": {
+        "weather": {
+          "type": "int"
+        }
+      }
     },
     "kick": {
       "doc": "Removes the player from the server.",
-      "fields": {"player": {"type": "player"}, "reason": {"type": "text?"}}
+      "fields": {
+        "player": {
+          "type": "player"
+        },
+        "reason": {
+          "type": "text?"
+        }
+      }
     },
     "configure": {
       "doc": "How players are put in the world from now on: where (each place in turn), with which weapons and armour, and how long after dying.",
       "fields": {
-        "spawnPoints": {"type": "{position: position, heading: number?}[]?"},
-        "loadout": {"type": "{weapon: int, rounds: int?}[]?"},
-        "armour": {"type": "int?"},
-        "respawnMs": {"type": "int?"}
+        "spawnPoints": {
+          "type": "{position: position, heading: number?}[]?"
+        },
+        "loadout": {
+          "type": "{weapon: int, rounds: int?}[]?"
+        },
+        "armour": {
+          "type": "int?"
+        },
+        "respawnMs": {
+          "type": "int?"
+        }
+      }
+    },
+    "setWorld": {
+      "doc": "Puts the player in a world: it sees, and is seen by, the players and vehicles of the same world only. Everybody starts in world 0. The vehicle it drives goes with it, and its passengers.",
+      "fields": {
+        "player": {
+          "type": "player"
+        },
+        "world": {
+          "type": "int"
+        }
+      }
+    },
+    "mount": {
+      "doc": "Gives a living player a vehicle of that model (the game's number, 400 to 611) at position (where it is, if none), facing heading, sat at its wheel, in place of the one it was last given so. Model 0 takes that one away and leaves the player on foot.",
+      "fields": {
+        "player": {
+          "type": "player"
+        },
+        "model": {
+          "type": "int"
+        },
+        "position": {
+          "type": "position?"
+        },
+        "heading": {
+          "type": "number?"
+        }
+      }
+    },
+    "hold": {
+      "doc": "Holds the player, and the vehicle it drives, where it is (on true, the default), or lets it go afterMs from now (on false). Answers with the moment on the server's clock, in milliseconds: every game lets go at that moment, whatever its ping.",
+      "fields": {
+        "player": {
+          "type": "player"
+        },
+        "on": {
+          "type": "bool?"
+        },
+        "afterMs": {
+          "type": "int?"
+        }
+      }
+    },
+    "watch": {
+      "doc": "Waits for the player at a place: playerReached is told once, when its way goes within radius of position. id (0 to 255) is the gamemode's number for it; a watch with a number already used takes its place. 16 at most for a player.",
+      "fields": {
+        "player": {
+          "type": "player"
+        },
+        "id": {
+          "type": "int"
+        },
+        "position": {
+          "type": "position"
+        },
+        "radius": {
+          "type": "number"
+        }
+      }
+    },
+    "unwatch": {
+      "doc": "No longer waits for the player at that place, or at any when no id is given.",
+      "fields": {
+        "player": {
+          "type": "player"
+        },
+        "id": {
+          "type": "int?"
+        }
+      }
+    },
+    "mark": {
+      "doc": "Shows the player, and nobody else, a mark in the world and on its map, by a number of the gamemode's (0 to 255): kind 1 a checkpoint whose arrow points toward the next place, 2 the last checkpoint, 0 takes the mark away. size is how wide it is (6 if none).",
+      "fields": {
+        "player": {
+          "type": "player"
+        },
+        "id": {
+          "type": "int"
+        },
+        "kind": {
+          "type": "int"
+        },
+        "position": {
+          "type": "position?"
+        },
+        "toward": {
+          "type": "position?"
+        },
+        "size": {
+          "type": "number?"
+        }
       }
     }
   }

@@ -26,7 +26,7 @@ use sao_core::proto::{
 use crate::{weapon, Server, EVERYBODY};
 
 /// Every call a gamemode can make, as mp/schema/api.json names them (a test holds the two together).
-pub const CALLS: [&str; 15] = [
+pub const CALLS: [&str; 21] = [
     "hello",
     "message",
     "giveWeapon",
@@ -42,10 +42,16 @@ pub const CALLS: [&str; 15] = [
     "kick",
     "configure",
     "log",
+    "setWorld",
+    "mount",
+    "hold",
+    "watch",
+    "unwatch",
+    "mark",
 ];
 
 /// Every event a gamemode is told, as mp/schema/api.json names them.
-pub const EVENTS: [&str; 8] = [
+pub const EVENTS: [&str; 9] = [
     "start",
     "playerJoin",
     "playerLeave",
@@ -53,6 +59,7 @@ pub const EVENTS: [&str; 8] = [
     "playerDeath",
     "playerChat",
     "playerCommand",
+    "playerReached",
     "state",
 ];
 
@@ -218,6 +225,12 @@ impl Server {
         self.tell_gamemode(json!({"event": "playerChat", "player": player_id, "text": text}));
     }
 
+    pub(crate) fn gamemode_reached(&self, player_id: u16, watch: u8, time: f64) {
+        self.tell_gamemode(
+            json!({"event": "playerReached", "player": player_id, "id": watch, "time": time}),
+        );
+    }
+
     pub(crate) fn gamemode_command(&self, player_id: u16, line: &str) {
         self.tell_gamemode(json!({"event": "playerCommand", "player": player_id, "line": line}));
     }
@@ -285,7 +298,8 @@ impl Server {
             }
             if let Some(seq) = call.get("seq") {
                 self.tell_gamemode(match done {
-                    Ok(()) => json!({"reply": seq}),
+                    Ok(Value::Null) => json!({"reply": seq}),
+                    Ok(value) => json!({"reply": seq, "value": value}),
                     Err(error) => json!({"reply": seq, "error": error}),
                 });
             }
@@ -320,7 +334,7 @@ impl Server {
         }
     }
 
-    fn gamemode_call(&mut self, name: &str, call: &Value, now: Instant) -> Result<(), String> {
+    fn gamemode_call(&mut self, name: &str, call: &Value, now: Instant) -> Result<Value, String> {
         // the player a call is about
         let player = |server: &mut Self| -> Result<u16, String> {
             let id = whole(call, "player", 1, u16::MAX as i64)? as u16;
@@ -380,7 +394,7 @@ impl Server {
                 let amount = whole(call, "amount", 0, 100)? as u8;
                 if name == "setHealth" && amount == 0 {
                     self.kill(id, 0, 0, now);
-                    return Ok(());
+                    return Ok(Value::Null);
                 }
                 if let Some(player) = self.player_by_id(id) {
                     if !player.alive {
@@ -520,12 +534,84 @@ impl Server {
                         Duration::from_millis(whole(call, "respawnMs", 0, 600_000)? as u64);
                 }
             }
+            "setWorld" => {
+                let id = player(self)?;
+                let world = whole(call, "world", 0, u32::MAX as i64)? as u32;
+                self.set_world(id, world);
+            }
+            "mount" => {
+                let id = player(self)?;
+                let model = whole(call, "model", 0, u16::MAX as i64)? as u16;
+                let place = match call.get("position") {
+                    None | Some(Value::Null) => None,
+                    Some(position) => Some((
+                        place_of(Some(position), "position")?,
+                        match call.get("heading") {
+                            None | Some(Value::Null) => 0.0,
+                            Some(_) => number(call, "heading")? as f32,
+                        },
+                    )),
+                };
+                self.mount(id, model, place)?;
+            }
+            "hold" => {
+                let id = player(self)?;
+                let on = call.get("on").and_then(Value::as_bool).unwrap_or(true);
+                let after = match call.get("afterMs") {
+                    None | Some(Value::Null) => 0,
+                    Some(_) => whole(call, "afterMs", 0, 60_000)? as u64,
+                };
+                return Ok(json!(self.hold(
+                    id,
+                    on,
+                    Duration::from_millis(after),
+                    now
+                )?));
+            }
+            "watch" => {
+                let id = player(self)?;
+                let watch = whole(call, "id", 0, 255)? as u8;
+                let place = place_of(call.get("position"), "position")?;
+                let radius = number(call, "radius")? as f32;
+                if !(0.1..=1000.0).contains(&radius) {
+                    return Err("`radius` is from 0.1 to 1000".into());
+                }
+                self.watch(id, watch, place, radius)?;
+            }
+            "unwatch" => {
+                let id = player(self)?;
+                let watch = match call.get("id") {
+                    None | Some(Value::Null) => None,
+                    Some(_) => Some(whole(call, "id", 0, 255)? as u8),
+                };
+                self.unwatch(id, watch);
+            }
+            "mark" => {
+                let id = player(self)?;
+                let mark = whole(call, "id", 0, 255)? as u8;
+                let kind = whole(call, "kind", 0, 255)? as u8;
+                let (position, toward, size) = if kind == 0 {
+                    ([0.0; 3], [0.0; 3], 0.0)
+                } else {
+                    let position = place_of(call.get("position"), "position")?;
+                    let toward = match call.get("toward") {
+                        None | Some(Value::Null) => position,
+                        Some(toward) => place_of(Some(toward), "toward")?,
+                    };
+                    let size = match call.get("size") {
+                        None | Some(Value::Null) => 6.0,
+                        Some(_) => number(call, "size")? as f32,
+                    };
+                    (position, toward, size.clamp(0.5, 100.0))
+                };
+                self.mark(id, mark, kind, position, toward, size)?;
+            }
             _ => {
                 return Err(format!(
                     "no call named {name} (mp/schema/api.json lists them)"
                 ))
             }
         }
-        Ok(())
+        Ok(Value::Null)
     }
 }

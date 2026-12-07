@@ -4,7 +4,7 @@
 use crate::wire::{Reader, WireError, WireResult, Writer};
 
 /// Checked in the handshake: a client built from another version of this file is refused.
-pub const PROTOCOL_VERSION: u32 = 13;
+pub const PROTOCOL_VERSION: u32 = 14;
 /// The largest datagram either side sends, which fits any path's MTU.
 pub const MAX_DATAGRAM: usize = 1200;
 /// Server ticks, and the most a client sends its own state, a second.
@@ -726,6 +726,29 @@ pub enum Message {
     /// server to client: where some players are on the map (the game's units, whole), a few at a time, for those
     /// too far to be shown
     Far { players: Vec<(u16, i16, i16)> },
+    /// server to client: `player_id` (0: every player) is no longer where this client can see it (it is in another
+    /// world): what was last heard of it is forgotten, until it is heard of again.
+    Hidden { player_id: u16 },
+    /// server to client: the client's player is given a vehicle of that model there, at its wheel, in place of the
+    /// one it was last given so; its game makes it and registers it as any vehicle. `model` 0: the one it was
+    /// given is taken away, and the player is on foot.
+    Mount {
+        model: u16,
+        position: [f32; 3],
+        heading: f32,
+    },
+    /// server to client: the client's player, and the vehicle it drives, is held where it is (`on`), or let go,
+    /// from `at` on the server's clock (0: now): every game lets go at the same moment, whatever its ping.
+    Hold { on: bool, at: u32 },
+    /// server to client: a mark of the world's for this client alone, by a number of the server's (`mark`'s
+    /// kinds; NONE takes it away): a checkpoint that points `toward` the next, or the last one, `size` across.
+    Mark {
+        id: u8,
+        kind: u8,
+        position: [f32; 3],
+        toward: [f32; 3],
+        size: f32,
+    },
     /// client to server: the client wants the scores
     ScoresAsk,
     /// server to client: how many players are on, and the first of them by kills, the client's own among them
@@ -808,6 +831,20 @@ const TYPE_WORLD: u8 = 36;
 const TYPE_POSE: u8 = 37;
 const TYPE_STEALTH: u8 = 38;
 const TYPE_FAR: u8 = 39;
+const TYPE_HIDDEN: u8 = 40;
+const TYPE_MOUNT: u8 = 41;
+const TYPE_HOLD: u8 = 42;
+const TYPE_MARK: u8 = 43;
+
+/// `Message::Mark::kind`.
+pub mod mark {
+    pub const NONE: u8 = 0;
+    /// a checkpoint with an arrow to the next
+    pub const CHECKPOINT: u8 = 1;
+    /// the last checkpoint
+    pub const FINISH: u8 = 2;
+    pub const MAX: u8 = 2;
+}
 
 /// the game's weathers are numbered 0 to this
 pub const MAX_WEATHER: u8 = 22;
@@ -856,6 +893,10 @@ impl Message {
             Message::Pose { .. } => TYPE_POSE,
             Message::Stealth { .. } => TYPE_STEALTH,
             Message::Far { .. } => TYPE_FAR,
+            Message::Hidden { .. } => TYPE_HIDDEN,
+            Message::Mount { .. } => TYPE_MOUNT,
+            Message::Hold { .. } => TYPE_HOLD,
+            Message::Mark { .. } => TYPE_MARK,
             Message::Scores { .. } => TYPE_SCORES,
         }
     }
@@ -989,6 +1030,36 @@ impl Message {
             Message::Stealth { killer, victim } => {
                 writer.u16(*killer);
                 writer.u16(*victim);
+            }
+            Message::Hidden { player_id } => writer.u16(*player_id),
+            Message::Mount {
+                model,
+                position,
+                heading,
+            } => {
+                writer.u16(*model);
+                for value in position {
+                    writer.f32(*value);
+                }
+                writer.f32(*heading);
+            }
+            Message::Hold { on, at } => {
+                writer.u8(*on as u8);
+                writer.u32(*at);
+            }
+            Message::Mark {
+                id,
+                kind,
+                position,
+                toward,
+                size,
+            } => {
+                writer.u8(*id);
+                writer.u8(*kind);
+                for value in position.iter().chain(toward) {
+                    writer.f32(*value);
+                }
+                writer.f32(*size);
             }
             Message::Far { players } => {
                 let count = players.len().min(MAX_FAR);
@@ -1207,6 +1278,47 @@ impl Message {
                 killer: reader.u16()?,
                 victim: reader.u16()?,
             },
+            TYPE_HIDDEN => Message::Hidden {
+                player_id: reader.u16()?,
+            },
+            TYPE_MOUNT => {
+                let model = reader.u16()?;
+                let position = [reader.f32()?, reader.f32()?, reader.f32()?];
+                let heading = reader.f32()?;
+                if !position.iter().all(|value| value.is_finite()) || !heading.is_finite() {
+                    return Err(WireError::Invalid);
+                }
+                Message::Mount {
+                    model,
+                    position,
+                    heading,
+                }
+            }
+            TYPE_HOLD => Message::Hold {
+                on: reader.u8()? != 0,
+                at: reader.u32()?,
+            },
+            TYPE_MARK => {
+                let id = reader.u8()?;
+                let kind = reader.u8()?;
+                let position = [reader.f32()?, reader.f32()?, reader.f32()?];
+                let toward = [reader.f32()?, reader.f32()?, reader.f32()?];
+                let size = reader.f32()?;
+                let finite = position
+                    .iter()
+                    .chain(&toward)
+                    .all(|value| value.is_finite());
+                if kind > mark::MAX || !finite || !size.is_finite() {
+                    return Err(WireError::Invalid);
+                }
+                Message::Mark {
+                    id,
+                    kind,
+                    position,
+                    toward,
+                    size,
+                }
+            }
             TYPE_FAR => {
                 let count = reader.u8()? as usize;
                 if count > MAX_FAR {
@@ -1517,6 +1629,23 @@ mod tests {
         });
         round_trip(Message::Far {
             players: vec![(1, -3000, 2999), (65000, 0, -1)],
+        });
+        round_trip(Message::Hidden { player_id: 7 });
+        round_trip(Message::Mount {
+            model: 560,
+            position: [1.0, -2.0, 3.5],
+            heading: 1.5,
+        });
+        round_trip(Message::Hold {
+            on: true,
+            at: 123456,
+        });
+        round_trip(Message::Mark {
+            id: 2,
+            kind: mark::FINISH,
+            position: [1.0, 2.0, 3.0],
+            toward: [4.0, 5.0, 6.0],
+            size: 6.0,
         });
         round_trip(Message::State(PlayerState {
             flags: state_flags::SURF | state_flags::BODY,

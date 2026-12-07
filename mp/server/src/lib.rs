@@ -25,6 +25,7 @@ use sao_core::proto::{
 };
 
 pub mod gamemode;
+mod worlds;
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -426,6 +427,14 @@ struct Player {
     blasts: Vec<([f32; 3], Instant)>,
     /// the player whose fire or gas last hurt it in its own game, the weapon, and when
     hurt_by: Option<(u16, u8, Instant)>,
+    /// the world it is in: it sees, and is seen by, those of the same one only (worlds.rs)
+    world: u32,
+    /// held where it is, and until when (never: until let go)
+    held: Option<([f32; 3], Option<Instant>)>,
+    /// the places the gamemode waits for it at: a number of the gamemode's, where, and how near
+    watches: Vec<(u8, [f32; 3], f32)>,
+    /// the server gave it a vehicle, which its game hasn't registered yet
+    mounting: bool,
 }
 
 impl Player {
@@ -476,6 +485,11 @@ struct Vehicle {
     last_hit: Option<(u16, Instant)>,
     /// the player in each seat, 0 for none
     seats: [u16; MAX_SEATS as usize],
+    /// the world it is in
+    world: u32,
+    /// the player the server gave it to (worlds.rs's `mount`), 0 for none: it goes when that player is given
+    /// another, or leaves
+    given: u16,
 }
 
 impl Vehicle {
@@ -1083,6 +1097,10 @@ impl Server {
                 ammunition: Vec::new(),
                 hits_this_second: 0,
                 chat_times: Vec::new(),
+                world: 0,
+                held: None,
+                watches: Vec::new(),
+                mounting: false,
                 projectiles_this_second: 0,
                 fire: 2.0,
                 fire_at: now,
@@ -1162,6 +1180,8 @@ impl Server {
         let mut died = false;
         // the player it pulled out of a driver's seat, and the vehicle
         let mut thrown_out: Option<(u16, u32)> = None;
+        // the places the gamemode waits for this player at, reached: the watch's number and when
+        let mut reached: Vec<(u8, f64)> = Vec::new();
         // when the client sent this, on the server's clock: its samples are of then, not of when they arrive, so
         // that the way here being longer for one datagram than the next doesn't bend the path the others are shown
         let sent = player
@@ -1197,6 +1217,14 @@ impl Server {
                                 continue;
                             }
                             player.awaiting = None;
+                        }
+                        // held: it is where it was held, or its sample isn't taken
+                        if let Some((place, until)) = player.held {
+                            if until.is_some_and(|until| now >= until) {
+                                player.held = None;
+                            } else if distance(&place, &state.position) > worlds::HELD_SLACK {
+                                continue;
+                            }
                         }
                         // the game hands the detonator to a player that threw a satchel charge
                         let held = if state.weapon == DETONATOR {
@@ -1234,6 +1262,12 @@ impl Server {
                                 if let Ok(lost) = seat {
                                     if let Some(loser) = lost {
                                         thrown_out = Some((loser, state.vehicle_id));
+                                    }
+                                    if !player.watches.is_empty() {
+                                        let clock =
+                                            now.duration_since(self.epoch).as_millis() as u32;
+                                        reached
+                                            .extend(worlds::reached(player, &state, sent, clock));
                                     }
                                     player.sample = Some((state, sent, now));
                                     // its own game can say it's hurt (a fall, a fire, a car), never healed
@@ -1306,9 +1340,14 @@ impl Server {
                     state,
                 } => {
                     player.registers_this_second += 1;
-                    let near = player.sample.map_or(false, |(own, _, _)| {
-                        distance(&own.position, &state.position) <= self.config.seat_distance
-                    });
+                    // near where it is, or where it was just put (a vehicle the server gave it)
+                    let near = player
+                        .sample
+                        .map(|(own, _, _)| own.position)
+                        .or(player.awaiting)
+                        .map_or(false, |place| {
+                            distance(&place, &state.position) <= self.config.seat_distance
+                        });
                     // asked before, and the answer was late or lost on the client's side: the same vehicle
                     let named = self
                         .vehicles
@@ -1369,6 +1408,12 @@ impl Server {
                                     changed: tick,
                                     last_hit: None,
                                     seats: [0; MAX_SEATS as usize],
+                                    world: player.world,
+                                    given: if std::mem::take(&mut player.mounting) {
+                                        player.id
+                                    } else {
+                                        0
+                                    },
                                 },
                             );
                             self.stats.vehicles_registered += 1;
@@ -1673,12 +1718,16 @@ impl Server {
                     .queue_reliable(&Message::SeatRefused { vehicle_id });
             }
         }
+        for (watch, time) in reached {
+            self.gamemode_reached(thrower, watch, time);
+        }
         if died {
             let (killer, weapon) = self.credit(thrower, now);
             self.kill(thrower, killer, weapon, now);
         }
         // what it threw is shown by the games near enough to see it
         let range = self.config.vehicle_range;
+        let world = self.world_of(thrower);
         for message in thrown {
             let (Message::Projectile { position, .. } | Message::Blast { position, .. }) = message
             else {
@@ -1688,7 +1737,7 @@ impl Server {
                 let near = other.sample.map_or(false, |(state, _, _)| {
                     distance(&state.position, &position) <= range
                 });
-                if other.id != thrower && near {
+                if other.id != thrower && near && other.world == world {
                     other.connection.queue_reliable(&message);
                 }
             }
@@ -2006,6 +2055,11 @@ impl Server {
         let Some(known) = self::weapon(weapon) else {
             return;
         };
+        if self.vehicles.get(&vehicle_id).map(|vehicle| vehicle.world)
+            != Some(self.world_of(shooter))
+        {
+            return;
+        }
         let seat_weapons = self.config.seat_weapons.clone();
         let from = self.player_by_id(shooter).and_then(|player| {
             let blast = known.kind == Kind::Blast;
@@ -2113,6 +2167,9 @@ impl Server {
         let Some(known) = self::weapon(weapon) else {
             return;
         };
+        if self.world_of(shooter) != self.world_of(target) {
+            return;
+        }
         let slack = match known.kind {
             Kind::Melee => self.config.melee_slack,
             Kind::Bullet | Kind::Blast => self.config.hit_slack,
@@ -2238,6 +2295,9 @@ impl Server {
     /// as the server has them, both on foot and alive, everybody is told and the victim dies of it once it
     /// has been played.
     fn stealth(&mut self, killer: u16, victim: u16, now: Instant) {
+        if self.world_of(killer) != self.world_of(victim) {
+            return;
+        }
         let place = |server: &mut Self, id: u16| {
             server
                 .player_by_id(id)
@@ -2268,7 +2328,7 @@ impl Server {
     /// Tells each player where some of the others are on the map, a few at a time and in turn: for the players
     /// too far from it to be sent as they move.
     fn tell_far(&mut self) {
-        let places: Vec<(u16, i16, i16)> = self
+        let places: Vec<(u16, i16, i16, u32)> = self
             .players
             .values()
             .filter(|player| player.alive)
@@ -2279,6 +2339,7 @@ impl Server {
                         player.id,
                         whole(state.position[0]),
                         whole(state.position[1]),
+                        player.world,
                     )
                 })
             })
@@ -2290,7 +2351,8 @@ impl Server {
             let count = places.len().min(sao_core::proto::MAX_FAR);
             let players = (0..count)
                 .map(|index| places[(player.far_from + index) % places.len()])
-                .filter(|(id, _, _)| *id != player.id)
+                .filter(|(id, _, _, world)| *id != player.id && *world == player.world)
+                .map(|(id, x, y, _)| (id, x, y))
                 .collect();
             player.far_from = (player.far_from + count) % places.len();
             player.connection.queue_reliable(&Message::Far { players });
@@ -2333,17 +2395,26 @@ impl Server {
     /// Gives each vehicle the owner it should have: its driver's game; or the owner it has, while that player is
     /// near; or the nearest player's; or nobody's. The one that owned it and the one that does are told.
     fn settle_owners(&mut self) {
-        let places: Vec<(u16, [f32; 3])> = self
+        let everybody: Vec<(u16, [f32; 3], u32)> = self
             .players
             .values()
             .filter_map(|player| {
                 player
                     .sample
-                    .map(|(state, _, _)| (player.id, state.position))
+                    .map(|(state, _, _)| (player.id, state.position, player.world))
             })
             .collect();
         let keep = self.config.owner_distance;
+        let mut places: Vec<(u16, [f32; 3])> = Vec::with_capacity(everybody.len());
         for vehicle in self.vehicles.values_mut() {
+            // a vehicle is its world's players' to simulate
+            places.clear();
+            places.extend(
+                everybody
+                    .iter()
+                    .filter(|&&(_, _, world)| world == vehicle.world)
+                    .map(|&(id, at, _)| (id, at)),
+            );
             let place = vehicle.state.position;
             let near = |player_id: u16| {
                 places
@@ -2385,6 +2456,8 @@ impl Server {
             return;
         };
         self.gamemode_left(player.id, why);
+        // the vehicle the server gave it goes with it
+        self.take_given(player.id);
         // its seat is free, and its vehicles are nobody's until the next settling
         for vehicle in self.vehicles.values_mut() {
             for seat in vehicle.seats.iter_mut() {
@@ -2459,7 +2532,7 @@ impl Server {
         let mut ranked_vehicles: Vec<(f32, usize)> = Vec::with_capacity(vehicles.len());
 
         // everybody's last sample, once, for every client's choice below
-        let samples: Vec<SnapshotEntry> = self
+        let (samples, worlds): (Vec<SnapshotEntry>, Vec<u32>) = self
             .players
             .values()
             .filter_map(|player| {
@@ -2467,14 +2540,17 @@ impl Server {
                     // a player's health is the server's to say, not its game's
                     state.health = player.health;
                     state.armour = player.armour;
-                    SnapshotEntry {
-                        player_id: player.id,
-                        time_ms,
-                        state,
-                    }
+                    (
+                        SnapshotEntry {
+                            player_id: player.id,
+                            time_ms,
+                            state,
+                        },
+                        player.world,
+                    )
                 })
             })
-            .collect();
+            .unzip();
 
         let clock = self.clock_ms();
         let tick = self.tick;
@@ -2486,7 +2562,7 @@ impl Server {
             let own_position = player.sample.map(|(state, _, _)| state.position);
             ranked.clear();
             for (index, entry) in samples.iter().enumerate() {
-                if entry.player_id == player.id {
+                if entry.player_id == player.id || worlds[index] != player.world {
                     continue;
                 }
                 // priority grows with the ticks since this one was last sent, and shrinks with distance
@@ -2505,7 +2581,7 @@ impl Server {
             ranked_vehicles.clear();
             let own_id = player.id;
             for (index, vehicle) in vehicles.iter().enumerate() {
-                if vehicle.owner == own_id {
+                if vehicle.owner == own_id || vehicle.world != player.world {
                     continue;
                 }
                 let far = own_position

@@ -1,0 +1,3 @@
+# The one beside trial-driver.txt's player: it is in everybody's world, and sees neither the car nor its driver
+# while the trial lasts.
+42.0 quit

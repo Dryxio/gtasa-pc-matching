@@ -17,7 +17,7 @@ This folder is not part of the upstream project (Almamu/gtasa-pc-matching). It l
 | `mp/bot/` | clients with no game, for load and hostile tests | Rust |
 | `mp/schema/` | the scripting API, described once for every scripting language: `api.json` | JSON |
 | `mp/sdk/` | what a gamemode imports: the players, the events, the calls, generated from the schema | TypeScript |
-| `mp/gamemodes/` | the gamemodes: `freeroam` (weapons, places, poses, the clock: what there is to try) | TypeScript |
+| `mp/gamemodes/` | the gamemodes: `freeroam` (weapons, places, poses, the clock: what there is to try) and `bust` (BUST's time trials, ported from its MTA resource) | TypeScript |
 | `mp/docs/` | the design: [what has to be synchronised](docs/sync-inventory.md), [the architecture](docs/architecture.md), [security](docs/security.md) | |
 
 ## Rules
@@ -209,8 +209,22 @@ server.command("heal", (player) => { player.setHealth(100); return "healed"; }, 
   through the same checks as everything else; a refusal comes back as an error. It is told who joins, leaves,
   spawns, dies (and by whom, with what), what is said, the commands given (a line of chat that starts with a slash:
   the gamemode's when one is attached), and where every player is ten times a second.
+- **What shapes a player's game** (protocol 14, mp/server/src/worlds.rs): a **world** of the gamemode's choice
+  (`setWorld`: a player sees, and is seen by, the players and vehicles of its own world only, and can't hit or be
+  hit across worlds); a **vehicle given** at a place with the player at its wheel (`mount`: its game makes it and
+  registers it; the server takes it away when the player is given another or leaves); being **held** where it is
+  and **let go at a moment of the server's clock** (`hold`: the game lets go at that moment whatever its ping,
+  measured 4 to 10 ms after it, a frame); a **place it is waited for at** (`watch`: the server tells when the
+  player's way went within a radius of it, on its own clock, between the two samples that the place lies between);
+  and a **mark** shown to it alone (`mark`: the game's own checkpoint, and its blip on the map).
 - **The API is described once**, in `mp/schema/api.json`; `node mp/sdk/tools/generate.mjs` writes the types the kit
   is built on (`mp/sdk/src/protocol.ts`), and a test holds the server to the same list.
+- **BUST's time trials** (`mp/gamemodes/bust`, `SAO_GAMEMODE=mp/gamemodes/bust/main.ts`): `/trial [course]`,
+  `/restart`, `/exit`, `/courses`, `/top`. The four courses of BUST's MTA server with the same ids, checkpoints and
+  medal times. The player is alone in a world of its own, given the Sultan on the start line, held for the
+  countdown, timed checkpoint by checkpoint by the server; every finished run is kept in SQLite
+  (`$BUST_DB`, or `mp/gamemodes/bust/data/bust.sqlite`), with the best time, the gap to it at each checkpoint, the
+  medal and the rank.
 - **A gamemode's code runs on the server's machine with its owner's rights**: it is the owner's own program, as the
   server is. What a gamemode sends to the players' games to draw its own interface will run in a sandbox there (not
   written yet).
@@ -222,6 +236,9 @@ Phase 2, first step. What works:
 - **Gamemodes** (mp/server/src/gamemode.rs, mp/sdk, mp/gamemodes): the server runs a TypeScript gamemode beside
   itself and the test commands are now one, `freeroam`. Run with two games: the poses' bench passes with the
   gamemode giving the jetpack and taking it off; the tick stayed at 0.1 ms.
+- **BUST's time trials** (protocol 14): the first gamemode that is a game. Run with two games (`trial-*`): the
+  car given and held, the start, three checkpoints, the time kept, a restart and the way out, twice over at
+  7.515 s and 7.549 s; the player beside the start line never saw the car or its driver.
 - **The connection** (mp/core): the handshake, encryption, refusal of replays, the reliable lane, the round trip
   and the server's clock.
 - **The server**: players join and leave, each sample a client sends is checked (docs/security.md), and each client
@@ -354,6 +371,7 @@ Measured the same way with the bench (2026-12-07), headless:
 | `pose-*` (with `$SAO_COMMANDS=1`) | a dance, an animation by name, a seat ended by its player's key, a jetpack flown and taken off | each seen by the other game; the jetpack 5 cm off its path, 100 ms behind |
 | `surf-*` | a player stood on the bed of a pickup another drives | carried 60 m; 1 cm from its place at rest, the usual delay (a metre at that speed) while the pickup accelerates |
 | `knife-*` | a knife, the lock-on from behind, the blow | asked, checked, played in both games; the death is the killer's (weapon 4) |
+| `trial-*` (with `SAO_GAMEMODE=$PWD/mp/gamemodes/bust/main.ts BUST_DEV=1 BUST_DB=:memory:`) | a time trial down the runway: given the car, held, let go, three checkpoints, the time; a restart; the way out | let go 4 to 10 ms after the server's moment; 7.515 s then 7.549 s; the car gone at the restart and at the end; the watcher saw no vehicle |
 | `parachute-*` (with `$SAO_COMMANDS=1`) | 200 m up with a parachute: the fall at 30 m/s, the opening, a turn, a brake, the landing | the same animations in the other game, in the same order; 5 cm off its path, 90 ms behind |
 
 With a bad network (2026-12-07), a car another game drives to 180 km/h (`driving-*`), as the watcher's game
@@ -387,10 +405,18 @@ only the place's. Only cars were run this way: the bike and the helicopter of th
 
 Known gaps, next:
 
-- **Gamemodes, what's left.** A gamemode can't yet create vehicles or objects, freeze a player, put players in
-  worlds of their own, draw on the players' screens or keep data (a database). It learns where players are ten times
-  a second, not each tick. It isn't told of vehicles at all. When it is started again, what it had in memory is lost
-  (the players are told to it again).
+- **Gamemodes, what's left.** A gamemode can't yet draw on the players' screens (what it says is lines of chat),
+  nor make objects or vehicles nobody drives. It learns where players are ten times a second, not each tick (the
+  places it waits for them at are the server's to watch, each sample). It isn't told of vehicles at all. When it is
+  started again, what it had in memory is lost (the players are told to it again; what it kept in a file is still
+  there).
+- **Time trials, what's left.** No screen of its own: the countdown, the splits and the result are lines of chat,
+  and there is no clock on screen. No ghost of the best run, no medals shown, no menu. A player is its name: there
+  are no accounts, so anybody with the name has its times. The player can get out of the car (the run then can't
+  go on: a checkpoint counts only from a vehicle). A game that didn't hold its car at the start would be seen where
+  it was held until the start, then anywhere the server's speed checks allow, which is further than a car gets
+  from a standstill. The server's clock is 32 bits of milliseconds: a server up for 49 days wraps it. The same
+  drive, run twice, differs by 5 to 35 ms.
 - **Movement, what's left.** Run, sprint, duck, jump, fall, a low climb, swimming (crawl, dive, under water) and
   driving a car were run. A tall wall (the hang and the pull-up) wasn't. A player getting into a vehicle is seen
   to stop for about 0.2 s between the walk to the door and the door. A remote player thrown down stays down a

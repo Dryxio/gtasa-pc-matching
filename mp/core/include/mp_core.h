@@ -187,6 +187,21 @@ enum {
     // player_id's bullet or blast (weapon) hit a vehicle this game simulates, at position, on part: it takes damage
     MP_PLAYER_VEHICLE_HIT = 6,
     MP_PLAYER_STEALTH = 7,  // player_id takes a knife to the player by from behind
+    // this game's player is given a vehicle of that model at position, facing heading, at its wheel, in place of the
+    // one it was last given so (model 0: that one is taken away, and the player is on foot)
+    MP_PLAYER_MOUNT = 8,
+    // this game's player, and the vehicle it drives, is held where it is (placed 1) or let go (0), from vehicle_id
+    // on the server's clock (0: now)
+    MP_PLAYER_HOLD = 9,
+    // a mark of the world's for this game alone: part is its number, weapon its kind (MP_MARK_*), position where,
+    // velocity where it points to, heading how wide it is
+    MP_PLAYER_MARK = 10,
+};
+
+enum {
+    MP_MARK_NONE = 0,        // taken away
+    MP_MARK_CHECKPOINT = 1,  // a checkpoint with an arrow to the next
+    MP_MARK_FINISH = 2,      // the last checkpoint
 };
 
 typedef struct MpPlayerEvent {
@@ -207,6 +222,7 @@ typedef struct MpPlayerEvent {
     uint32_t vehicle_id;
     uint16_t damage;
     uint8_t part;
+    uint16_t model;  // with MP_PLAYER_MOUNT
 } MpPlayerEvent;
 
 // A client for the server at "host:port", or NULL if no socket could be opened. Nothing is sent until the first

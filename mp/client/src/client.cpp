@@ -497,6 +497,9 @@ void TakeVehicleEvents()
     }
 }
 
+// When the held player is let go, on the server's clock; -1 when it isn't about to be.
+int64_t letGoAt = -1;
+
 // What the server decided about the players' lives since the last frame, and what this game's bullets hit.
 void TakePlayerEvents(int playerId)
 {
@@ -549,6 +552,42 @@ void TakePlayerEvents(int playerId)
             MpGameVehicleHit(vehicle->second.handle, shooter, event.weapon, event.part, event.damage, event.position);
             break;
         }
+        case MP_PLAYER_MOUNT:
+            fprintf(stderr, "mp: given vehicle %u at (%.1f, %.1f, %.1f)\n", (unsigned)event.model, event.position[0],
+                    event.position[1], event.position[2]);
+            // the one it was given before goes: no longer the world's, and nothing is remembered of its handle, which
+            // the game may give to the new one
+            {
+                int old = MpGameMountHandle();
+                auto known = vehicleIdByHandle.find(old);
+                if (old >= 0 && known != vehicleIdByHandle.end()) {
+                    mp_core_client_drop_vehicle(client, known->second);
+                    vehicles.erase(known->second);
+                    vehicleIdByHandle.erase(known);
+                }
+                auto asked = tokenByHandle.find(old);
+                if (old >= 0 && asked != tokenByHandle.end()) {
+                    handleByToken.erase(asked->second.token);
+                    tokenByHandle.erase(asked);
+                }
+            }
+            MpGameLocalMount(event.model, event.position, event.heading);
+            break;
+        case MP_PLAYER_HOLD:
+            if (event.placed) {
+                fprintf(stderr, "mp: held\n");
+                MpGameLocalHold(1);
+                letGoAt = -1;
+            } else {
+                letGoAt = event.vehicle_id;  // on the server's clock; 0 for now
+                fprintf(stderr, "mp: let go at %lld\n", (long long)letGoAt);
+            }
+            break;
+        case MP_PLAYER_MARK:
+            fprintf(stderr, "mp: mark %u, kind %u, at (%.1f, %.1f, %.1f)\n", (unsigned)event.part,
+                    (unsigned)event.weapon, event.position[0], event.position[1], event.position[2]);
+            MpGameMark(event.part, event.weapon, event.position, event.velocity, event.heading);
+            break;
         case MP_PLAYER_STEALTH: {
             // both are played, where this game shows them
             int slots[2] = {-1, -1};
@@ -1081,6 +1120,16 @@ void MpClientFrame(void)
     int status = mp_core_client_status(client);
     MpGameSetOnline(status == MP_STATUS_CONNECTED);
     TakePlayerEvents(mp_core_client_player_id(client));
+    // held, until the moment the server said: the same for every game, whatever its ping
+    if (letGoAt >= 0) {
+        int64_t clock = mp_core_client_server_time_ms(client);
+        if (letGoAt == 0 || (clock >= 0 && (uint32_t)((uint32_t)clock - (uint32_t)letGoAt) < 0x80000000u)) {
+            fprintf(stderr, "mp: let go, the server's clock at %lld\n", (long long)clock);
+            MpGameLocalHold(0);
+            letGoAt = -1;
+        }
+    }
+    MpGameHoldFrame();
     // the local player's health and weapon, said when they change
     static int saidHealth = -1, saidWeapon = -1;
     if (haveOwn && status == MP_STATUS_CONNECTED && (own.health != saidHealth || own.weapon != saidWeapon)) {

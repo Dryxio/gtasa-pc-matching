@@ -3550,3 +3550,98 @@ int MpGameTestCommand(const char *line)
     }
     return 0;
 }
+
+// Held: where, as the matrix of what is held (the vehicle the player drives, or the player).
+static bool localHeld;
+static bool heldSet;
+static CMatrix heldMatrix;
+
+// The vehicle the server gave the local player (MpGameLocalMount), or -1.
+static int mountHandle = -1;
+
+int MpGameMountHandle(void)
+{
+    return VehicleAt(mountHandle) != NULL ? mountHandle : -1;
+}
+
+void MpGameLocalMount(uint16_t model, const float *position, float heading)
+{
+    CPlayerPed *ped = FindPlayerPed();
+    if (ped == NULL || localDead)
+        return;
+    if (ped->m_nPedFlags.bInVehicle)
+        PutLocalOut();
+    if (mountHandle >= 0) {
+        MpGameVehicleRemove(mountHandle);
+        mountHandle = -1;
+    }
+    heldSet = false;  // held: where it is put now
+    if (model == 0)
+        return;
+    MpVehicleState state = {};
+    for (int i = 0; i < 3; i++)
+        state.position[i] = position[i];
+    state.rotation[2] = CMaths::Sin(heading * 0.5f);
+    state.rotation[3] = CMaths::Cos(heading * 0.5f);
+    state.health = 1000;
+    ped->Teleport(CVector(position[0], position[1], position[2] + 1.0f), false);
+    int handle = MpGameVehicleCreate(model, &state);
+    CVehicle *vehicle = VehicleAt(handle);
+    if (vehicle == NULL)
+        return;
+    MpGameVehicleSetOwned(handle, 1);
+    // sat at its wheel as the script's WARP_CHAR_INTO_CAR does (Control/script4.cpp)
+    ped->GetPedIntelligence()->FlushImmediately(false);
+    CTaskSimpleCarSetPedInAsDriver task(vehicle, NULL);
+    task.SetIsWarpingPedIntoCar();
+    task.ProcessPed(ped);
+    TheCamera.SetCameraDirectlyBehindForFollowPed_CamOnAString();
+    mountHandle = handle;
+}
+
+void MpGameLocalHold(int on)
+{
+    localHeld = on != 0;
+    heldSet = false;
+}
+
+void MpGameHoldFrame(void)
+{
+    CPlayerPed *ped = FindPlayerPed();
+    if (!localHeld || ped == NULL || localDead)
+        return;
+    CPhysical *held = ped;
+    if (ped->m_nPedFlags.bInVehicle && ped->m_pMyVehicle != NULL)
+        held = ped->m_pMyVehicle;
+    if (!heldSet) {
+        heldMatrix = held->GetMatrix();
+        heldSet = true;
+    }
+    held->GetMatrix().GetRight() = heldMatrix.GetRight();
+    held->GetMatrix().GetForward() = heldMatrix.GetForward();
+    held->GetMatrix().GetUp() = heldMatrix.GetUp();
+    held->SetPosition(heldMatrix.GetTranslate());
+    held->SetMoveSpeed(CVector(0.0f, 0.0f, 0.0f));
+    held->SetTurnSpeed(CVector(0.0f, 0.0f, 0.0f));
+}
+
+// The server's marks: the game's checkpoint and the blip on the map, by the server's number.
+static std::map<int, std::pair<int32, int32> > marks;
+
+void MpGameMark(int id, int kind, const float *position, const float *toward, float size)
+{
+    std::map<int, std::pair<int32, int32> >::iterator known = marks.find(id);
+    if (known != marks.end()) {
+        CTheScripts::RemoveScriptCheckpoint(known->second.first);
+        CRadar::ClearBlip(known->second.second);
+        marks.erase(known);
+    }
+    if (kind == MP_MARK_NONE)
+        return;
+    int32 checkpoint = CTheScripts::AddScriptCheckpoint(position[0], position[1], position[2], toward[0], toward[1],
+                                                        toward[2], size,
+                                                        kind == MP_MARK_FINISH ? CHECKPOINT_ENDTUBE : CHECKPOINT_TUBE);
+    int32 blip = CRadar::SetCoordBlip(BLIPTYPE_COORDS, CVector(position[0], position[1], position[2]), 0,
+                                      BLIPDISPLAY_BLIPONLY, NULL);
+    marks[id] = std::make_pair(checkpoint, blip);
+}

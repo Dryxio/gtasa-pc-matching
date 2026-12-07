@@ -24,6 +24,9 @@ export const Weapon = {
   Sniper: 34, RocketLauncher: 35, HeatSeeker: 36, Minigun: 38, Satchel: 39, Parachute: 46,
 } as const;
 
+/** The kinds of marks a player can be shown (`player.mark`). */
+export const Mark = { None: 0, Checkpoint: 1, Finish: 2 } as const;
+
 /** What a player can be put at (SA-MP's special actions). */
 export const Action = {
   None: 0, Jetpack: 1, HandsUp: 2, Cuffed: 3, Phone: 4, Sit: 5, Smoke: 6, Beer: 7, Wine: 8, Sprunk: 9,
@@ -60,6 +63,8 @@ export class Player {
   vehicle = 0;
   /** what it is at, one of `Action` (it can end one by itself) */
   action = 0;
+  /** the world it is in: it sees, and is seen by, those of the same one only */
+  world = 0;
   /** the gamemode's own notes about this player */
   data: Record<string, unknown> = {};
 
@@ -110,6 +115,46 @@ export class Player {
   kick(reason?: string) {
     return call("kick", { player: this.id, reason });
   }
+  /** Puts it in a world of its own choice: 0 is everybody's. The vehicle it drives goes with it. */
+  setWorld(world: number) {
+    this.world = world;
+    return call("setWorld", { player: this.id, world });
+  }
+  /** Gives it a vehicle (the game's model number) there, at its wheel, in place of the one it was last given. */
+  mount(model: number, position?: Vec3, heading?: number) {
+    return call("mount", { player: this.id, model, position, heading });
+  }
+  /** Takes away the vehicle it was given: it is on foot. */
+  dismount() {
+    return call("mount", { player: this.id, model: 0 });
+  }
+  /** Holds it, and the vehicle it drives, where it is. */
+  hold() {
+    return call("hold", { player: this.id, on: true });
+  }
+  /**
+   * Lets it go `afterMs` from now. Gives the moment on the server's clock (ms): its game lets go at that very
+   * moment, whatever its ping, and `playerReached`'s times are on the same clock.
+   */
+  release(afterMs = 0): Promise<number> {
+    return call("hold", { player: this.id, on: false, afterMs }) as Promise<number>;
+  }
+  /** Waits for it at a place: `playerReached` is told once, with `id`, when its way goes within `radius` of it. */
+  watch(id: number, position: Vec3, radius: number) {
+    return call("watch", { player: this.id, id, position, radius });
+  }
+  /** No longer waits for it at that place (at any, with no id). */
+  unwatch(id?: number) {
+    return call("unwatch", { player: this.id, id });
+  }
+  /** Shows it a checkpoint (`Mark.Checkpoint`, its arrow `toward` the next; `Mark.Finish`), by a number of yours. */
+  mark(id: number, kind: number, position: Vec3, toward?: Vec3, size?: number) {
+    return call("mark", { player: this.id, id, kind, position, toward, size });
+  }
+  /** Takes a mark away. */
+  unmark(id: number) {
+    return call("mark", { player: this.id, id, kind: 0 });
+  }
   /** Metres to another player or to a place. */
   distanceTo(other: Player | Vec3): number {
     const [x, y, z] = other instanceof Player ? other.position : other;
@@ -132,6 +177,8 @@ interface Handlers {
   playerDeath: (player: Player, killer: Player | undefined, weapon: number) => void;
   /** a line of chat, already shown to everybody */
   playerChat: (player: Player, text: string) => void;
+  /** its way went through a place it was waited for at (`player.watch`): the watch's id, when on the server's clock (ms) */
+  playerReached: (player: Player, id: number, time: number) => void;
   /** ten times a second, once every player's place is refreshed; `time` is the server's clock in milliseconds */
   tick: (time: number) => void;
 }
@@ -139,6 +186,8 @@ interface Handlers {
 class Server {
   /** Everybody connected, by id. */
   readonly players = new Map<number, Player>();
+  /** the server's clock, in milliseconds, as of the last tick */
+  time = 0;
   private handlers: { [K in keyof Handlers]?: Handlers[K][] } = {};
   private commands = new Map<string, { handler: CommandHandler; help: string; names: string[] }>();
 
@@ -223,11 +272,11 @@ export const server = new Server();
 // ---- the line to the server ----
 
 let nextSeq = 1;
-const waiting = new Map<number, { name: string; resolve: () => void; reject: (error: Error) => void }>();
+const waiting = new Map<number, { name: string; resolve: (value: unknown) => void; reject: (error: Error) => void }>();
 
-function call<K extends keyof Calls>(name: K, fields: Calls[K]): Promise<void> {
+function call<K extends keyof Calls>(name: K, fields: Calls[K]): Promise<unknown> {
   const seq = nextSeq++;
-  const done = new Promise<void>((resolve, reject) => waiting.set(seq, { name, resolve, reject }));
+  const done = new Promise<unknown>((resolve, reject) => waiting.set(seq, { name, resolve, reject }));
   // a refusal nobody awaited is logged (below), and doesn't end the program
   done.catch(() => {});
   process.stdout.write(JSON.stringify({ call: name, seq, ...fields }) + "\n");
@@ -261,7 +310,7 @@ function receive(message: Record<string, unknown>) {
       console.error(`gamemode: the server refused ${asked.name}: ${message.error}`);
       asked.reject(new Error(`${asked.name}: ${message.error}`));
     } else {
-      asked.resolve();
+      asked.resolve(message.value);
     }
     return;
   }
@@ -322,6 +371,12 @@ function receive(message: Record<string, unknown>) {
       if (player) server.runCommand(player, event.line);
       break;
     }
+    case "playerReached": {
+      const event = message as unknown as Events["playerReached"];
+      const player = playerOf(event.player);
+      if (player) server.emit("playerReached", player, event.id, event.time);
+      break;
+    }
     case "state": {
       const event = message as unknown as Events["state"];
       for (const [id, x, y, z, heading, health, armour, weapon, vehicle, alive, action] of event.players) {
@@ -336,6 +391,7 @@ function receive(message: Record<string, unknown>) {
         player.alive = alive === 1;
         player.action = action;
       }
+      server.time = event.time;
       server.emit("tick", event.time);
       break;
     }

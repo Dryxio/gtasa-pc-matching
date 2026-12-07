@@ -115,6 +115,22 @@ pub enum PlayerEvent {
         damage: u16,
         place: [f32; 3],
     },
+    /// this client's player is given a vehicle of that model there, at its wheel (0: the one it was given goes)
+    Mount {
+        model: u16,
+        position: [f32; 3],
+        heading: f32,
+    },
+    /// this client's player is held where it is, or let go, from `at` on the server's clock (0: now)
+    Hold { on: bool, at: u32 },
+    /// a mark of the world's for this client (`proto::mark`)
+    Mark {
+        id: u8,
+        kind: u8,
+        position: [f32; 3],
+        toward: [f32; 3],
+        size: f32,
+    },
     /// this client's player's health is now this, by `by`'s `weapon` (0 for nobody's)
     Health {
         health: u8,
@@ -740,6 +756,37 @@ impl Client {
                 self.player_events
                     .push_back(PlayerEvent::Stealth { killer, victim });
             }
+            Message::Hidden { player_id } => {
+                for remote in self.remotes.values_mut() {
+                    if player_id == 0 || remote.id == player_id {
+                        remote.sample = None;
+                        remote.far = None;
+                    }
+                }
+            }
+            Message::Mount {
+                model,
+                position,
+                heading,
+            } => self.player_events.push_back(PlayerEvent::Mount {
+                model,
+                position,
+                heading,
+            }),
+            Message::Hold { on, at } => self.player_events.push_back(PlayerEvent::Hold { on, at }),
+            Message::Mark {
+                id,
+                kind,
+                position,
+                toward,
+                size,
+            } => self.player_events.push_back(PlayerEvent::Mark {
+                id,
+                kind,
+                position,
+                toward,
+                size,
+            }),
             Message::Far { players } => {
                 let now = Instant::now();
                 for (player_id, x, y) in players {

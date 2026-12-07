@@ -353,6 +353,9 @@ const PLAYER_EVENT_SPAWN: i32 = 1;
 const PLAYER_EVENT_HEALTH: i32 = 2;
 const PLAYER_EVENT_DEATH: i32 = 3;
 const PLAYER_EVENT_STEALTH: i32 = 7;
+const PLAYER_EVENT_MOUNT: i32 = 8;
+const PLAYER_EVENT_HOLD: i32 = 9;
+const PLAYER_EVENT_MARK: i32 = 10;
 const PLAYER_EVENT_PROJECTILE: i32 = 4;
 const PLAYER_EVENT_BLAST: i32 = 5;
 const PLAYER_EVENT_VEHICLE_HIT: i32 = 6;
@@ -387,6 +390,8 @@ pub struct MpPlayerEvent {
     pub vehicle_id: u32,
     pub damage: u16,
     pub part: u8,
+    /// MOUNT: the vehicle's model, 0 for none
+    pub model: u16,
 }
 
 /// Writes the next thing the server decided about players' lives to `out` and returns 1, or returns 0 when there
@@ -422,6 +427,7 @@ pub unsafe extern "C" fn mp_core_client_poll_player_event(
         vehicle_id: 0,
         damage: 0,
         part: 0,
+        model: 0,
     };
     match event {
         PlayerEvent::Spawn {
@@ -505,6 +511,35 @@ pub unsafe extern "C" fn mp_core_client_poll_player_event(
             written.player_id = player_id;
             written.by = killer;
             written.weapon = weapon;
+        }
+        PlayerEvent::Mount {
+            model,
+            position,
+            heading,
+        } => {
+            written.kind = PLAYER_EVENT_MOUNT;
+            written.model = model;
+            written.position = position;
+            written.heading = heading;
+        }
+        PlayerEvent::Hold { on, at } => {
+            written.kind = PLAYER_EVENT_HOLD;
+            written.placed = on as u8;
+            written.vehicle_id = at;
+        }
+        PlayerEvent::Mark {
+            id,
+            kind,
+            position,
+            toward,
+            size,
+        } => {
+            written.kind = PLAYER_EVENT_MARK;
+            written.part = id;
+            written.weapon = kind;
+            written.position = position;
+            written.velocity = toward;
+            written.heading = size;
         }
         PlayerEvent::Stealth { killer, victim } => {
             written.kind = PLAYER_EVENT_STEALTH;

@@ -37,10 +37,7 @@ fn start(entry: &str) -> Running {
     )
     .unwrap();
     server
-        .attach_gamemode(
-            &format!("{}/../gamemodes/{entry}", env!("CARGO_MANIFEST_DIR")),
-            false,
-        )
+        .attach_gamemode(&format!("{}/{entry}", env!("CARGO_MANIFEST_DIR")), false)
         .unwrap();
     let address = server.local_addr().unwrap();
     let stop = Arc::new(AtomicBool::new(false));
@@ -59,14 +56,24 @@ fn start(entry: &str) -> Running {
 fn pump(
     clients: &mut [&mut Client],
     limit: Duration,
+    done: impl FnMut(&mut [&mut Client]) -> bool,
+) -> bool {
+    pump_at(clients, &[[2495.0, -1668.0, 13.4]; 2], limit, done)
+}
+
+/// Runs the clients, each saying it is at its place of `places`, until `done` or `limit`.
+fn pump_at(
+    clients: &mut [&mut Client],
+    places: &[[f32; 3]],
+    limit: Duration,
     mut done: impl FnMut(&mut [&mut Client]) -> bool,
 ) -> bool {
     let started = Instant::now();
     while started.elapsed() < limit {
-        for client in clients.iter_mut() {
+        for (client, place) in clients.iter_mut().zip(places) {
             client.update();
             client.set_state(PlayerState {
-                position: [2495.0, -1668.0, 13.4],
+                position: *place,
                 ..Default::default()
             });
         }
@@ -115,7 +122,7 @@ fn freeroam_answers_its_players() {
     if !has_node() {
         return;
     }
-    let server = start("freeroam/main.ts");
+    let server = start("../gamemodes/freeroam/main.ts");
     let mut a = Client::connect(&server.address.to_string(), "Ann").unwrap();
     let mut b = Client::connect(&server.address.to_string(), "Bob").unwrap();
     assert!(pump(
@@ -172,6 +179,85 @@ fn freeroam_answers_its_players() {
     }
     assert_eq!(others, ["Freeroam. /help lists the commands."]);
 
+    server.stop.store(true, Ordering::Relaxed);
+    let stats = server.thread.join().unwrap();
+    assert_eq!(stats.violations(), 0);
+}
+
+#[test]
+fn a_gamemode_puts_players_in_worlds_holds_them_and_waits_for_them() {
+    if !has_node() {
+        return;
+    }
+    let server = start("tests/modes/worlds.ts");
+    let mut a = Client::connect(&server.address.to_string(), "Ann").unwrap();
+    let mut b = Client::connect(&server.address.to_string(), "Bob").unwrap();
+    let mut clients = [&mut a, &mut b];
+    let sees = |client: &Client| client.remotes().any(|remote| remote.sample.is_some());
+    assert!(pump(&mut clients, Duration::from_secs(5), |clients| {
+        clients.iter().all(|client| sees(client))
+    }));
+
+    // in a world of its own, a player is seen by nobody and sees nobody
+    assert_eq!(ask(&mut clients, "/world 5", 1), ["world 5"]);
+    pump(&mut clients, Duration::from_millis(500), |_| false);
+    assert!(!sees(clients[0]) && !sees(clients[1]));
+    // back in everybody's, both see each other again
+    assert_eq!(ask(&mut clients, "/world 0", 1), ["world 0"]);
+    assert!(pump(&mut clients, Duration::from_secs(2), |clients| {
+        clients.iter().all(|client| sees(client))
+    }));
+
+    // waited for at a place 20 m ahead: walking through it is told, once
+    assert_eq!(
+        ask(&mut clients, "/watch 2495 -1648 13.4 3", 1),
+        ["watching"]
+    );
+    let mut heard = Vec::new();
+    for step in 0..40 {
+        let place = [2495.0, -1668.0 + step as f32, 13.4];
+        pump_at(
+            &mut clients,
+            &[place, [2495.0, -1668.0, 13.4]],
+            Duration::from_millis(60),
+            |_| false,
+        );
+        while let Some((_, text)) = clients[0].poll_chat() {
+            heard.push((step, text));
+        }
+    }
+    assert_eq!(heard.len(), 1, "{heard:?}");
+    assert_eq!(heard[0].1, "reached 7 true");
+    assert!((17..=19).contains(&heard[0].0), "{heard:?}");
+
+    // held: what it says of being elsewhere isn't taken, so it's still seen where it was held
+    let there = [2495.0, -1629.0, 13.4];
+    pump_at(
+        &mut clients,
+        &[there, [2495.0, -1668.0, 13.4]],
+        Duration::from_millis(300),
+        |_| false,
+    );
+    assert_eq!(ask(&mut clients, "/hold", 1), ["held"]);
+    let away = [2495.0, -1600.0, 13.4];
+    pump_at(
+        &mut clients,
+        &[away, [2495.0, -1668.0, 13.4]],
+        Duration::from_millis(500),
+        |_| false,
+    );
+    let seen = |client: &Client| client.remotes().next().unwrap().sample.unwrap().0.position;
+    assert_eq!(seen(clients[1]), there);
+    // let go, it moves again
+    clients[0].chat("/release 100");
+    let near = [2495.0, -1627.0, 13.4];
+    assert!(pump_at(
+        &mut clients,
+        &[near, [2495.0, -1668.0, 13.4]],
+        Duration::from_secs(3),
+        |clients| { seen(clients[1]) == near }
+    ));
+    drop(clients);
     server.stop.store(true, Ordering::Relaxed);
     let stats = server.thread.join().unwrap();
     assert_eq!(stats.violations(), 0);

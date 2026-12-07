@@ -83,6 +83,18 @@ int MpGameTakeHurt(int *handle, uint8_t *weapon);
 void MpGameSay(const char *text);
 // The next line the local player said, and 1; or 0 when there is none left.
 int MpGameTakeSaid(char *text, int size);
+// The server gives the local player a vehicle of that model there, facing heading, sat at its wheel, in place of
+// the one it was last given so; model 0 takes that one away.
+void MpGameLocalMount(uint16_t model, const float *position, float heading);
+// The vehicle the local player was last given so, or -1.
+int MpGameMountHandle(void);
+// The local player, and the vehicle it drives, is held where it is (1) or let go (0); MpGameHoldFrame keeps it
+// there, once a frame.
+void MpGameLocalHold(int on);
+void MpGameHoldFrame(void);
+// A mark of the world's, by the server's number for it: kind is MP_MARK_* (NONE takes it away), toward where its
+// arrow points, size how wide it is. On the map too.
+void MpGameMark(int id, int kind, const float *position, const float *toward, float size);
 // Makes a vehicle in front of the local player and sits it at its wheel: a model's number, or one of a few names.
 // 0 when that's no vehicle or there's no player on foot to give it to.
 int MpGameMakeVehicle(const char *what);

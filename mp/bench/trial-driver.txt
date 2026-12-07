@@ -1,0 +1,14 @@
+# A time trial of the BUST gamemode, with trial-watcher.txt:
+#   SAO_GAMEMODE=$PWD/mp/gamemodes/bust/main.ts BUST_DEV=1 BUST_DB=:memory: ... A=trial-driver.txt B=trial-watcher.txt
+#   --spawn "1490,-2494,13.6,4.71;1490,-2488,13.6,4.71"
+# The runway's course: given the car and held, let go after the countdown, three checkpoints flat out, the time;
+# then the same again (a restart), and out.
+3.0  say /trial runway
+6.0  pad ButtonCross 255
+20.0 pad ButtonCross 0
+21.0 say /top
+22.0 say /restart
+24.0 pad ButtonCross 255
+38.0 pad ButtonCross 0
+39.0 say /exit
+42.0 quit
