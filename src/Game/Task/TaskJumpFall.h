@@ -104,6 +104,11 @@ public:
     virtual bool ProcessPed(CPed *pPed);  // vtable 9
     CAnimBlendAssociation *GetAnim() { return m_pAnim; }
     bool GetIsFinished() { return m_bIsFinished; }
+#if defined(GTA_MP)
+    // which fall this is, for the other games to play the same
+    AnimationId MpAnimId() const { return m_animID; }
+    AssocGroupId MpAnimGroup() const { return m_animGroup; }
+#endif
     static void FinishAnimFallCB(CAnimBlendAssociation *pAnim, void *pData);
     void SetDownTime(const int nPauseLength)
     {

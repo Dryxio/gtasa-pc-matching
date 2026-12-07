@@ -1,0 +1,4 @@
+# Run it with move-jumper.txt and
+#   --spawn "2495,-1690,13.5,0;2488,-1687,13.5,4.71"
+0.5  warp 2489 -1682 13.5 4.71
+20.0 quit

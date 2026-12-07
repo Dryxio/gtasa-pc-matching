@@ -56,6 +56,9 @@ void MpGameDrawUi(void);
 int MpGameRemoteGap(int handle, const MpPlayerState *state, float *gap);
 // Where the game has it now, whatever it's doing. Returns 0 if the game no longer has it.
 int MpGameRemotePlace(int handle, float *position);
+// what the local player's body and a remote player's are at, for the trace: foot, jump, air, climb, swim, down
+const char *MpGameLocalBody(void);
+const char *MpGameRemoteBody(int slot);
 
 // ---- weapons, health and death ----
 
@@ -100,7 +103,9 @@ void MpGameRemoteBlast(int handle, uint8_t weapon, const float *position);
 void MpGameLocalSpawn(int placed, const float *position, float heading, uint8_t health, uint8_t armour,
                       const uint8_t *weapons, const uint16_t *ammunition, int count);
 // The local player's health and armour are these now, as the server has them, by this weapon: at 0 it dies.
-void MpGameLocalHealth(uint8_t health, uint8_t armour, int weapon);
+// The local player sets out for the nearest free passenger seat near it. 1 if there is one.
+int MpGameEnterAsPassenger(void);
+void MpGameLocalHealth(uint8_t health, uint8_t armour, int weapon, int bySlot, int part);
 
 // ---- test scripts ($GTASA_MP_SCRIPT, client.cpp) ----
 

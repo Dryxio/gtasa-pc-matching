@@ -1,0 +1,21 @@
+# Run it with move-watcher.txt and
+#   --spawn "2495,-1690,13.5,0;2488,-1687,13.5,4.71"
+# jumps while running north, climbs a wall, falls from 8 m
+1.0  warp 2495 -1684 13.5 0
+2.0  mark run
+2.0  pad LeftStickY -128
+3.0  pad ButtonSquare 255
+3.2  pad ButtonSquare 0
+4.5  pad ButtonSquare 255
+4.7  pad ButtonSquare 0
+6.0  pad LeftStickY 0
+# standing jump
+7.0  pad ButtonSquare 255
+7.2  pad ButtonSquare 0
+9.0  mark climb
+9.0  warp 2493.2 -1689.2 13.5 -1.57
+10.0 pad ButtonSquare 255
+10.3 pad ButtonSquare 0
+15.0 mark fall
+15.0 warp 2495 -1680 22 0
+19.0 quit

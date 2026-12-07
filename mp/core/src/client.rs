@@ -106,6 +106,7 @@ pub enum PlayerEvent {
         armour: u8,
         by: u16,
         weapon: u8,
+        part: u8,
     },
     /// a player died (this client's too), by `killer`'s `weapon` (0 for nobody's)
     Death {
@@ -617,11 +618,13 @@ impl Client {
                 armour,
                 by,
                 weapon,
+                part,
             } => self.player_events.push_back(PlayerEvent::Health {
                 health,
                 armour,
                 by,
                 weapon,
+                part,
             }),
             Message::Projectile {
                 player_id,

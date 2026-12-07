@@ -1,0 +1,3 @@
+# Run it with ram-driver.txt and
+#   --spawn "1600,-2494,13.6,4.71;1630,-2494,13.6,1.57"
+15.0 quit

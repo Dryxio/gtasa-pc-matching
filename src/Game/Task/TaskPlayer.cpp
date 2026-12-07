@@ -197,6 +197,8 @@ bool CTaskSimplePlayerOnFoot::MakeAbortable(CPed *pPed, const int iPriority, con
 
 #if defined(GTA_MP)
 int MpGameFightHook(CPlayerPed *pPlayerPed, CPed *pTargetPed, int nCommand);
+// A remote player swims as its own game says it does: says whether it set the swim's commands in the pad's place
+bool MpGameSwimHook(CPlayerPed *pPlayerPed, CTaskSimpleSwim *pSwim);
 #endif
 
 // Written from Android's source and the asm. PC has no crosshair test, no target vehicle and no magnetize target: the
@@ -1639,6 +1641,12 @@ void CTaskSimpleSwim::ProcessControlInput(CPlayerPed *pPlayerPed)
         pPlayerPed->GetPlayerData()->m_moveBlendRatio = 0.0f;
         return;
     }
+
+#if defined(GTA_MP)
+    // (mp/client/src/game_bridge.cpp)
+    if (MpGameSwimHook(pPlayerPed, this))
+        return;
+#endif
 
     CPad *pPad = pPlayerPed->GetPadFromPlayer();
     CVector2D vec2DStickVector = CVector2D(pPad->GetPedWalkLeftRight(), pPad->GetPedWalkUpDown()) / PAD_STICK_RANGE;

@@ -1,0 +1,10 @@
+# Run it with ram-target.txt and
+#   --spawn "1600,-2494,13.6,4.71;1630,-2494,13.6,1.57"
+# drives a car into the other player, 30 m up the street
+2.0  car 411
+2.5  warp 1603 -2494 13.6 4.71
+3.5  pad ButtonCross 255
+5.5  pad ButtonCross 0
+5.5  pad ButtonSquare 255
+8.0  pad ButtonSquare 0
+14.0 quit

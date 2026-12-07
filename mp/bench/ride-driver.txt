@@ -1,0 +1,10 @@
+# Run it with ride-rider.txt and
+#   --spawn "1600,-2494,13.6,4.71;1606,-2488,13.6,3.14"
+# the driver: makes a car, waits for its passenger, drives off
+2.0  car 411
+2.5  warp 1603 -2494 13.6 4.71
+14.0 pad ButtonCross 255
+17.0 pad ButtonCross 0
+17.0 pad ButtonSquare 255
+19.0 pad ButtonSquare 0
+26.0 quit

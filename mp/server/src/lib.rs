@@ -47,6 +47,9 @@ pub struct Config {
     pub max_vehicles_per_player: usize,
     /// how far from a vehicle a player may be to register it or take a seat in it
     pub seat_distance: f32,
+    /// how long a player is at the door of a driver's seat somebody has before it can pull that player out and
+    /// have the seat: no less than opening the door and pulling takes in the game
+    pub jack_time: Duration,
     /// how long before it came a sample can say it was sent, in milliseconds: older than that it's taken as that
     pub max_sample_age_ms: u32,
     /// an empty vehicle's owner keeps it within this distance; further, it goes to the nearest player
@@ -109,6 +112,7 @@ impl Default for Config {
             vehicle_range: 300.0,
             max_vehicles_per_player: 8,
             seat_distance: 20.0,
+            jack_time: Duration::from_millis(1000),
             max_sample_age_ms: 500,
             owner_distance: 200.0,
             max_registers_per_second: 4,
@@ -308,6 +312,8 @@ pub struct Stats {
     pub vehicles_registered: u64,
     /// seats asked for that were somebody else's, or too far: a race between honest players counts here too
     pub seats_refused: u64,
+    /// drivers pulled out of their seat by a player that took it
+    pub seats_taken: u64,
     /// vehicle samples from a game that doesn't simulate the vehicle (any more)
     pub not_the_owner: u64,
     /// samples left out because a datagram sent after theirs came first
@@ -372,6 +378,8 @@ struct Player {
     /// the seat it holds or is getting into
     seat: Option<(u32, u8)>,
     last_refusal: Option<Instant>,
+    /// the vehicle whose driver it is pulling out to have its seat, and since when it's been at its door
+    jacking: Option<(u32, Instant)>,
     registers_this_second: u32,
     /// its health and armour, which only the server raises
     health: u8,
@@ -556,32 +564,59 @@ fn is_before(time: u32, reference: u32) -> bool {
 const EVERYBODY: u16 = 0;
 
 /// Gives the player the seat its sample says it has or is getting into, if it's free and near, and frees the one
-/// it had. Says whether the sample stands: false when the seat isn't the player's to have. A driver that has sat
+/// it had. Says whether the sample stands: `Err` when the seat isn't the player's to have. A driver that has sat
 /// down becomes the vehicle's owner at once; one still getting in does at the next tick's settling, as the door it
 /// opens is its game's to move.
+///
+/// A driver's seat somebody has can be taken from it, as the game has a player pull a driver out: the player is
+/// at its door first (its sample stands, the seat stays the driver's), and once it has been there `jack_time`
+/// and says it sat, the seat is its own. `Ok(Some(id))` then names the player that lost it.
 fn take_seat(
     config: &Config,
     vehicles: &mut HashMap<u32, Vehicle>,
     player: &mut Player,
     state: &PlayerState,
     outbox: &mut Vec<(u16, Message)>,
-) -> bool {
+    now: Instant,
+) -> Result<Option<u16>, ()> {
     let wanted = state
         .has_vehicle()
         .then_some((state.vehicle_id, state.seat));
+    if wanted.map(|(vehicle_id, _)| vehicle_id) != player.jacking.map(|(vehicle_id, _)| vehicle_id)
+    {
+        player.jacking = None; // it gave up, or goes for another
+    }
+    let mut thrown_out = None;
     if wanted != player.seat {
+        let mut at_the_door = false;
         if let Some((vehicle_id, seat)) = wanted {
             let Some(vehicle) = vehicles.get(&vehicle_id) else {
-                return false;
+                return Err(());
             };
             // from where the player was, or is: a player on foot sends its own place, one sat the vehicle's
             let from = player
                 .sample
                 .map_or(state.position, |(own, _, _)| own.position);
-            if vehicle.seats[seat as usize] != 0
-                || distance(&from, &vehicle.state.position) > config.seat_distance
-            {
-                return false;
+            if distance(&from, &vehicle.state.position) > config.seat_distance {
+                return Err(());
+            }
+            let holder = vehicle.seats[seat as usize];
+            if holder != 0 {
+                if seat != 0 {
+                    return Err(());
+                }
+                let entering = state.flags & state_flags::ENTERING != 0;
+                match player.jacking {
+                    Some(_) if entering => at_the_door = true,
+                    Some((_, since)) if now.duration_since(since) >= config.jack_time => {
+                        thrown_out = Some(holder)
+                    }
+                    None if entering => {
+                        player.jacking = Some((vehicle_id, now));
+                        at_the_door = true;
+                    }
+                    _ => return Err(()),
+                }
             }
         }
         if let Some((vehicle_id, seat)) = player.seat.take() {
@@ -589,11 +624,15 @@ fn take_seat(
                 vehicle.seats[seat as usize] = 0;
             }
         }
+        if at_the_door {
+            return Ok(None);
+        }
         if let Some((vehicle_id, seat)) = wanted {
             if let Some(vehicle) = vehicles.get_mut(&vehicle_id) {
                 vehicle.seats[seat as usize] = player.id;
             }
             player.seat = wanted;
+            player.jacking = None;
         }
     }
     // sat at the wheel: its game simulates the vehicle from now on
@@ -614,7 +653,7 @@ fn take_seat(
             }
         }
     }
-    true
+    Ok(thrown_out)
 }
 
 /// Puts the player in the world: whole, with the server's weapons, at the next spawn point, or where it is (`at`)
@@ -980,6 +1019,7 @@ impl Server {
                 vehicle_last_sent: HashMap::new(),
                 seat: None,
                 last_refusal: None,
+                jacking: None,
                 registers_this_second: 0,
                 health: FULL_HEALTH,
                 armour: 0,
@@ -1063,6 +1103,8 @@ impl Server {
         let mut asked_scores = false;
         let mut thrown: Vec<Message> = Vec::new();
         let mut died = false;
+        // the player it pulled out of a driver's seat, and the vehicle
+        let mut thrown_out: Option<(u16, u32)> = None;
         // when the client sent this, on the server's clock: its samples are of then, not of when they arrive, so
         // that the way here being longer for one datagram than the next doesn't bend the path the others are shown
         let sent = player
@@ -1130,8 +1172,12 @@ impl Server {
                                     player,
                                     &state,
                                     &mut self.outbox,
+                                    now,
                                 );
-                                if seat {
+                                if let Ok(lost) = seat {
+                                    if let Some(loser) = lost {
+                                        thrown_out = Some((loser, state.vehicle_id));
+                                    }
                                     player.sample = Some((state, sent, now));
                                     // its own game can say it's hurt (a fall, a fire, a car), never healed
                                     if player.alive && state.health < player.health {
@@ -1532,6 +1578,17 @@ impl Server {
         for (victim, by, weapon) in hurts {
             self.hurt(victim, by, weapon, now);
         }
+        if let Some((loser, vehicle_id)) = thrown_out {
+            // its seat is no longer its own: its game is told, and puts it on foot if it isn't yet
+            self.stats.seats_taken += 1;
+            if let Some(loser) = self.player_by_id(loser) {
+                loser.seat = None;
+                loser.last_refusal = Some(now);
+                loser
+                    .connection
+                    .queue_reliable(&Message::SeatRefused { vehicle_id });
+            }
+        }
         if died {
             let (killer, weapon) = self.credit(thrower, now);
             self.kill(thrower, killer, weapon, now);
@@ -1748,6 +1805,11 @@ impl Server {
             armour,
             by: shooter,
             weapon,
+            part: if matches!(known.kind, Kind::Bullet) {
+                part
+            } else {
+                0
+            },
         });
         self.stats.hits += 1;
         if health == 0 {

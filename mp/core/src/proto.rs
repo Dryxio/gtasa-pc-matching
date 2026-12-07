@@ -4,7 +4,7 @@
 use crate::wire::{Reader, WireError, WireResult, Writer};
 
 /// Checked in the handshake: a client built from another version of this file is refused.
-pub const PROTOCOL_VERSION: u32 = 11;
+pub const PROTOCOL_VERSION: u32 = 12;
 /// The largest datagram either side sends, which fits any path's MTU.
 pub const MAX_DATAGRAM: usize = 1200;
 /// Server ticks, and the most a client sends its own state, a second.
@@ -58,6 +58,11 @@ pub mod state_flags {
     pub const LOOK_LEFT: u16 = 1 << 11;
     /// with VEHICLE: it looks out of its right side
     pub const LOOK_RIGHT: u16 = 1 << 12;
+    /// its body is at something walking doesn't cover (climbing, swimming, down on the ground): `body` says
+    /// what, and `pitch` how it leans under water
+    pub const BODY: u16 = 1 << 13;
+    /// it reacted to a hit not long ago: `reaction`, `reaction_group` and `reaction_count` say how
+    pub const REACTION: u16 = 1 << 14;
     pub const ALL: u16 = SPRINT
         | DUCK
         | JUMP
@@ -70,7 +75,9 @@ pub mod state_flags {
         | RELOADING
         | FIGHTING
         | LOOK_LEFT
-        | LOOK_RIGHT;
+        | LOOK_RIGHT
+        | BODY
+        | REACTION;
 }
 
 /// `PlayerState::move_amount` at a stick pushed all the way.
@@ -122,7 +129,35 @@ pub struct PlayerState {
     pub strike: u8,
     /// the place in the world its gun points at, when `flags` has AIMING; not on the wire otherwise
     pub aim: [f32; 3],
+    /// when `flags` has BODY (not on the wire otherwise): what its body is at, one of `body`'s, 1 to `MAX_BODY`
+    pub body: u8,
+    /// with `body`: how far it leans up or down under water, -127 (straight down) to 127 (straight up)
+    pub pitch: i8,
+    /// when `flags` has REACTION (not on the wire otherwise): the animation it reacted to a hit with, as the
+    /// game numbers them; `REACTION_FALLS` set when it went down with it
+    pub reaction: u16,
+    /// with `reaction`: the game's group of animations it is of
+    pub reaction_group: u8,
+    /// with `reaction`: counts its reactions, so that each is played once
+    pub reaction_count: u8,
 }
+
+/// `PlayerState::body`: what a body is at beyond walking, running, ducking and jumping.
+pub mod body {
+    pub const CLIMB: u8 = 1;
+    pub const SWIM_IDLE: u8 = 2;
+    pub const SWIM_BREAST: u8 = 3;
+    pub const SWIM_CRAWL: u8 = 4;
+    pub const SWIM_DIVE: u8 = 5;
+    pub const SWIM_UNDERWATER: u8 = 6;
+    pub const SWIM_JUMP: u8 = 7;
+    /// knocked over: on the ground or getting up from it
+    pub const DOWN: u8 = 8;
+}
+/// The last of `body`'s.
+pub const MAX_BODY: u8 = 8;
+/// In `PlayerState::reaction`: the player went down with it.
+pub const REACTION_FALLS: u16 = 1 << 15;
 
 /// Standing at the origin, unarmed and whole.
 impl Default for PlayerState {
@@ -145,6 +180,11 @@ impl Default for PlayerState {
             fight: 0,
             strike: 0,
             aim: [0.0; 3],
+            body: 0,
+            pitch: 0,
+            reaction: 0,
+            reaction_group: 0,
+            reaction_count: 0,
         }
     }
 }
@@ -172,6 +212,18 @@ impl PlayerState {
     pub const AIM_WIRE_LENGTH: usize = 12;
     /// what fighting adds
     pub const FIGHT_WIRE_LENGTH: usize = 2;
+    /// what a body at something adds
+    pub const BODY_WIRE_LENGTH: usize = 2;
+    /// what a reaction adds
+    pub const REACTION_WIRE_LENGTH: usize = 4;
+
+    pub fn has_body(&self) -> bool {
+        self.flags & state_flags::BODY != 0
+    }
+
+    pub fn has_reaction(&self) -> bool {
+        self.flags & state_flags::REACTION != 0
+    }
 
     pub fn is_fighting(&self) -> bool {
         self.flags & state_flags::FIGHTING != 0
@@ -203,6 +255,16 @@ impl PlayerState {
             } else {
                 0
             }
+            + if self.has_body() {
+                Self::BODY_WIRE_LENGTH
+            } else {
+                0
+            }
+            + if self.has_reaction() {
+                Self::REACTION_WIRE_LENGTH
+            } else {
+                0
+            }
     }
 
     pub fn write(&self, writer: &mut Writer) {
@@ -224,6 +286,15 @@ impl PlayerState {
         if self.is_fighting() {
             writer.u8(self.fight);
             writer.u8(self.strike);
+        }
+        if self.has_body() {
+            writer.u8(self.body);
+            writer.u8(self.pitch as u8);
+        }
+        if self.has_reaction() {
+            writer.u16(self.reaction);
+            writer.u8(self.reaction_group);
+            writer.u8(self.reaction_count);
         }
         if self.has_vehicle() {
             writer.u32(self.vehicle_id);
@@ -254,6 +325,15 @@ impl PlayerState {
         if state.is_fighting() {
             state.fight = reader.u8()?;
             state.strike = reader.u8()?;
+        }
+        if state.has_body() {
+            state.body = reader.u8()?;
+            state.pitch = reader.u8()? as i8;
+        }
+        if state.has_reaction() {
+            state.reaction = reader.u16()?;
+            state.reaction_group = reader.u8()?;
+            state.reaction_count = reader.u8()?;
         }
         if state.has_vehicle() {
             state.vehicle_id = reader.u32()?;
@@ -292,6 +372,8 @@ impl PlayerState {
             && self.health <= FULL_HEALTH
             && self.armour <= FULL_ARMOUR
             && self.fight <= MAX_FIGHT_COMMAND
+            && (!self.has_body() || (1..=MAX_BODY).contains(&self.body))
+            && (self.flags & state_flags::BODY == 0 || self.flags & state_flags::VEHICLE == 0)
             && (!self.has_vehicle() || (self.seat < MAX_SEATS && self.vehicle_id != 0))
     }
 }
@@ -575,6 +657,8 @@ pub enum Message {
         armour: u8,
         by: u16,
         weapon: u8,
+        /// where on its body it was hit, as the hit said (0 when it wasn't a hit on a part)
+        part: u8,
     },
     /// Something thrown or launched: a grenade, a rocket. Client to server: the client's player did, in its
     /// game (`player_id` 0); server to client: `player_id` did, and the client's game makes the same thing
@@ -837,11 +921,13 @@ impl Message {
                 armour,
                 by,
                 weapon,
+                part,
             } => {
                 writer.u8(*health);
                 writer.u8(*armour);
                 writer.u16(*by);
                 writer.u8(*weapon);
+                writer.u8(*part);
             }
             Message::Projectile {
                 player_id,
@@ -1032,6 +1118,7 @@ impl Message {
                 armour: reader.u8()?,
                 by: reader.u16()?,
                 weapon: reader.u8()?,
+                part: reader.u8()?,
             },
             TYPE_PROJECTILE => Message::Projectile {
                 player_id: reader.u16()?,
@@ -1299,6 +1386,7 @@ mod tests {
             armour: 0,
             by: 2,
             weapon: 16,
+            part: 3,
         });
         round_trip(Message::Projectile {
             player_id: 4,

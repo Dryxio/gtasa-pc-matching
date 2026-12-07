@@ -14,7 +14,8 @@ void MpClientFrame(void);
 void MpClientStop(void);
 
 // The keyboard, for the chat (the window layer calls these, platform/window_sdl2.cpp).
-enum { MP_KEY_OTHER = 0, MP_KEY_OPEN, MP_KEY_ENTER, MP_KEY_ESCAPE, MP_KEY_BACKSPACE, MP_KEY_SCORES };
+// (MP_KEY_PASSENGER: gets into the nearest vehicle as a passenger)
+enum { MP_KEY_OTHER = 0, MP_KEY_OPEN, MP_KEY_ENTER, MP_KEY_ESCAPE, MP_KEY_BACKSPACE, MP_KEY_SCORES, MP_KEY_PASSENGER };
 // A key went down. 1 if the chat took it: the game doesn't get it then.
 int MpClientKeyDown(int key);
 // A key came up: the scores are shown while theirs is held.

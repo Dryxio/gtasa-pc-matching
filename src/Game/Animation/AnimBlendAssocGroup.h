@@ -37,6 +37,13 @@ public:
     void SetGroupId(int32 grpId) { m_grpId = grpId; }
     void SetIdOffset(int32 offset) { m_idOffset = offset; }
     bool IsCreated() { return m_aAssociationArray != NULL; }
+#if defined(GTA_MP)
+    // whether GetAnimation(id) is one of this group's: an id that comes from another game is checked first
+    bool MpHasAnimation(uint32 id)
+    {
+        return IsCreated() && id >= (uint32)m_idOffset && id - (uint32)m_idOffset < (uint32)m_numAssociations;
+    }
+#endif
     int32 GetNumAnimations() { return m_numAssociations; }
     CAnimBlock *GetAnimBlock() { return m_pAnimBlock; }
 };

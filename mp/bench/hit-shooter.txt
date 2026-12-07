@@ -1,0 +1,20 @@
+# Run it with hit-target.txt and
+#   --spawn "1600,-2494,13.6,4.71;1606,-2494,13.6,1.57" --loadout "25:50,24:100"
+# shoots the other with a pistol, 6 m away, four times, then once with a shotgun
+0.5  warp 1600 -2494 13.6 4.71
+3.0  weapon 24
+4.0  look player
+4.0  pad RightShoulder1 255
+6.0  pad ButtonCircle 255
+6.1  pad ButtonCircle 0
+8.0  pad ButtonCircle 255
+8.1  pad ButtonCircle 0
+10.0 pad ButtonCircle 255
+10.1 pad ButtonCircle 0
+11.0 pad RightShoulder1 0
+11.5 weapon 25
+12.0 pad RightShoulder1 255
+13.0 pad ButtonCircle 255
+13.1 pad ButtonCircle 0
+15.0 pad RightShoulder1 0
+17.0 quit

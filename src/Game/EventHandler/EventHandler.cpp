@@ -2249,6 +2249,10 @@ void CEventHandler::ComputePersonalityResponseToDamage(CEventDamage *pEventDamag
 // PC's forms, from the asm: HasKilledPed() alone (it tests m_bWitnessedFirstHand itself), the real-weapon test as
 // "< WEAPONTYPE_LAST_WEAPONTYPE", the gas weapons tested spray can first, the hit anim's speed and time set in each
 // branch, and the inflictor's vehicle found with an if/else rather than a switch
+#if defined(GTA_MP)
+void MpGameReactionHook(CPed *pPed, int nAnimGroup, int nAnimId);
+#endif
+
 void CEventHandler::ComputeDamageResponse(CEvent *pEvent, CTask *pTaskActive, CTask *pTaskActiveSimplest,
                                           CTask *pAbortedTaskEventResponse)
 {
@@ -2487,6 +2491,10 @@ void CEventHandler::ComputeDamageResponse(CEvent *pEvent, CTask *pTaskActive, CT
             else if (pEventDamage->GetAnimId() != ANIM_STD_NUM &&
                      pEventDamage->GetAnimId() != (AnimationId)(ANIM_STD_NUM + 1))
             {
+#if defined(GTA_MP)
+                // the local player's flinch is said to the other games (mp/client/src/game_bridge.cpp)
+                MpGameReactionHook(m_pPed, (int)pEventDamage->GetAnimGroup(), (int)pEventDamage->GetAnimId());
+#endif
                 CAnimBlendStaticAssociation *pAssoc =
                     CAnimManager::GetAnimAssociation(pEventDamage->GetAnimGroup(), pEventDamage->GetAnimId());
                 // a hit anim flagged USER3 is just blended over what the ped is doing; the others play in a be-hit task

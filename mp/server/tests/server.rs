@@ -1426,3 +1426,86 @@ fn a_client_is_told_the_worlds_clock_and_weather() {
     assert_eq!(b.take_world(), Some((22, 30, 8)));
     server.stop();
 }
+
+#[test]
+fn a_driver_is_pulled_out_by_a_player_that_was_at_its_door() {
+    let config = Config {
+        jack_time: Duration::from_millis(300),
+        ..Config::default()
+    };
+    let (server, mut driver, mut thief, vehicle_id) = with_a_vehicle(config);
+    driver.set_state(sat_in(vehicle_id, 0, 11.0, 10.0));
+    assert!(pump(
+        &mut [&mut driver, &mut thief],
+        Duration::from_secs(5),
+        |clients| {
+            clients[1].remotes().any(|remote| {
+                remote
+                    .sample
+                    .map_or(false, |(state, _)| state.flags & state_flags::VEHICLE != 0)
+            })
+        }
+    ));
+
+    // sat at the wheel without having been at its door: the seat stays the driver's
+    thief.set_state(sat_in(vehicle_id, 0, 11.0, 10.0));
+    assert_eq!(
+        next_event(&mut [&mut driver, &mut thief], 1),
+        VehicleEvent::SeatRefused { vehicle_id }
+    );
+
+    // at its door: the others see it there, and the driver still drives
+    let at_the_door = PlayerState {
+        flags: state_flags::ENTERING,
+        vehicle_id,
+        seat: 0,
+        ..at(12.0, 10.0)
+    };
+    thief.set_state(at_the_door);
+    assert!(pump(
+        &mut [&mut driver, &mut thief],
+        Duration::from_secs(5),
+        |clients| {
+            clients[0].remotes().any(|remote| {
+                remote
+                    .sample
+                    .map_or(false, |(state, _)| state == at_the_door)
+            })
+        }
+    ));
+    pump(
+        &mut [&mut driver, &mut thief],
+        Duration::from_millis(400),
+        |_| false,
+    );
+    assert!(driver.owns_vehicle(vehicle_id));
+
+    // it pulls the driver out and sits: the seat and the vehicle are its own, and the driver's game is told
+    thief.set_state(sat_in(vehicle_id, 0, 11.0, 10.0));
+    let started = Instant::now();
+    loop {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the driver is told"
+        );
+        if next_event(&mut [&mut driver, &mut thief], 0)
+            == (VehicleEvent::SeatRefused { vehicle_id })
+        {
+            break;
+        }
+    }
+    assert!(pump(
+        &mut [&mut driver, &mut thief],
+        Duration::from_secs(5),
+        |clients| { clients[1].owns_vehicle(vehicle_id) && !clients[0].owns_vehicle(vehicle_id) }
+    ));
+    // the driver's game still saying it sits there changes nothing
+    pump(
+        &mut [&mut driver, &mut thief],
+        Duration::from_millis(300),
+        |_| false,
+    );
+    assert!(thief.owns_vehicle(vehicle_id));
+    let stats = server.stop();
+    assert_eq!(stats.seats_taken, 1);
+}

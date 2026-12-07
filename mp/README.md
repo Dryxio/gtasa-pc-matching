@@ -66,6 +66,11 @@ This folder is not part of the upstream project (Almamu/gtasa-pc-matching). It l
 | `src/Game/Core/World.cpp` | `CWorld::UseDetonator` | `MpGameDetonatorHook()`: a detonator sets off its owner's charges only, and the others are told |
 | `src/Game/Core/World.cpp` | `CWorld::TriggerExplosionSectorList` | `MpGameExplosionHook()`, `MpGameExplosionVehicleHook()`, `MpGameExplosionSpares()`: the local player's blast on a remote player, or on a vehicle another game simulates, is told to the server; a remote player's throws the local player without hurting it here |
 | `src/Game/Control/gamelogic.cpp` | `CGameLogic::Update`, `GAMESTATE_DEATH` | `MpGameRespawnHook()`: on a server the dead player waits for the server's word and comes back where it says, with no hospital fee, no weapons taken and the clock left alone |
+| `src/Game/Task/TaskPlayer.cpp` | the top of `CTaskSimpleSwim::ProcessControlInput` | `MpGameSwimHook()`: a remote player swims as its own game says (the stroke, the dive and its angle), not from a pad that only carries walking |
+| `src/Game/EventHandler/EventHandler.cpp` | `ComputeDamageResponse`, once the response's animation is chosen | `MpGameReactionHook()`: the local player's flinch or fall is told to the other games |
+| `src/Game/Task/TaskJumpFall.h` | `CTaskSimpleFall` | `MpAnimId()`, `MpAnimGroup()`: which fall the local player is in |
+| `src/Game/Animation/AnimBlendAssocGroup.h` | `CAnimBlendAssocGroup` | `MpHasAnimation()`: an animation another game names is checked before it is played |
+| `port/linux/platform/window_sdl2.cpp` | the events' loop, at `SDL_KEYDOWN` | the G key is `MP_KEY_PASSENGER` |
 
 In the engine, for remote players that are players of the game (docs/architecture.md, decision 5):
 
@@ -147,7 +152,8 @@ prints each vehicle's health and parts as the game that has it and the games tha
 game with weapons the bench also prints its bullets that hit, the times it was hurt, the deaths it was told of and
 its health as the server had it. A script holds a weapon with `weapon <n>`, points its camera with `look player`
 (at the nearest other player; `look head` at its head, wherever that is), `look <x> <y> <z>` or `look away`, and
-hurts itself with `hurt <n>`. `carcolour <a> <b>`, `siren <0|1>` and `door <n> <0-3>` change the vehicle it sits in, and `world` says the
+hurts itself with `hurt <n>`. `findclimb` looks for something to climb in front of the player, and `ride` presses
+the passenger's key. `carcolour <a> <b>`, `siren <0|1>` and `door <n> <0-3>` change the vehicle it sits in, and `world` says the
 clock and weather its game has. `say <text>` says a line in the chat, and `hud 0` hides the game's own display
 (the weapon, the clock, the money, the radar).
 
@@ -169,7 +175,11 @@ Phase 2, first step. What works:
   the game becomes the world's when a player gets into it. Its owner sends where it is; the other games make it,
   draw it there, and keep it when nobody is in it. A change of owner is the server's decision, told to both games.
 - **Seats are the server's to give**, to the first that asks: a player's state says which vehicle and seat it's in
-  or getting into, and a seat that's taken is refused (the player is put out). The driver's commands (steering,
+  or getting into, and a seat that's taken is refused (the player is put out). A driver's seat can be taken by
+  force: a player that has been at the driver's door for a second (`jack_time`) gets the seat when its game says
+  it sits there, and the driver is put out; sitting there without having been at the door is still refused. The
+  thief's game plays the game's own task (the door, the driver pulled out), and so does the driver's. **G gets the
+  local player in as a passenger** of the nearest vehicle with a free seat, within 12 m. The driver's commands (steering,
   accelerator, brake, handbrake) go on the remote player's pad, so the game drives the vehicle as it drives the
   local player's. Getting in and out are the game's own tasks on the remote player, so they're animated: the walk
   to the door, the door, the seat.
@@ -267,6 +277,7 @@ Measured the same way with the bench (2026-12-07), headless:
 | `carblast-*` | grenades from 18 m on a car another player sits in | two blasts passed to the game that simulates the car, which is wrecked; the death in it is the thrower's (weapon 51) |
 | `fire-*` | a flamethrower on a player 5 m away | it burns in its own game; its death is the other's (weapon 37) |
 | `leanshot-*` (with `lean-driver`) | a passenger leans out of its window; a third player fires an M4 at its head from 6 m | 60 a bullet, dead in 2 |
+| `move-*`, `swim-*`, `hit-*`, `ram-*`, `ride-*`, `jack-*` (each script's first lines say its `--spawn`) | a jump, a fall and a climb; a swim with a dive; hits and a knock-down by a car; the passenger's key; a driver pulled out | the jump, the fall and the climb 1 to 6 cm off the path, 100 ms behind; the swim 2 cm (median), 4 cm for 95% |
 | `lean-*` | a passenger leans out of its window and fires a submachine gun at a third player 6 m away, then over the roof | the driver's game and the target's see it; dead in 5 bullets, also at 120 ms, 30 ms, 3% |
 
 With a bad network (2026-12-07), a car another game drives to 180 km/h (`driving-*`), as the watcher's game
@@ -300,8 +311,11 @@ only the place's. Only cars were run this way: the bike and the helicopter of th
 
 Known gaps, next:
 
-- **Only what was tried is known to work**: run, sprint, duck, run back, and driving a car. The jump is 40 cm off
-  on average; the climb, the fall and swimming haven't been looked at.
+- **Movement, what's left.** Run, sprint, duck, jump, fall, a low climb, swimming (crawl, dive, under water) and
+  driving a car were run. A tall wall (the hang and the pull-up) wasn't. A player getting into a vehicle is seen
+  to stop for about 0.2 s between the walk to the door and the door. A remote player thrown down stays down a
+  fixed 500 ms before getting up, whatever its own game does; a flinch is shown once the server has counted the
+  hit (a round trip), not at the shot; a reaction said just before a player comes into view may be played again.
 - **Vehicles, what's left.** A door is open in four steps, not as it swings; a vehicle's extras (a taxi's light,
   hydraulics, nitro, a paint job, the radio) aren't sent. A vehicle another game simulates isn't damaged by this player's car running
   into it (only the other game's side of the crash counts), nor by its fire, and a blast doesn't push it; a
@@ -310,9 +324,10 @@ Known gaps, next:
   aeroplane's parts are sent and not shown; the parts that fly off a car fall where each game throws them.
   Trains and trailers aren't the world's. Loading a
   vehicle's model the first time stops the game for a moment.
-- **The local player can't choose to be a passenger**: the game has no key for it, so only a test script's
-  `passenger` sits it beside a driver (the seat, the ride and getting out then work). Taking a driver's seat by
-  force isn't handled: a vehicle with a remote driver is locked here.
+- **Seats, what's left.** A passenger can't be pulled out, only a driver; a vehicle's doors can't be locked by
+  its driver or by the server yet (they were locked for every other player before the seat could be taken by
+  force); the second it takes is one number for every vehicle, a bike included. The passenger's key isn't in a
+  settings screen.
 - **The game's own traffic and parked cars are each game's own** until a player gets into one: two players don't
   see the same cars around them. That is the NPCs' step.
 - **A vehicle stays the world's** until the game that simulates it deletes it, or its player registers a ninth:
@@ -331,9 +346,8 @@ Known gaps, next:
   player is that player's own game saying its health dropped, as for a fall: the kill is credited, but a cheat
   doesn't burn. Only the flamethrower's credit was run; a molotov's, the gas's and the spray's go the same way
   and weren't. Two charges set off together count as one blast, the nearest. A player sat in a vehicle takes
-  nothing from a blast until the vehicle blows up, as in the game, and is shot only in the head. A player
-  thrown down or hit isn't seen falling or flinching by the others, no kill by stealth between players, and the
-  throw itself isn't animated on a remote player (what it threw appears from its hand). A heat-seeking rocket
+  nothing from a blast until the vehicle blows up, as in the game, and is shot only in the head. No kill by
+  stealth between players. A heat-seeking rocket
   flies straight in the other games. A pistol-whip counts as that gun's bullet. Ammunition is counted from hits
   and throws, not from shots that missed. The server has no map, so a hit through a wall counts, and the piece
   of the body hit is the claim's. What a weapon takes is a table in the server's code (mp/server/src/lib.rs,

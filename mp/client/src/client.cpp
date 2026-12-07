@@ -24,6 +24,7 @@
 #include <cstring>
 #include <deque>
 #include <fstream>
+#include <map>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -509,7 +510,12 @@ void TakePlayerEvents(int playerId)
         case MP_PLAYER_HEALTH:
             fprintf(stderr, "mp: health %u, by player %u's weapon %u\n", (unsigned)event.health, (unsigned)event.by,
                     (unsigned)event.weapon);
-            MpGameLocalHealth(event.health, event.armour, event.weapon);
+            {
+                // the player that did it, if this game shows it: the way the hit came from
+                auto found = views.find(event.by);
+                MpGameLocalHealth(event.health, event.armour, event.weapon,
+                                  event.by != 0 && found != views.end() ? found->second.shown : -1, event.part);
+            }
             break;
         case MP_PLAYER_PROJECTILE: {
             // shown if the player that threw it is
@@ -544,7 +550,7 @@ void TakePlayerEvents(int playerId)
             fprintf(stderr, "mp: player %u died, by player %u's weapon %u\n", (unsigned)event.player_id,
                     (unsigned)event.by, (unsigned)event.weapon);
             if ((int)event.player_id == playerId)
-                MpGameLocalHealth(0, 0, event.weapon);
+                MpGameLocalHealth(0, 0, event.weapon, -1, 0);
             MpUiKill(event.by, event.by != 0 ? names[event.by].c_str() : "", event.weapon, event.player_id,
                      names[event.player_id].c_str());
             break;
@@ -900,7 +906,16 @@ void MpClientStart(void)
 
 int MpClientKeyDown(int key)
 {
-    return client != nullptr ? MpUiKeyDown(key) : 0;
+    if (client == nullptr)
+        return 0;
+    if (key == MP_KEY_PASSENGER) {
+        // a letter like the others while a line is typed; otherwise the game keeps the key too
+        if (MpUiTyping())
+            return MpUiKeyDown(MP_KEY_OTHER);
+        MpGameEnterAsPassenger();
+        return 0;
+    }
+    return MpUiKeyDown(key);
 }
 
 void MpClientKeyUp(int key)
@@ -926,7 +941,12 @@ void Trace(int playerId, const MpPlayerState &own)
     long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                        std::chrono::system_clock::now().time_since_epoch())
                        .count();
-    const char *in = own.flags & MP_STATE_VEHICLE ? "car" : own.flags & MP_STATE_ENTERING ? "door" : "foot";
+    const char *in = own.flags & MP_STATE_VEHICLE ? "car" : own.flags & MP_STATE_ENTERING ? "door" : MpGameLocalBody();
+    static std::string ownBody;
+    if (ownBody != in) {
+        ownBody = in;
+        fprintf(stderr, "mp: body has p%d %lld %s\n", playerId, ms, in);
+    }
     fprintf(stderr, "mp: has p%d %lld %.3f %.3f %.3f %s\n", playerId, ms, own.position[0], own.position[1],
             own.position[2], in);
     if (own.flags & MP_STATE_AIMING)
@@ -934,9 +954,16 @@ void Trace(int playerId, const MpPlayerState &own)
                 own.flags & MP_STATE_FIRING ? "firing" : "held");
     for (auto &entry : views) {
         float place[3];
-        if (entry.second.shown >= 0 && MpGameRemotePlace(entry.second.shown, place))
+        if (entry.second.shown >= 0 && MpGameRemotePlace(entry.second.shown, place)) {
             fprintf(stderr, "mp: shows p%u %lld %.3f %.3f %.3f\n", (unsigned)entry.first, ms, place[0], place[1],
                     place[2]);
+            static std::map<uint32_t, std::string> bodies;
+            const char *body = MpGameRemoteBody(entry.second.shown);
+            if (bodies[entry.first] != body) {
+                bodies[entry.first] = body;
+                fprintf(stderr, "mp: body shows p%u %lld %s\n", (unsigned)entry.first, ms, body);
+            }
+        }
     }
     for (auto &entry : vehicles) {
         MpVehicleState state = {};
@@ -1129,7 +1156,7 @@ void MpClientFrame(void)
             fprintf(stderr, "mp: gap %u %.2f %s%s%s%s%s\n", (unsigned)entry.first, gap,
                     theirs.move_amount > 0 ? "moving" : "still",
                     theirs.flags & MP_STATE_SPRINT ? ", sprinting" : "", theirs.flags & MP_STATE_DUCK ? ", ducked" : "",
-                    theirs.flags & MP_STATE_JUMP ? ", jumping" : "", "");
+                    theirs.flags & MP_STATE_JUMP ? ", jumping" : "", theirs.flags & MP_STATE_BODY ? ", body" : "");
         }
         // and each vehicle another game simulates
         size_t owned = 0, here = 0;

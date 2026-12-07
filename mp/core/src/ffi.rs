@@ -410,8 +410,10 @@ pub unsafe extern "C" fn mp_core_client_poll_player_event(
             armour,
             by,
             weapon,
+            part,
         } => {
             written.kind = PLAYER_EVENT_HEALTH;
+            written.part = part;
             written.armour = armour;
             written.health = health;
             written.by = by;

@@ -1,0 +1,7 @@
+# Run it with ride-driver.txt and
+#   --spawn "1600,-2494,13.6,4.71;1606,-2488,13.6,3.14"
+# the passenger: walks up to nothing, presses the passenger's key, rides, gets out
+5.0  ride
+23.0 pad ButtonTriangle 255
+23.2 pad ButtonTriangle 0
+27.0 quit

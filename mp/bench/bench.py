@@ -140,7 +140,7 @@ def seen(shows, has):
             real = place_at(has, times, when - behind)
             if real is None:
                 return None
-            return ((real[0][0] - x) ** 2 + (real[0][1] - y) ** 2) ** 0.5
+            return ((real[0][0] - x) ** 2 + (real[0][1] - y) ** 2 + (real[0][2] - z) ** 2) ** 0.5
 
         # how far behind it's shown: the delay at which the real one's path comes nearest
         best, best_off = 0.0, off(0.0)
@@ -314,7 +314,7 @@ def main():
                 if other != name and entity in trace["has"]:
                     kind = "player" if entity[0] == "p" else "vehicle"
                     for label, now, behind, off in seen(shows, trace["has"][entity]):
-                        if kind == "player" and label != "foot":
+                        if kind == "player" and label in ("car", "door"):
                             continue  # sat in a vehicle or at its door: the vehicle is the measure
                         groups.setdefault("%s, %s" % (kind, label), []).append((now, behind, off))
         if groups:
@@ -338,6 +338,18 @@ def main():
                     now[int(len(now) * 0.95)],
                 )
             )
+    # what each player's body was at (jump, climb, swim...) in its own game and in the others', in seconds of the run
+    bodies = []
+    for name, _ in players:
+        text = open(os.path.join(run, name + ".log"), errors="replace").read()
+        for side, entity, ms, body in re.findall(r"^mp: body (has|shows) (p\d+) (\d+) (\w+)$", text, re.M):
+            bodies.append((int(ms), entity, name, side, body))
+    if bodies:
+        bodies.sort()
+        start = bodies[0][0]
+        print("== bodies")
+        for ms, entity, name, side, body in bodies:
+            print("   %7.2f  %s %-5s %-6s in %s" % ((ms - start) / 1000.0, entity, side, body, name))
     # and which way the vehicles pointed: shown against real, at the same moment
     yaws = {}
     for name, _ in players:

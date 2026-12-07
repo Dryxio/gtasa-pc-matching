@@ -1,0 +1,3 @@
+# Run it with swim-swimmer.txt and
+#   --spawn "720,-2000,1,3.14;726,-2000,1,3.14"
+21.0 quit

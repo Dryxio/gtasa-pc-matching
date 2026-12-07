@@ -5,6 +5,7 @@
 #include "ui.h"
 
 #include "Animation/CutsceneMgr.h"
+#include "Animation/RpAnimBlend.h"
 #include "Clothes/clothes.h"
 #include "Control/cheat.h"
 #include "Core/Camera.h"
@@ -36,6 +37,7 @@
 #include "Task/TaskCar.h"
 #include "Task/TaskCarAccessories.h"
 #include "Task/TaskCarUtils.h"
+#include "Task/TaskJumpFall.h"
 #include "Task/TaskPlayer.h"
 #include "Task/TaskTypes.h"
 #include "Vehicles/Automobile.h"
@@ -81,6 +83,24 @@ typedef char MpGroupsMatchSlots[CPedGroups::MAX_NUM_GROUPS == 8 + MP_MAX_REMOTE_
 
 static uint32 lastDuckPress[WORLD_MAX_PLAYERS];
 static uint32 lastJumpPress[WORLD_MAX_PLAYERS];
+// the jump its own game says it is in has been played here: it is not played again when it lands first here
+static bool jumpPlayed[WORLD_MAX_PLAYERS];
+// the seat the local player set out for as a passenger (1 and up), and from how far it can
+static int passengerSeat = 1;
+static const float kPassengerReach = 12.0f;
+// what its own game last said of each remote player: read where the game asks for it (its swim)
+static MpPlayerState remoteState[WORLD_MAX_PLAYERS];
+// the last of its reactions played here (-1: none seen yet), and whether its throw is being played
+static int remoteReaction[WORLD_MAX_PLAYERS];
+static bool remoteThrowing[WORLD_MAX_PLAYERS];
+// The local player's last reaction to a hit, for the others to play: the game's animation (MP_REACTION_FALLS set
+// when it went down with it), its group, how many there have been, and when
+static uint16 reactionAnim = 0;
+static uint8 reactionGroup = 0;
+static uint8 reactionCount = 0;
+static uint32 reactionTime = 0;
+static bool wasDown = false;
+static const uint32 kReactionSaidMs = 1000;
 
 // A remote player and vehicles, by the player's slot: on foot, getting into one (the game's own task plays it),
 // sat in one, or getting out.
@@ -781,13 +801,45 @@ void MpGameLocalSpawn(int placed, const float *position, float heading, uint8_t 
     GiveLoadout(ped);
 }
 
-void MpGameLocalHealth(uint8_t health, uint8_t armour, int weapon)
+static CPlayerPed *RemotePed(int slot);
+
+void MpGameLocalHealth(uint8_t health, uint8_t armour, int weapon, int bySlot, int part)
 {
     CPlayerPed *ped = FindPlayerPed();
     serverHealth = health;
     serverArmour = armour;
     if (ped == NULL || localDead)
         return;
+    // Hit by a player and still standing: the server took the hit in, and the game is asked what a body does of it
+    // (flinch, stagger, go down) with nothing left for it to take, as CWeapon::GenerateDamageEvent would have
+    if (health > 0 && bySlot >= 0 && (IsGun(weapon) || IsMelee(weapon)) && !IsDying(ped)) {
+        CPlayerPed *by = RemotePed(bySlot);
+        int direction = 0;
+        if (by != NULL) {
+            CVector from = by->GetPosition() - ped->GetPosition();
+            direction = ped->GetLocalDirection(CVector2D(from.x, from.y));
+        }
+        if (part < PED_SPHERE_CHEST || part > PED_SPHERE_HEAD)
+            part = PED_SPHERE_CHEST;
+        // (CWeapon::GenerateDamageEvent without its damage: the game's own sums can kill with none to take)
+        CEventDamage event(by, CTimer::GetTimeInMilliseconds(), (eWeaponType)weapon, (ePedPieceTypes)part,
+                           (uint8)direction, false, false);
+        if (event.AffectsPed(ped)) {
+            event.GetDamageResponseData().m_bDamageCalculated = true;
+            event.GetDamageResponseData().m_bAffectsPed = true;
+            if (IsMelee(weapon)) {
+                event.ComputeDamageAnim(ped, true);
+                int anim = event.GetAnimId();
+                if (anim != ANIM_STD_NUM && anim != ANIM_DOOR_OPENLEFT) {
+                    CAnimBlendAssociation *played = CAnimManager::BlendAnimation(
+                        (RpClump *)ped->m_pRwObject, event.GetAnimGroup(), event.GetAnimId(), event.GetAnimBlend());
+                    played->SetSpeed(event.GetAnimSpeed());
+                    event.SetAnimAdded();
+                }
+            }
+            ped->GetPedIntelligence()->AddEvent(event, false);
+        }
+    }
     if (ped->m_nArmour > (float)armour)
         ped->m_nArmour = armour;
     if (health == 0) {
@@ -964,6 +1016,47 @@ static bool IsJumping(CPed *ped)
     return ped->GetPedIntelligence()->FindTaskByType(CTaskTypes::TASK_COMPLEX_JUMP) != NULL;
 }
 
+static void SayReaction(int group, int anim, bool falls)
+{
+    reactionAnim = (uint16)(anim | (falls ? MP_REACTION_FALLS : 0));
+    reactionGroup = (uint8)group;
+    reactionCount++;
+    reactionTime = CTimer::GetTimeInMilliseconds();
+    fprintf(stderr, "mp: own reaction %d of group %d%s\n", anim, group, falls ? ", down" : "");
+}
+
+// The game has a ped flinch or stagger at a hit (CEventHandler::ComputeDamageResponse): the local player's is said
+// to the others, whose games play the same on their player of it.
+void MpGameReactionHook(CPed *ped, int group, int anim)
+{
+    if (online && ped == FindPlayerPed() && anim >= 0 && anim < MP_REACTION_FALLS && group >= 0 && group < 256)
+        SayReaction(group, anim, false);
+}
+
+// What a player's body is at beyond walking, as the bench's trace names it.
+static const char *BodyOf(CPed *ped)
+{
+    CTask *task = ped->GetPedIntelligence()->GetTaskActiveSimplest();
+    int type = task != NULL ? task->GetTaskType() : -1;
+    if (type == CTaskTypes::TASK_SIMPLE_CLIMB)
+        return "climb";
+    if (type == CTaskTypes::TASK_SIMPLE_SWIM)
+        return "swim";
+    if (type == CTaskTypes::TASK_SIMPLE_FALL || type == CTaskTypes::TASK_SIMPLE_GET_UP)
+        return "down";
+    if (IsJumping(ped))
+        return "jump";
+    if (type == CTaskTypes::TASK_SIMPLE_IN_AIR || type == CTaskTypes::TASK_SIMPLE_LAND)
+        return "air";
+    return "foot";
+}
+
+const char *MpGameLocalBody(void)
+{
+    CPlayerPed *ped = FindPlayerPed();
+    return ped != NULL ? BodyOf(ped) : "foot";
+}
+
 // A vehicle's handle is the pool's: it stops naming the vehicle when the game deletes it.
 static CVehicle *VehicleAt(int handle)
 {
@@ -1095,12 +1188,58 @@ int MpGameLocalPlayer(MpPlayerState *state, int *vehicleHandle)
     } else if (!ped->m_nPedFlags.bInVehicle) {
         // Getting into one, from the walk to its door on: the seat is asked for from here.
         CTask *task = ped->GetPedIntelligence()->FindTaskActiveByType(CTaskTypes::TASK_COMPLEX_ENTER_CAR_AS_DRIVER);
+        int asked = 0;
+        if (task == NULL) {
+            // as a passenger (MpGameEnterAsPassenger): the seat it set out for
+            task = ped->GetPedIntelligence()->FindTaskActiveByType(CTaskTypes::TASK_COMPLEX_ENTER_CAR_AS_PASSENGER);
+            asked = passengerSeat;
+        }
         CVehicle *target = task != NULL ? ((CTaskComplexEnterCar *)task)->GetTargetVehicle() : NULL;
         if (target != NULL && IsDrivableClass(target->GetVehicleType())) {
-            state->seat = 0;
+            state->seat = (uint8_t)asked;
             state->flags |= MP_STATE_ENTERING;
             *vehicleHandle = CPools::GetVehiclePool().GetIndex(target);
         }
+    }
+
+    // What its body is at beyond a walk: a swim (how it swims, how far its stroke is pushed, how it leans under
+    // water), a climb, or down on the ground. A fall is a reaction: the others play the same one.
+    if (!ped->m_nPedFlags.bInVehicle) {
+        CTask *simplest = ped->GetPedIntelligence()->GetTaskActiveSimplest();
+        int type = simplest != NULL ? simplest->GetTaskType() : -1;
+        if (type == CTaskTypes::TASK_SIMPLE_SWIM) {
+            CTaskSimpleSwim *swim = (CTaskSimpleSwim *)simplest;
+            int swimming = swim->m_nSwimState >= SWIM_IDLE && swim->m_nSwimState <= SWIM_JUMP ? swim->m_nSwimState : SWIM_IDLE;
+            state->flags |= MP_STATE_BODY;
+            state->flags &= ~(MP_STATE_SPRINT | MP_STATE_DUCK | MP_STATE_JUMP);
+            state->body = (uint8_t)(MP_BODY_SWIM_IDLE + swimming);
+            float lean = CMaths::Max(-1.0f, CMaths::Min(1.0f, swim->m_fDiveAngle / HALFPI));
+            state->pitch = (int8_t)(lean * 127.0f);
+            float stroke = CMaths::Max(0.0f, CMaths::Min(1.0f, ped->GetPlayerData()->m_moveBlendRatio));
+            state->move_amount = (uint16_t)(stroke * MP_MOVE_AMOUNT_FULL);
+        } else if (type == CTaskTypes::TASK_SIMPLE_CLIMB) {
+            state->flags |= MP_STATE_BODY;
+            state->body = MP_BODY_CLIMB;
+        } else if (type == CTaskTypes::TASK_SIMPLE_FALL || type == CTaskTypes::TASK_SIMPLE_GET_UP) {
+            state->flags |= MP_STATE_BODY;
+            state->body = MP_BODY_DOWN;
+        }
+        bool down = type == CTaskTypes::TASK_SIMPLE_FALL;
+        if (down && !wasDown && online) {
+            CTaskSimpleFall *fall = (CTaskSimpleFall *)simplest;
+            if ((int)fall->MpAnimId() >= 0 && (int)fall->MpAnimId() < MP_REACTION_FALLS && (int)fall->MpAnimGroup() >= 0 &&
+                (int)fall->MpAnimGroup() < 256)
+                SayReaction((int)fall->MpAnimGroup(), (int)fall->MpAnimId(), true);
+        }
+        wasDown = down;
+    } else {
+        wasDown = false;
+    }
+    if (reactionCount != 0 && CTimer::GetTimeInMilliseconds() - reactionTime < kReactionSaidMs) {
+        state->flags |= MP_STATE_REACTION;
+        state->reaction = reactionAnim;
+        state->reaction_group = reactionGroup;
+        state->reaction_count = reactionCount;
     }
 
     // Its health: what its own game has left it of what the server gave it. Dead from the moment it starts dying
@@ -1160,6 +1299,17 @@ int MpGameLocalPlayer(MpPlayerState *state, int *vehicleHandle)
                 state->flags |= MP_STATE_FIRING;
         }
     }
+    // Throwing what it holds, from the wind-up on: the others play the gesture (what is thrown is said apart, when
+    // it leaves the hand).
+    CTask *attack = ped->GetPedIntelligence()->GetTaskSecondaryAttack();
+    if (attack != NULL && attack->GetTaskType() == CTaskTypes::TASK_SIMPLE_THROW && !ped->m_nPedFlags.bInVehicle &&
+        !dying && !(state->flags & MP_STATE_AIMING)) {
+        CVector ahead = ped->GetPosition() + ped->GetMatrix().GetForward() * 10.0f;
+        state->aim[0] = ahead.x;
+        state->aim[1] = ahead.y;
+        state->aim[2] = ahead.z;
+        state->flags |= MP_STATE_AIMING | MP_STATE_FIRING;
+    }
     // Reloading is the weapon's own state: its clip is empty, and it's filled when the time is up.
     if (IsAimed(weapon) && !ped->m_nPedFlags.bInVehicle && !dying &&
         ped->GetWeapon()->GetWeaponState() == WEAPONSTATE_RELOADING)
@@ -1173,7 +1323,81 @@ int MpGameLocalPlayer(MpPlayerState *state, int *vehicleHandle)
     return 1;
 }
 
+// The local player sets out for a passenger's seat of the nearest vehicle: the free one whose door is nearest, by
+// the game's own task (the story has no key for it: its player only drives). Says whether it found one.
+int MpGameEnterAsPassenger(void)
+{
+    CPlayerPed *ped = FindPlayerPed();
+    if (ped == NULL || ped->m_nPedFlags.bInVehicle || IsDying(ped) || localDead ||
+        ped->GetPedIntelligence()->FindTaskActiveByType(CTaskTypes::TASK_COMPLEX_ENTER_CAR_AS_PASSENGER) != NULL ||
+        ped->GetPedIntelligence()->FindTaskActiveByType(CTaskTypes::TASK_COMPLEX_ENTER_CAR_AS_DRIVER) != NULL)
+        return 0;
+    CVehicle *nearest = NULL;
+    int seat = -1;
+    float nearestDistance = kPassengerReach;
+    for (int i = 0; i < CPools::GetVehiclePool().GetSize(); i++) {
+        CVehicle *vehicle = CPools::GetVehiclePool().GetSlot(i);
+        if (vehicle == NULL || !IsDrivableClass(vehicle->GetVehicleType()) || vehicle->GetStatus() == STATUS_WRECKED)
+            continue;
+        if ((vehicle->GetPosition() - ped->GetPosition()).Magnitude() > kPassengerReach + 5.0f)
+            continue;
+        for (int passenger = 0; passenger < vehicle->m_nMaxPassengers; passenger++) {
+            if (vehicle->pPassengers[passenger] != NULL)
+                continue;
+            int door = CCarEnterExit::ComputeTargetDoorToEnterAsPassenger(*vehicle, passenger);
+            float distance = (CCarEnterExit::GetPositionToOpenCarDoor(*vehicle, door) - ped->GetPosition()).Magnitude();
+            if (distance < nearestDistance) {
+                nearestDistance = distance;
+                nearest = vehicle;
+                seat = passenger;
+            }
+        }
+    }
+    if (nearest == NULL)
+        return 0;
+    passengerSeat = seat + 1;
+    CTask *task = new CTaskComplexEnterCarAsPassenger(nearest, seat, false);
+    CEventScriptCommand event(TASK_PRIORITY_PRIMARY, task, false);
+    ped->GetPedIntelligence()->AddEvent(event, false);
+    return 1;
+}
+
+// Being pulled out of a vehicle by whoever takes its seat, as the game plays it.
+static bool IsBeingPulledOut(CPed *ped)
+{
+    CPedIntelligence *intelligence = ped->GetPedIntelligence();
+    return intelligence->FindTaskActiveByType(CTaskTypes::TASK_COMPLEX_CAR_SLOW_BE_DRAGGED_OUT) != NULL ||
+           intelligence->FindTaskActiveByType(CTaskTypes::TASK_COMPLEX_CAR_SLOW_BE_DRAGGED_OUT_AND_STAND_UP) != NULL ||
+           intelligence->FindTaskActiveByType(CTaskTypes::TASK_COMPLEX_CAR_QUICK_BE_DRAGGED_OUT) != NULL ||
+           intelligence->FindTaskActiveByType(CTaskTypes::TASK_SIMPLE_CAR_SLOW_BE_DRAGGED_OUT) != NULL ||
+           intelligence->FindTaskActiveByType(CTaskTypes::TASK_SIMPLE_CAR_QUICK_BE_DRAGGED_OUT) != NULL;
+}
+
+static void PutLocalOut(void);
+
+// The server says the seat the local player has or goes for isn't its own. When a player is taking it from it (it
+// is being pulled out, or that player is at its door here), the game plays that to its end; otherwise it's put
+// on foot there and then.
 void MpGameLocalLeaveVehicle(void)
+{
+    CPlayerPed *ped = FindPlayerPed();
+    if (ped == NULL)
+        return;
+    CVehicle *vehicle = ped->m_nPedFlags.bInVehicle ? ped->m_pMyVehicle : NULL;
+    if (vehicle != NULL && vehicle->pDriver == ped) {
+        if (IsBeingPulledOut(ped))
+            return;
+        uint32 now = CTimer::GetTimeInMilliseconds();
+        for (int slot = MP_FIRST_REMOTE_PLAYER; slot < WORLD_MAX_PLAYERS; slot++) {
+            if (remoteStage[slot] == STAGE_ENTERING && remoteSeat[slot] == 0 &&
+                VehicleAt(remoteVehicle[slot]) == vehicle && now - remoteStageSince[slot] < kEnterMs)
+                return;
+        }
+    }
+    PutLocalOut();
+}
+
+static void PutLocalOut(void)
 {
     CPlayerPed *ped = FindPlayerPed();
     if (ped == NULL)
@@ -1208,7 +1432,8 @@ static void SetCommands(int slot, CPlayerPed *ped, const MpPlayerState *state)
     float amount = (float)state->move_amount;
     pad->NewState.LeftStickX = (int16)(-amount * CMaths::Sin(state->move_heading));
     pad->NewState.LeftStickY = (int16)(-amount * CMaths::Cos(state->move_heading));
-    if (state->flags & MP_STATE_AIMING) {
+    bool gunUp = (state->flags & MP_STATE_AIMING) && IsAimed(state->weapon);
+    if (gunUp) {
         // Its gun is up: it steps sideways and backwards, facing where it aims. The target button has
         // PlayerControlZelda do that with a gun held in one hand; with one held in both,
         // PlayerControlZeldaWeapon reads the stick in the player's own frame
@@ -1232,15 +1457,18 @@ static void SetCommands(int slot, CPlayerPed *ped, const MpPlayerState *state)
         pad->NewState.ShockButtonL = kButtonDown;
         lastDuckPress[slot] = now;
     }
-    if ((state->flags & MP_STATE_JUMP) && !IsJumping(ped) && !ped->m_nPedFlags.bIsInTheAir &&
-        now - lastJumpPress[slot] > kPressAgainMs) {
+    if (!(state->flags & MP_STATE_JUMP))
+        jumpPlayed[slot] = false;
+    else if (IsJumping(ped))
+        jumpPlayed[slot] = true;
+    else if (!jumpPlayed[slot] && !ped->m_nPedFlags.bIsInTheAir && now - lastJumpPress[slot] > kPressAgainMs) {
         pad->OldState.ButtonSquare = 0;
         pad->NewState.ButtonSquare = kButtonDown;
         lastJumpPress[slot] = now;
     }
 
     // standing still or aiming, it faces where its own game has it facing
-    if (state->move_amount == 0 || (state->flags & MP_STATE_AIMING))
+    if (state->move_amount == 0 || gunUp)
         ped->SetDesiredHeading(state->heading);
 }
 
@@ -1289,6 +1517,18 @@ static void SetGun(int slot, CPlayerPed *ped, const MpPlayerState *state)
                 CWeaponInfo::GetWeaponInfo((eWeaponType)weapon, WEAPONSKILL_STD)->IsWeaponFlagSet(WEAPONINFO_RELOAD);
     if (reloading && gun != NULL)
         gun->ControlGun(ped, NULL, GCOMMAND_RELOAD);
+    // Throwing: the game's own gesture, begun when its own game begins it. What it would throw at the end of it
+    // isn't made (MpGameProjectileHook): the thing thrown comes from the server, as its own game threw it.
+    bool throwing = (state->flags & MP_STATE_AIMING) && (state->flags & MP_STATE_FIRING) && weapon == state->weapon &&
+                    weapon != WEAPONTYPE_UNARMED &&
+                    CWeaponInfo::GetWeaponInfo((eWeaponType)weapon, WEAPONSKILL_STD)->IsWeaponFlagSet(WEAPONINFO_THROW);
+    if (throwing && !remoteThrowing[slot] && intelligence->GetTaskSecondaryAttack() == NULL) {
+        CTaskSimpleThrowProjectile *task = new CTaskSimpleThrowProjectile(NULL, CVector(0.0f, 0.0f, 0.0f));
+        intelligence->AddTaskSecondaryAttack(task);
+        task->ControlThrow(true, NULL, NULL);
+        fprintf(stderr, "mp: player in slot %d throws\n", slot);
+    }
+    remoteThrowing[slot] = throwing;
     bool aiming = (state->flags & MP_STATE_AIMING) && weapon == state->weapon && IsAimed(weapon);
     if (!aiming) {
         if (gun != NULL)
@@ -1872,10 +2112,9 @@ static bool UpdateSeat(int slot, CPlayerPed *ped, const MpPlayerState *state, in
         (remoteStage[slot] == STAGE_SEATED || remoteStage[slot] == STAGE_LEAVING)) {
         if (remoteStage[slot] == STAGE_SEATED && sat) {
             CVehicle *leaving = ped->m_pMyVehicle;
-            if (leaving->pDriver == ped)
-                leaving->SetCarDoorLocks(CARLOCK_UNLOCKED);
-            ped->GetPedIntelligence()->AddTaskPrimaryMaybeInGroup(new CTaskComplexLeaveCar(leaving, 0, 0, true, false),
-                                                                  false);
+            if (!IsBeingPulledOut(ped))
+                ped->GetPedIntelligence()->AddTaskPrimaryMaybeInGroup(
+                    new CTaskComplexLeaveCar(leaving, 0, 0, true, false), false);
             SetStage(slot, STAGE_LEAVING, CPools::GetVehiclePool().GetIndex(leaving), 0);
         }
         pad->OldState = pad->NewState;
@@ -1896,6 +2135,21 @@ static bool UpdateSeat(int slot, CPlayerPed *ped, const MpPlayerState *state, in
                 pad->NewState.Clear();
                 return false;
             }
+            // Somebody else is in that seat here, or this player is being pulled out of it. The one that was
+            // getting in took it, as the server has it: whoever is left in it is put out. The one that lost it
+            // stays out until its own game says so too.
+            CPed *holder = seat == 0 ? vehicle->pDriver : vehicle->pPassengers[seat - 1];
+            bool taken = holder != NULL && holder != ped;
+            if (taken && remoteStage[slot] == STAGE_ENTERING && remoteVehicle[slot] == vehicleHandle) {
+                if (holder == FindPlayerPed())
+                    PutLocalOut();
+                else
+                    WarpOut(holder, vehicle);
+            } else if (taken || IsBeingPulledOut(ped)) {
+                pad->OldState = pad->NewState;
+                pad->NewState.Clear();
+                return false;
+            }
             WarpIn(ped, vehicle, seat);
         }
         if (remoteStage[slot] != STAGE_SEATED || remoteVehicle[slot] != vehicleHandle)
@@ -1910,8 +2164,8 @@ static bool UpdateSeat(int slot, CPlayerPed *ped, const MpPlayerState *state, in
         if (seat == 0) {
             remoteDriveBy[slot] = state->flags & (MP_STATE_LOOK_LEFT | MP_STATE_LOOK_RIGHT | MP_STATE_FIRING);
             SetDrivingCommands(slot, vehicle, state);
-            // nobody in this game takes the wheel from it: the seat is the server's to give
-            vehicle->SetCarDoorLocks(CARLOCK_LOCKED);
+            // (its doors aren't locked: a passenger gets in, and a player can pull it out and take the wheel, which
+            // the server settles)
         } else {
             pad->OldState = pad->NewState;
             pad->NewState.Clear();
@@ -1986,6 +2240,86 @@ static void Place(CPlayerPed *ped, const MpPlayerState *state)
     ped->SetTurnSpeed(0.0f, 0.0f, 0.0f);
 }
 
+// A remote player's reaction to a hit, as its own game played it: the fall or the flinch the game has for it. What
+// names the animation comes from another game, and is checked before the game is asked for it.
+static void PlayReaction(int slot, CPlayerPed *ped, const MpPlayerState *state)
+{
+    int group = state->reaction_group;
+    int anim = state->reaction & ~MP_REACTION_FALLS;
+    bool falls = (state->reaction & MP_REACTION_FALLS) != 0;
+    if (ped->m_nPedFlags.bInVehicle || group >= CAnimManager::GetNumAnimAssocDefinitions() ||
+        !CAnimManager::GetAnimBlendAssoc((AssocGroupId)group)->MpHasAnimation((uint32)anim))
+        return;
+    fprintf(stderr, "mp: player in slot %d reacts with %d of group %d%s\n", slot, anim, group, falls ? ", down" : "");
+    CPedIntelligence *intelligence = ped->GetPedIntelligence();
+    if (falls) {
+        intelligence->AddTaskPhysResponse(new CTaskComplexFallAndGetUp((AnimationId)anim, (AssocGroupId)group, 500),
+                                          false);
+        return;
+    }
+    // as CEventHandler::ComputeDamageResponse: an animation flagged USER3 is blended over what it's doing, the
+    // others are played by a task
+    CAnimBlendStaticAssociation *association = CAnimManager::GetAnimAssociation((AssocGroupId)group, (AnimationId)anim);
+    if (association->IsFlagSet(ABA_FLAG_USER3)) {
+        CAnimBlendAssociation *played;
+        if (anim >= ANIM_STD_HITBYGUN_FRONT && anim <= ANIM_STD_HITBYGUN_RIGHT && group == ANIM_STD_PED) {
+            played = RpAnimBlendClumpGetAssociation((RpClump *)ped->m_pRwObject, (AnimationId)anim);
+            if (played == NULL)
+                played = CAnimManager::AddAnimation((RpClump *)ped->m_pRwObject, (AssocGroupId)group, (AnimationId)anim);
+            played->SetBlendAmount(0.0f);
+            played->SetBlendDelta(8.0f);
+        } else {
+            played = CAnimManager::BlendAnimation((RpClump *)ped->m_pRwObject, (AssocGroupId)group, (AnimationId)anim,
+                                                  8.0f);
+        }
+        if (played != NULL)
+            played->SetCurrentTime(0.0f);
+    } else {
+        CTaskSimpleBeHit *task = new CTaskSimpleBeHit(NULL, PED_SPHERE_CHEST, 0, 0);
+        task->AnimAdded((AnimationId)anim, (AssocGroupId)group, false);
+        intelligence->AddTaskPhysResponse(task, false);
+    }
+}
+
+// The game asks a player in the water for its swim's commands (CTaskSimpleSwim::ProcessControlInput). A remote
+// player's are what its own game says: the stroke, how far it's pushed, the way it faces and how it leans under
+// water. The pad of its slot carries a walk's commands, which a swim reads otherwise.
+bool MpGameSwimHook(CPlayerPed *ped, CTaskSimpleSwim *swim)
+{
+    if (!ped->IsRemote())
+        return false;
+    int slot = -1;
+    for (int i = MP_FIRST_REMOTE_PLAYER; i < WORLD_MAX_PLAYERS; i++) {
+        if (CWorld::Players[i].pPed == ped)
+            slot = i;
+    }
+    if (slot < 0)
+        return true;
+    const MpPlayerState &state = remoteState[slot];
+    bool swims = (state.flags & MP_STATE_BODY) && state.body >= MP_BODY_SWIM_IDLE && state.body <= MP_BODY_SWIM_JUMP;
+    int theirs = swims ? state.body - MP_BODY_SWIM_IDLE + SWIM_IDLE : SWIM_IDLE;
+    float stroke = swims ? state.move_amount / (float)MP_MOVE_AMOUNT_FULL : 0.0f;
+    ped->SetDesiredHeading(state.heading);
+    if (theirs == SWIM_DIVE || theirs == SWIM_UNDERWATER) {
+        if (swim->m_nSwimState <= SWIM_CRAWL) {
+            swim->m_nSwimState = SWIM_DIVE;  // the game takes it under from there
+            stroke = 0.0f;
+        } else if (swim->m_nSwimState == SWIM_UNDERWATER && theirs == SWIM_UNDERWATER) {
+            swim->m_fDiveAngle = state.pitch / 127.0f * HALFPI;
+        }
+    } else {
+        if (swim->m_nSwimState == SWIM_UNDERWATER) {
+            swim->m_nSwimState = SWIM_IDLE;  // it came up
+            swim->m_fDiveSurfaceSpeed = 0.0f;
+        }
+        if (swim->m_nSwimState <= SWIM_CRAWL)
+            swim->m_nSwimState = (int16)(theirs == SWIM_JUMP ? SWIM_JUMP : theirs);
+        swim->m_fDiveAngle = 0.0f;
+    }
+    ped->GetPlayerData()->m_moveBlendRatio = stroke;
+    return true;
+}
+
 // A remote player is a player of the game: a CPlayerPed in a slot of its own, made as the script's CREATE_PLAYER
 // makes one (Control/script.cpp), with the on-foot task that reads its pad.
 int MpGameRemoteCreate(const MpPlayerState *state)
@@ -2005,6 +2339,10 @@ int MpGameRemoteCreate(const MpPlayerState *state)
     pad->OldState.Clear();
     lastDuckPress[slot] = 0;
     lastJumpPress[slot] = 0;
+    jumpPlayed[slot] = false;
+    remoteState[slot] = *state;
+    remoteReaction[slot] = -1;
+    remoteThrowing[slot] = false;
     remoteStage[slot] = STAGE_FOOT;
     remoteVehicle[slot] = -1;
     remoteSeat[slot] = 0;
@@ -2059,8 +2397,13 @@ int MpGameRemoteUpdate(int slot, const MpPlayerState *state, int vehicleHandle)
         MpGameRemoteRemove(slot);
         return 0;
     }
+    remoteState[slot] = *state;
     if (!UpdateSeat(slot, ped, state, vehicleHandle))
         return 1;
+    if ((state->flags & MP_STATE_REACTION) && remoteReaction[slot] != state->reaction_count) {
+        remoteReaction[slot] = state->reaction_count;
+        PlayReaction(slot, ped, state);
+    }
     SetWeapon(ped, state);
     SetCommands(slot, ped, state);
     SetGun(slot, ped, state);
@@ -2069,7 +2412,9 @@ int MpGameRemoteUpdate(int slot, const MpPlayerState *state, int vehicleHandle)
 
     // The commands move it as the game moves a player; this closes what gap is left to where its own game has it.
     CVector gap = CVector(state->position[0], state->position[1], state->position[2]) - ped->GetPosition();
-    if (CMaths::Abs(gap.z) < kHeightDeadZone)
+    // (on the ground the game finds its height itself; in the water and on a wall its height is its own game's)
+    bool heightIsTheirs = (state->flags & MP_STATE_BODY) && state->body != MP_BODY_DOWN;
+    if (!heightIsTheirs && CMaths::Abs(gap.z) < kHeightDeadZone)
         gap.z = 0.0f;
     float distance = gap.Magnitude();
     if (distance > kJumpDistance) {
@@ -2128,6 +2473,12 @@ int MpGameRemotePlace(int slot, float *position)
     position[1] = place.y;
     position[2] = place.z;
     return 1;
+}
+
+const char *MpGameRemoteBody(int slot)
+{
+    CPlayerPed *ped = RemotePed(slot);
+    return ped != NULL ? BodyOf(ped) : "foot";
 }
 
 // What a player looks like: a ped's model, 0 for the story's own player with its clothes. The model is loaded
@@ -2526,6 +2877,8 @@ int MpGameTestCommand(const char *line)
         TheCamera.SetCameraDirectlyBehindForFollowPed_CamOnAString();
         return 1;
     }
+    if (strcmp(line, "ride") == 0)  // the passenger's key
+        return MpGameEnterAsPassenger();
     if (strncmp(line, "passenger", 9) == 0) {
         // into the nearest vehicle's first free passenger seat, as the script's WARP_CHAR_INTO_CAR_AS_PASSENGER
         CVehicle *nearest = NULL;
@@ -2553,6 +2906,41 @@ int MpGameTestCommand(const char *line)
             }
         }
         return 0;
+    }
+    if (strncmp(line, "findclimb", 9) == 0) {
+        // the places around the player where the game would have it climb, nearest first: the game's own test,
+        // run with the player stood at each
+        CVector was = ped->GetPosition();
+        float wasHeading = ped->GetCurrentHeading();
+        int found = 0;
+        for (int ring = 1; ring <= 40 && found < 12; ring++) {
+            for (int step = 0; step < ring * 8 && found < 12; step++) {
+                float around = step * TWOPI / (ring * 8);
+                float px = was.x + ring * CMaths::Sin(around), py = was.y + ring * CMaths::Cos(around);
+                bool ground = false;
+                float pz = CWorld::FindGroundZFor3DCoord(px, py, was.z + 3.0f, &ground, NULL);
+                if (!ground || CMaths::Abs(pz - was.z) > 3.0f)
+                    continue;
+                for (int turn = 0; turn < 8; turn++) {
+                    float facing = CGeneral::LimitRadianAngle(turn * TWOPI / 8);
+                    ped->SetPosition(CVector(px, py, pz + 1.0f));
+                    ped->SetHeading(facing);
+                    CVector edge;
+                    float edgeHeading = 0.0f;
+                    uint8 surface = 0;
+                    CEntity *entity = CTaskSimpleClimb::TestForClimb(ped, edge, edgeHeading, surface, true);
+                    if (entity != NULL && !entity->GetIsPhysical()) {
+                        fprintf(stderr, "mp: climb at %.1f %.1f %.1f facing %.2f, edge %.1f up\n", px, py, pz + 1.0f,
+                                facing, edge.z - pz);
+                        found++;
+                        break;
+                    }
+                }
+            }
+        }
+        ped->SetPosition(was);
+        ped->SetHeading(wasHeading);
+        return 1;
     }
     if (sscanf(line, "look %f %f %f", &x, &y, &z) == 3) {
         lookHeld = true;

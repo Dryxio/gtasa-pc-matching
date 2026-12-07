@@ -34,6 +34,8 @@ enum {
     MP_STATE_FIGHTING = 1 << 10,  // fists or a blade are up: fight and strike say what they do
     MP_STATE_LOOK_LEFT = 1 << 11,   // with MP_STATE_VEHICLE: it looks out of its left side, where it fires from there
     MP_STATE_LOOK_RIGHT = 1 << 12,  // with MP_STATE_VEHICLE: out of its right side
+    MP_STATE_BODY = 1 << 13,      // its body is at something walking doesn't cover: body and pitch say what
+    MP_STATE_REACTION = 1 << 14,  // it reacted to a hit not long ago: reaction, reaction_group, reaction_count
 };
 #define MP_MOVE_AMOUNT_FULL 128
 
@@ -62,7 +64,23 @@ typedef struct MpPlayerState {
     uint8_t fight;        // with MP_STATE_FIGHTING: the fight's command, as the game numbers them
     uint8_t strike;       // with MP_STATE_FIGHTING: counts its strikes, so that each is played once
     float aim[3];         // with MP_STATE_AIMING: the place in the world its gun points at
+    uint8_t body;         // with MP_STATE_BODY: one of MP_BODY_*
+    int8_t pitch;         // with MP_STATE_BODY: under water, how far it leans down (-127) or up (127)
+    uint16_t reaction;    // with MP_STATE_REACTION: the game's animation, MP_REACTION_FALLS set when it went down
+    uint8_t reaction_group;  // the game's group of animations it is of
+    uint8_t reaction_count;  // counts its reactions, so that each is played once
 } MpPlayerState;
+enum {
+    MP_BODY_CLIMB = 1,
+    MP_BODY_SWIM_IDLE = 2,
+    MP_BODY_SWIM_BREAST = 3,
+    MP_BODY_SWIM_CRAWL = 4,
+    MP_BODY_SWIM_DIVE = 5,
+    MP_BODY_SWIM_UNDERWATER = 6,
+    MP_BODY_SWIM_JUMP = 7,
+    MP_BODY_DOWN = 8,  // knocked over: on the ground or getting up from it
+};
+#define MP_REACTION_FALLS (1 << 15)
 #define MP_FULL_HEALTH 100
 #define MP_FULL_ARMOUR 100
 #define MP_MAX_LOADOUT 13
