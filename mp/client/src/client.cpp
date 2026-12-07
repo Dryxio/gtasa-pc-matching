@@ -560,6 +560,12 @@ void TakePlayerEvents(int playerId)
         fprintf(stderr, "mp: hit vehicle %u with weapon %u, part %u\n", (unsigned)known->second, (unsigned)weapon,
                 (unsigned)part);
     }
+    char line[512], name[64];
+    while (MpGameTakeSaid(line, sizeof(line)))
+        mp_core_client_chat(client, line);
+    uint16_t speaker = 0;
+    while (mp_core_client_poll_chat(client, &speaker, name, sizeof(name), line, sizeof(line)))
+        fprintf(stderr, "mp: chat %u %s: %s\n", (unsigned)speaker, name, line);
     while (MpGameTakeHurt(&handle, &weapon)) {
         for (auto &entry : views) {
             if (entry.second.shown == handle) {

@@ -1331,3 +1331,39 @@ fn what_is_thrown_is_shown_to_the_others_and_hurts_only_then() {
     );
     assert_eq!((stats.hits, stats.hits_refused), (1, 1));
 }
+
+/// A line of chat is cleaned and passed on to everybody, the one that said it too; too many at once are dropped.
+#[test]
+fn a_line_of_chat_reaches_everybody() {
+    let (server, mut a, mut b) = with_two_armed(Config::default());
+    let speaker = a.player_id().unwrap();
+    a.chat("  gg la team 🎉\n ");
+    a.chat("   ");
+    let mut heard = [None, None];
+    let started = Instant::now();
+    while heard.iter().any(|line| line.is_none()) && started.elapsed() < Duration::from_secs(2) {
+        for (client, heard) in [&mut a, &mut b].into_iter().zip(heard.iter_mut()) {
+            client.update();
+            if let Some(line) = client.poll_chat() {
+                *heard = Some(line);
+            }
+        }
+        sleep(Duration::from_millis(10));
+    }
+    let line = Some((speaker, "gg la team 🎉".to_string()));
+    assert_eq!(heard, [line.clone(), line]);
+    assert_eq!(b.name_of(speaker), a.name_of(speaker));
+
+    for count in 0..10 {
+        a.chat(&format!("spam {count}"));
+    }
+    pump(&mut [&mut a, &mut b], Duration::from_millis(600), |_| false);
+    let mut lines = 0;
+    while b.poll_chat().is_some() {
+        lines += 1;
+    }
+    assert_eq!(lines, 4); // five within the window, the first line counted
+    let stats = server.stop();
+    assert_eq!((stats.chat_lines, stats.chat_refused), (5, 6));
+    assert_eq!(stats.violations(), 0);
+}

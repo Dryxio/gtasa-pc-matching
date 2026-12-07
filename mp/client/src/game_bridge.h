@@ -67,6 +67,10 @@ int MpGameTakeVehicleHit(int *handle, uint8_t *weapon, uint8_t *part, float *pla
 // The next remote player whose fire, gas or spray hurt the local player in this game: its handle, the weapon the
 // game names it by, and 1; or 0.
 int MpGameTakeHurt(int *handle, uint8_t *weapon);
+// The local player says this line in the chat (UTF-8).
+void MpGameSay(const char *text);
+// The next line the local player said, and 1; or 0 when there is none left.
+int MpGameTakeSaid(char *text, int size);
 // The server says a player's weapon hit a vehicle this game simulates: it's damaged here as the game does it (the
 // body, the petrol cap, a tyre), by that player if it's shown (shooter is its handle, or -1).
 void MpGameVehicleHit(int handle, int shooter, uint8_t weapon, uint8_t part, uint16_t damage, const float *place);

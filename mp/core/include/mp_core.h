@@ -194,6 +194,12 @@ void mp_core_client_vehicle_hit(MpCoreClient *client, uint32_t vehicle_id, uint8
                                 const float *place);
 // What is hurting this game's player in its own game (fire, gas) is the player by's, with that weapon.
 void mp_core_client_hurt(MpCoreClient *client, uint16_t by, uint8_t weapon);
+// Says a line in the chat (UTF-8): the server cleans it and passes it on to everybody, this game included.
+void mp_core_client_chat(MpCoreClient *client, const char *text);
+// The next line of chat: who said it, its name and the line (UTF-8, ended by a 0, cut to the buffers' sizes), and
+// 1; or 0 when there is none left.
+int32_t mp_core_client_poll_chat(MpCoreClient *client, uint16_t *player_id, char *name, size_t name_size, char *text,
+                                 size_t text_size);
 // This game's player threw or launched this (a grenade, a rocket…): where it starts and how it moves, a second's.
 // With the detonator as weapon, its charges go off. The server passes it on to the games nearby.
 void mp_core_client_projectile(MpCoreClient *client, uint8_t weapon, const float *position, const float *velocity);

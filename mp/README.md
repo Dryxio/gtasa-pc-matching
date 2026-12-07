@@ -141,7 +141,8 @@ prints each vehicle's health and parts as the game that has it and the games tha
 game with weapons the bench also prints its bullets that hit, the times it was hurt, the deaths it was told of and
 its health as the server had it. A script holds a weapon with `weapon <n>`, points its camera with `look player`
 (at the nearest other player; `look head` at its head, wherever that is), `look <x> <y> <z>` or `look away`, and
-hurts itself with `hurt <n>`.
+hurts itself with `hurt <n>`. `say <text>` says a line in the chat, and `hud 0` hides the game's own display
+(the weapon, the clock, the money, the radar).
 
 ## Status
 
@@ -203,6 +204,9 @@ Phase 2, first step. What works:
   code (the body, the petrol cap, a tyre), and the others see it with the vehicle's next samples. When a player
   dies in its own game, the server credits whoever's fire or gas was hurting it (told by the victim's game,
   believed if that player holds such a weapon nearby), or whoever last hit the vehicle it sat in (10 s).
+- **The chat's pipe.** A line a player says goes to the server, which cleans it (no control characters, 120
+  characters, emoji kept), drops what comes too fast (5 lines in 5 s) and passes it on to everybody with who said
+  it. Nothing shows it in the game yet (it's written to the log); a test script says a line with `say <text>`.
 
 Measured on one Mac over the loopback, bots and server together (2026-12-06): 1000 bots, 9.8 ms mean tick of the
 33 ms a tick has, 18 kB/s sent to each. Not measured: a real network, several machines, 1000 bots with delay and loss.

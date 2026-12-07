@@ -13,6 +13,7 @@
 #include "Core/Wanted.h"
 #include "Core/player.h"
 #include "Event/Events.h"
+#include "Control/script.h"
 #include "FrontEnd/hud.h"
 #include "Maths/Maths.h"
 #include "ModelInfo/ModelInfo.h"
@@ -789,6 +790,29 @@ int MpGameTakeVehicleHit(int *handle, uint8_t *weapon, uint8_t *part, float *pla
     *part = entry.part;
     for (int i = 0; i < 3; i++)
         place[i] = entry.place[i];
+    return 1;
+}
+
+// the lines the local player said in the chat, until the client module takes them
+static char saidLines[8][512];
+static int saidCount;
+
+void MpGameSay(const char *text)
+{
+    if (saidCount >= (int)(sizeof(saidLines) / sizeof(saidLines[0])))
+        return;
+    snprintf(saidLines[saidCount], sizeof(saidLines[saidCount]), "%s", text);
+    saidCount++;
+}
+
+int MpGameTakeSaid(char *text, int size)
+{
+    if (saidCount == 0)
+        return 0;
+    snprintf(text, size, "%s", saidLines[0]);
+    saidCount--;
+    for (int i = 0; i < saidCount; i++)
+        memcpy(saidLines[i], saidLines[i + 1], sizeof(saidLines[i]));
     return 1;
 }
 
@@ -2055,6 +2079,17 @@ int MpGameTestCommand(const char *line)
     if (strncmp(line, "pad release", 11) == 0) {  // back to the keyboard's and the controller's
         for (int i = 0; i < kPadFields; i++)
             padHeld[i] = false;
+        return 1;
+    }
+    if (strncmp(line, "say ", 4) == 0) {
+        // a line in the chat, as typed
+        MpGameSay(line + 4);
+        return 1;
+    }
+    if (sscanf(line, "hud %d", &value) == 1) {
+        // the game's own display (the weapon, the clock, the money, the radar), shown or not
+        CTheScripts::bDisplayHud = value != 0;
+        CHud::bScriptDontDisplayRadar = value == 0;
         return 1;
     }
     if (sscanf(line, "shot %31s", name) == 1) {

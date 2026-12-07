@@ -65,6 +65,9 @@ pub struct Config {
     /// the most hits a client may report a second, whatever it holds: more is no game's doing. What each weapon
     /// can do in a second is the weapon's (`weapon`).
     pub max_hits_per_second: u32,
+    /// a player's lines of chat are passed on, this many within `chat_window`; the rest are dropped
+    pub chat_lines: usize,
+    pub chat_window: Duration,
     /// how much further than its gun's range a shooter may be from what it hit: the two have moved since
     pub hit_slack: f32,
     /// what a bullet in the head takes, as a multiple of the weapon's damage
@@ -108,6 +111,8 @@ impl Default for Config {
             respawn_delay: Duration::from_secs(5),
             armour: 0,
             max_hits_per_second: 150,
+            chat_lines: 5,
+            chat_window: Duration::from_secs(5),
             hit_slack: 20.0,
             head_damage: 2.0,
             credit_time: Duration::from_secs(10),
@@ -285,6 +290,9 @@ pub struct Stats {
     pub hits_refused: u64,
     /// bullets and blasts on vehicles, passed on to the games that simulate them
     pub vehicle_hits: u64,
+    /// lines of chat passed on, and dropped (empty, or too many at once)
+    pub chat_lines: u64,
+    pub chat_refused: u64,
     pub deaths: u64,
     pub spawns: u64,
     pub vehicles_registered: u64,
@@ -367,6 +375,7 @@ struct Player {
     /// what is thrown, in throws
     ammunition: Vec<(u8, u32)>,
     hits_this_second: u32,
+    chat_times: Vec<Instant>,
     projectiles_this_second: u32,
     /// the seconds of fire it has in hand: a hit takes what its weapon needs to make one, and time gives it back
     fire: f32,
@@ -922,6 +931,7 @@ impl Server {
                 weapons: Vec::new(),
                 ammunition: Vec::new(),
                 hits_this_second: 0,
+                chat_times: Vec::new(),
                 projectiles_this_second: 0,
                 fire: 2.0,
                 fire_at: now,
@@ -988,6 +998,7 @@ impl Server {
         let mut hits: Vec<(u16, u16, u8, u8)> = Vec::new();
         let mut vehicle_hits: Vec<(u16, u32, u8, u8, [f32; 3])> = Vec::new();
         let mut hurts: Vec<(u16, u16, u8)> = Vec::new();
+        let mut said: Vec<String> = Vec::new();
         let mut thrown: Vec<Message> = Vec::new();
         let mut died = false;
         // when the client sent this, on the server's clock: its samples are of then, not of when they arrive, so
@@ -1222,6 +1233,21 @@ impl Server {
                     }
                     None
                 }
+                Message::Chat { text, .. } => {
+                    // a few lines at once, then one every so often: more is dropped, and isn't cheating
+                    let window = self.config.chat_window;
+                    player
+                        .chat_times
+                        .retain(|when| now.duration_since(*when) < window);
+                    let text = sao_core::proto::clean_chat(&text);
+                    if text.is_empty() || player.chat_times.len() >= self.config.chat_lines {
+                        self.stats.chat_refused += 1;
+                    } else {
+                        player.chat_times.push(now);
+                        said.push(text);
+                    }
+                    None
+                }
                 Message::Hurt { by, weapon } => {
                     player.hits_this_second += 1;
                     if player.hits_this_second > self.config.max_hits_per_second {
@@ -1392,6 +1418,19 @@ impl Server {
             }
         }
         let thrower = player.id;
+        for text in said {
+            if self.verbose {
+                println!("server: player {thrower} says: {text}");
+            }
+            self.stats.chat_lines += 1;
+            self.outbox.push((
+                EVERYBODY,
+                Message::Chat {
+                    player_id: thrower,
+                    text,
+                },
+            ));
+        }
         for (victim, by, weapon) in hurts {
             self.hurt(victim, by, weapon, now);
         }

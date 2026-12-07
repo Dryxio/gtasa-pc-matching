@@ -465,6 +465,59 @@ pub unsafe extern "C" fn mp_core_client_hurt(client: *mut Client, by: u16, weapo
     }
 }
 
+/// Says a line in the chat (UTF-8, ended by a 0): the server passes it on to everybody, this client included.
+///
+/// # Safety
+/// As `mp_core_client_free`; `text` points to a string ended by a 0.
+#[no_mangle]
+pub unsafe extern "C" fn mp_core_client_chat(client: *mut Client, text: *const c_char) {
+    if let (Some(client), false) = (client.as_mut(), text.is_null()) {
+        client.chat(&CStr::from_ptr(text).to_string_lossy());
+    }
+}
+
+/// The next line of chat: who said it, its name and the line, each UTF-8 ended by a 0 and cut to its buffer's
+/// size; 1, or 0 when there is none left.
+///
+/// # Safety
+/// As `mp_core_client_free`; `name` and `text` point to `name_size` and `text_size` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn mp_core_client_poll_chat(
+    client: *mut Client,
+    player_id: *mut u16,
+    name: *mut c_char,
+    name_size: usize,
+    text: *mut c_char,
+    text_size: usize,
+) -> i32 {
+    let Some(client) = client.as_mut() else {
+        return 0;
+    };
+    let Some((id, line)) = client.poll_chat() else {
+        return 0;
+    };
+    if !player_id.is_null() {
+        *player_id = id;
+    }
+    let said_by = client.name_of(id).unwrap_or("").to_string();
+    copy_text(&said_by, name, name_size);
+    copy_text(&line, text, text_size);
+    1
+}
+
+/// Copies `value` to a C buffer, cut at a character's boundary so that it fits with its ending 0.
+unsafe fn copy_text(value: &str, buffer: *mut c_char, size: usize) {
+    if buffer.is_null() || size == 0 {
+        return;
+    }
+    let mut end = value.len().min(size - 1);
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    std::ptr::copy_nonoverlapping(value.as_ptr(), buffer as *mut u8, end);
+    *buffer.add(end) = 0;
+}
+
 /// Tells the server the client's player threw or launched this in its game: where it starts and how it moves (a
 /// second's). With the detonator as `weapon`, its charges go off.
 ///

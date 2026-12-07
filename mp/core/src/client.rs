@@ -159,6 +159,7 @@ pub struct Client {
     owned: BTreeMap<u32, OwnedVehicle>,
     events: VecDeque<VehicleEvent>,
     player_events: VecDeque<PlayerEvent>,
+    chat: VecDeque<(u16, String)>,
     /// reliable messages asked for before the connection was up
     waiting: Vec<Message>,
     pub stats: ClientStats,
@@ -196,6 +197,7 @@ impl Client {
             owned: BTreeMap::new(),
             events: VecDeque::new(),
             player_events: VecDeque::new(),
+            chat: VecDeque::new(),
             waiting: Vec::new(),
             stats: ClientStats::default(),
         })
@@ -290,6 +292,29 @@ impl Client {
     /// Tells the server what is hurting this client's player in its own game (fire, gas) is `by`'s.
     pub fn hurt(&mut self, by: u16, weapon: u8) {
         self.send_reliable(Message::Hurt { by, weapon });
+    }
+
+    /// Says a line in the chat: the server passes it on to everybody, this client included.
+    pub fn chat(&mut self, text: &str) {
+        let text = crate::proto::clean_chat(text);
+        if !text.is_empty() {
+            self.send_reliable(Message::Chat { player_id: 0, text });
+        }
+    }
+
+    /// The next line of chat the server passed on: who said it (this client's own id for its own) and the line.
+    pub fn poll_chat(&mut self) -> Option<(u16, String)> {
+        self.chat.pop_front()
+    }
+
+    /// The name of a player this client knows of (its own too).
+    pub fn name_of(&self, player_id: u16) -> Option<&str> {
+        if self.player_id == Some(player_id) {
+            return Some(&self.name);
+        }
+        self.remotes
+            .get(&player_id)
+            .map(|remote| remote.name.as_str())
     }
 
     /// The client's player threw or launched this in its game (or, with the detonator, set its charges off).
@@ -588,6 +613,11 @@ impl Client {
                 killer,
                 weapon,
             }),
+            Message::Chat { player_id, text } => {
+                if self.chat.len() < 256 {
+                    self.chat.push_back((player_id, text));
+                }
+            }
             // a client doesn't receive these
             Message::State(_)
             | Message::Vehicles(_)

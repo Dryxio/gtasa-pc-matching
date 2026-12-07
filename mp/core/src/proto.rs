@@ -4,7 +4,7 @@
 use crate::wire::{Reader, WireError, WireResult, Writer};
 
 /// Checked in the handshake: a client built from another version of this file is refused.
-pub const PROTOCOL_VERSION: u32 = 8;
+pub const PROTOCOL_VERSION: u32 = 9;
 /// The largest datagram either side sends, which fits any path's MTU.
 pub const MAX_DATAGRAM: usize = 1200;
 /// Server ticks, and the most a client sends its own state, a second.
@@ -12,6 +12,8 @@ pub const TICK_RATE: u32 = 30;
 /// A connection that hears nothing for this long is closed.
 pub const TIMEOUT_MS: u64 = 10_000;
 pub const MAX_NAME_CHARS: usize = 24;
+/// The longest line of chat, in characters (and 255 bytes on the wire: an emoji is 4 or more).
+pub const MAX_CHAT_CHARS: usize = 120;
 
 /// The first byte of every datagram.
 pub mod packet {
@@ -482,6 +484,8 @@ pub enum Message {
     /// client to server: what is hurting the client's player in its own game (fire, gas) is `by`'s, with that
     /// weapon. If it dies of it, the server says who killed it.
     Hurt { by: u16, weapon: u8 },
+    /// A line of chat. Client → server with `player_id` 0; server → everybody with who said it, cleaned.
+    Chat { player_id: u16, text: String },
     /// server to client: the client's player is put there, whole or as hurt as `health` says, with those weapons
     /// (the game's number and the ammunition) and no others. When it joins, and after it died. `placed` is false
     /// when the server has no place of its own for it: the position is the player's own, as the server last knew
@@ -550,6 +554,7 @@ const TYPE_PROJECTILE: u8 = 28;
 const TYPE_BLAST: u8 = 29;
 const TYPE_VEHICLE_HIT: u8 = 30;
 const TYPE_HURT: u8 = 31;
+const TYPE_CHAT: u8 = 32;
 
 /// `Message::Hit::part` for the head.
 pub const PART_HEAD: u8 = 9;
@@ -588,6 +593,7 @@ impl Message {
             Message::Blast { .. } => TYPE_BLAST,
             Message::VehicleHit { .. } => TYPE_VEHICLE_HIT,
             Message::Hurt { .. } => TYPE_HURT,
+            Message::Chat { .. } => TYPE_CHAT,
         }
     }
 
@@ -689,6 +695,10 @@ impl Message {
             Message::Hurt { by, weapon } => {
                 writer.u16(*by);
                 writer.u8(*weapon);
+            }
+            Message::Chat { player_id, text } => {
+                writer.u16(*player_id);
+                writer.short_string(text);
             }
             Message::Spawn {
                 placed,
@@ -845,6 +855,10 @@ impl Message {
                 by: reader.u16()?,
                 weapon: reader.u8()?,
             },
+            TYPE_CHAT => Message::Chat {
+                player_id: reader.u16()?,
+                text: reader.short_string()?,
+            },
             TYPE_SPAWN => {
                 let placed = match reader.u8()? {
                     0 => false,
@@ -898,6 +912,17 @@ impl Message {
         }
         Ok(Some(message))
     }
+}
+
+/// A line of chat as the server passes it on: no control characters, at most `MAX_CHAT_CHARS`, no space around
+/// it. Empty when nothing is left.
+pub fn clean_chat(text: &str) -> String {
+    let cleaned: String = text
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(MAX_CHAT_CHARS)
+        .collect();
+    cleaned.trim().to_string()
 }
 
 /// A name as the server keeps it: no control characters, at most `MAX_NAME_CHARS`, never empty.
@@ -1078,6 +1103,16 @@ mod tests {
             place: [1.0, 2.0, 3.0],
         });
         round_trip(Message::Hurt { by: 3, weapon: 37 });
+        round_trip(Message::Chat {
+            player_id: 3,
+            text: "gg la team 🎉".to_string(),
+        });
+        assert_eq!(clean_chat("  salut\n\u{7} 👋  "), "salut 👋");
+        assert_eq!(
+            clean_chat(&"🔥".repeat(500)).chars().count(),
+            MAX_CHAT_CHARS
+        );
+        assert_eq!(clean_chat(" \n "), "");
         round_trip(Message::Spawn {
             placed: true,
             position: [1.0, 2.0, 3.0],
