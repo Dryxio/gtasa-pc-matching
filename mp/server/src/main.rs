@@ -5,7 +5,8 @@
 //! `$SAO_LOADOUT`, the weapons a player is put there with, as `weapon:ammunition,weapon:ammunition` with the game's
 //! weapon numbers (none: no weapon). `$SAO_TIME` is the world's clock when the server starts, as `22:30` (none:
 //! noon); `$SAO_WEATHER` its weathers, as the game numbers them, each in turn for `$SAO_WEATHER_SECONDS` (none:
-//! sunny, 600). `$SAO_ARMOUR` is the armour they're put there with, 0 to 100 (none: 0).
+//! sunny, 600). `$SAO_ARMOUR` is the armour they're put there with, 0 to 100 (none: 0). `$SAO_COMMANDS=1` lets
+//! any player give the test commands in the chat (`/help`): weapons, places, the clock.
 
 use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
@@ -116,6 +117,10 @@ fn main() -> ExitCode {
                 _ => Err(format!("{text:?} isn't a number of seconds")),
             },
         ),
+        ("SAO_COMMANDS", |config: &mut Config, text: &str| {
+            config.commands = text.trim() != "0";
+            Ok(())
+        }),
         ("SAO_ARMOUR", |config: &mut Config, text: &str| {
             match text.trim().parse::<u8>() {
                 Ok(armour) if armour <= sao_core::proto::FULL_ARMOUR => {

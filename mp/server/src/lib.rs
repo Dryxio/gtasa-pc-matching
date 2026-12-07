@@ -71,6 +71,9 @@ pub struct Config {
     pub weather_length: Duration,
     /// the armour a player is put in the world with, 0 to `FULL_ARMOUR`
     pub armour: u8,
+    /// whether a line of chat that starts with a slash is a command any player may give (a weapon, a place, the
+    /// clock): for trying things by hand, until gamemodes decide who may do what
+    pub commands: bool,
     /// the most hits a client may report a second, whatever it holds: more is no game's doing. What each weapon
     /// can do in a second is the weapon's (`weapon`).
     pub max_hits_per_second: u32,
@@ -124,6 +127,7 @@ impl Default for Config {
             weathers: vec![1],
             weather_length: Duration::from_secs(600),
             armour: 0,
+            commands: false,
             max_hits_per_second: 150,
             chat_lines: 5,
             chat_window: Duration::from_secs(5),
@@ -1550,6 +1554,10 @@ impl Server {
         }
         let thrower = player.id;
         for text in said {
+            if let Some(command) = text.strip_prefix('/') {
+                self.command(thrower, command, now);
+                continue;
+            }
             if self.verbose {
                 println!("server: player {thrower} says: {text}");
             }
@@ -1616,6 +1624,222 @@ impl Server {
             self.vehicle_hit(shooter, vehicle_id, weapon, part, place, now);
         }
         self.flush_outbox();
+    }
+
+    /// Tells a player's game what the server has for it now (its health, armour and weapons), and puts it at
+    /// `place` if there is one: what a command changed.
+    fn put(&mut self, player_id: u16, place: Option<([f32; 3], f32)>) {
+        let Some(player) = self.player_by_id(player_id) else {
+            return;
+        };
+        let (position, heading) = place.unwrap_or_else(|| {
+            player.sample.map_or(([0.0; 3], 0.0), |(state, _, _)| {
+                (state.position, state.heading)
+            })
+        });
+        if place.is_some() {
+            player.awaiting = Some(position);
+            player.sample = None;
+            player.seat = None;
+            player.jacking = None;
+        }
+        let weapons = player
+            .weapons
+            .iter()
+            .map(|&held| {
+                let hits = weapon(held).map_or(1, |weapon| weapon.hits_a_round.max(1));
+                let left = player
+                    .ammunition
+                    .iter()
+                    .find(|(of, _)| *of == held)
+                    .map_or(0, |(_, left)| *left);
+                (held, (left / hits).min(u16::MAX as u32) as u16)
+            })
+            .collect();
+        player.connection.queue_reliable(&Message::Spawn {
+            placed: place.is_some(),
+            position,
+            heading,
+            health: player.health,
+            armour: player.armour,
+            weapons,
+        });
+    }
+
+    /// A line of chat that started with a slash, without it: a command, answered to the player that gave it (a
+    /// line of chat that is nobody's).
+    fn command(&mut self, player_id: u16, line: &str, now: Instant) {
+        const PLACES: [(&str, [f32; 3], f32); 8] = [
+            ("grove", [2495.0, -1668.0, 13.4], 0.0),
+            ("airport", [1600.0, -2494.0, 13.6], 4.71),
+            ("sea", [720.0, -2000.0, 1.0], 3.14),
+            ("beach", [340.0, -1800.0, 4.6], 3.14),
+            ("downtown", [1480.0, -1740.0, 13.6], 0.0),
+            ("sf", [-2026.0, 156.0, 28.9], 4.71),
+            ("lv", [2027.0, 1343.0, 10.9], 4.71),
+            ("chiliad", [-2330.0, -1640.0, 483.8], 3.14),
+        ];
+        const KIT: [u8; 8] = [8, 24, 25, 28, 31, 34, 35, 16];
+        const HELP: &str = "/weapon <n> [rounds], /weapons, /heal, /armour [n], /kill, /tp <x y z | player | place>, \
+                            /places, /pos, /time <h[:m]>, /weather <n>, /veh <model or name>, /skin <n>";
+        let mut words = line.split_whitespace();
+        let name = words.next().unwrap_or("").to_lowercase();
+        let rest: Vec<&str> = words.collect();
+        let number = |index: usize| rest.get(index).and_then(|text| text.parse::<f32>().ok());
+        let alive = self
+            .player_by_id(player_id)
+            .is_some_and(|player| player.alive);
+        let give = |server: &mut Self, held: u8, rounds: u32| -> bool {
+            let Some(known) = weapon(held) else {
+                return false;
+            };
+            let Some(player) = server.player_by_id(player_id) else {
+                return false;
+            };
+            // last in the list: the one the game ends with in its hand's slot
+            player.weapons.retain(|other| *other != held);
+            if player.weapons.len() >= sao_core::proto::MAX_LOADOUT {
+                player.weapons.remove(0);
+            }
+            player.weapons.push(held);
+            let hits = rounds * known.hits_a_round.max(1);
+            match player.ammunition.iter_mut().find(|(of, _)| *of == held) {
+                Some((_, left)) => *left = hits,
+                None => player.ammunition.push((held, hits)),
+            }
+            true
+        };
+        let answer: String = if !self.config.commands {
+            "this server has no commands".into()
+        } else if name == "help" || name == "aide" || name.is_empty() {
+            HELP.into()
+        } else if name == "places" {
+            PLACES.map(|(name, _, _)| name).join(", ")
+        } else if !alive {
+            "not while dead".into()
+        } else {
+            match name.as_str() {
+                "weapon" | "w" | "arme" => match number(0) {
+                    Some(held) if held >= 0.0 && held < 256.0 => {
+                        let rounds = number(1).map_or(500, |rounds| rounds.clamp(1.0, 9999.0) as u32);
+                        if give(self, held as u8, rounds) {
+                            self.put(player_id, None);
+                            format!("weapon {}, {rounds} rounds", held as u8)
+                        } else {
+                            format!("{} isn't a weapon the server knows", held as u8)
+                        }
+                    }
+                    _ => "/weapon <n> [rounds]: 24 pistol, 25 shotgun, 28 uzi, 31 M4, 34 sniper, 35 rocket, \
+                          16 grenade, 18 molotov, 39 satchel, 37 flamethrower, 8 katana"
+                        .into(),
+                },
+                "weapons" | "armes" | "kit" => {
+                    for held in KIT {
+                        give(self, held, 500);
+                    }
+                    self.put(player_id, None);
+                    "a blade, a pistol, a shotgun, an uzi, an M4, a sniper rifle, rockets, grenades".into()
+                }
+                "heal" | "vie" | "armour" | "armure" | "armor" => {
+                    let armour = name.starts_with("arm");
+                    let amount = number(0).map_or(100.0, |amount| amount.clamp(0.0, 100.0)) as u8;
+                    if let Some(player) = self.player_by_id(player_id) {
+                        if armour {
+                            player.armour = amount.min(FULL_ARMOUR);
+                        } else {
+                            player.health = FULL_HEALTH;
+                        }
+                    }
+                    self.put(player_id, None);
+                    if armour {
+                        format!("armour {amount}")
+                    } else {
+                        "healed".into()
+                    }
+                }
+                "kill" | "suicide" => {
+                    self.kill(player_id, 0, 0, now);
+                    "dead".into()
+                }
+                "pos" => match self.player_by_id(player_id).and_then(|player| player.sample) {
+                    Some((state, _, _)) => format!(
+                        "{:.1} {:.1} {:.1}, heading {:.2}",
+                        state.position[0], state.position[1], state.position[2], state.heading
+                    ),
+                    None => "nowhere yet".into(),
+                },
+                "tp" | "goto" => {
+                    let place = match (number(0), number(1), number(2)) {
+                        (Some(x), Some(y), Some(z)) if [x, y, z].iter().all(|c| c.abs() < 20000.0) => {
+                            Some(([x, y, z], 0.0))
+                        }
+                        _ => rest.first().and_then(|wanted| {
+                            let wanted = wanted.to_lowercase();
+                            PLACES
+                                .iter()
+                                .find(|(name, _, _)| *name == wanted)
+                                .map(|&(_, position, heading)| (position, heading))
+                                .or_else(|| {
+                                    self.players
+                                        .values()
+                                        .filter(|other| other.id != player_id)
+                                        .filter(|other| other.name.to_lowercase().starts_with(&wanted))
+                                        .find_map(|other| other.sample)
+                                        .map(|(state, _, _)| {
+                                            let [x, y, z] = state.position;
+                                            ([x + 1.5, y, z], state.heading)
+                                        })
+                                })
+                        }),
+                    };
+                    match place {
+                        Some(place) => {
+                            self.put(player_id, Some(place));
+                            format!("at {:.0} {:.0} {:.0}", place.0[0], place.0[1], place.0[2])
+                        }
+                        None => "/tp <x y z>, /tp <a player's name>, /tp <a place> (see /places)".into(),
+                    }
+                }
+                "time" | "heure" => {
+                    let mut parts = rest.first().unwrap_or(&"").split(':');
+                    let hour = parts.next().and_then(|text| text.parse::<u32>().ok());
+                    let minute = parts.next().map_or(Some(0), |text| text.parse::<u32>().ok());
+                    match (hour, minute) {
+                        (Some(hour), Some(minute)) if hour < 24 && minute < 60 => {
+                            // the clock runs from the server's start: the start that makes it this time now
+                            let length = self.config.clock_minute.max(Duration::from_millis(1));
+                            let run = (self.epoch.elapsed().as_millis() / length.as_millis() % 1440) as u32;
+                            let start = (hour * 60 + minute + 1440 - run) % 1440;
+                            self.config.clock_start = ((start / 60) as u8, (start % 60) as u8);
+                            let world = self.world();
+                            self.outbox.push((EVERYBODY, world));
+                            format!("{hour:02}:{minute:02}")
+                        }
+                        _ => "/time <hour[:minute]>".into(),
+                    }
+                }
+                "weather" | "meteo" => match number(0) {
+                    Some(weather) if weather >= 0.0 && weather <= sao_core::proto::MAX_WEATHER as f32 => {
+                        self.config.weathers = vec![weather as u8];
+                        let world = self.world();
+                        self.outbox.push((EVERYBODY, world));
+                        format!("weather {}", weather as u8)
+                    }
+                    _ => "/weather <n>: 1 sunny, 8 storm, 9 fog, 16 rain, 19 sandstorm".into(),
+                },
+                _ => format!("no command /{name}: {HELP}"),
+            }
+        };
+        if self.verbose {
+            println!("server: player {player_id} commands /{line}: {answer}");
+        }
+        self.outbox.push((
+            player_id,
+            Message::Chat {
+                player_id: 0,
+                text: answer,
+            },
+        ));
     }
 
     fn player_by_id(&mut self, player_id: u16) -> Option<&mut Player> {

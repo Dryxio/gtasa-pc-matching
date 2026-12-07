@@ -2757,6 +2757,27 @@ void MpGameSkipCutscene(void)
     padPressCross = true;  // the cutscene's skip button, for one frame (CCutsceneMgr::IsCutsceneSkipButtonBeingPressed)
 }
 
+int MpGameMakeVehicle(const char *what)
+{
+    static const struct { const char *name; int model; } names[] = {
+        {"infernus", 411}, {"sultan", 560},  {"nrg", 522},     {"bmx", 481},     {"sanchez", 468}, {"pcj", 461},
+        {"faggio", 462},   {"maverick", 487}, {"hydra", 520},  {"hunter", 425},  {"shamal", 519},  {"dodo", 593},
+        {"jetmax", 493},   {"taxi", 420},     {"police", 596}, {"bus", 431},     {"rhino", 432},   {"monster", 444},
+        {"quad", 471},     {"bullet", 541},   {"turismo", 451}, {"cheetah", 415}, {"banshee", 429}, {"elegy", 562},
+        {"savanna", 567},  {"ambulance", 416}, {"firetruck", 407},
+    };
+    int model = atoi(what);
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+        if (strcasecmp(what, names[i].name) == 0)
+            model = names[i].model;
+    CPlayerPed *ped = FindPlayerPed();
+    if (model < 400 || model > 611 || ped == NULL || ped->m_nPedFlags.bInVehicle || localDead)
+        return 0;
+    char command[32];
+    snprintf(command, sizeof(command), "car %d", model);
+    return MpGameTestCommand(command);
+}
+
 int MpGameTestCommand(const char *line)
 {
     char name[32];

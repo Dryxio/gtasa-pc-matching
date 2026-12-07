@@ -1498,6 +1498,10 @@ extern "C" void gtaTranslateShiftKey(RsKeyCodes *ck, int down)
         RsKeyboardEventHandler(rsKEYUP, ck);
 }
 
+#if defined(GTA_MP)
+static bool mpWindowAway;  // the window isn't the one typed into: the game goes on, with no mouse or keys
+#endif
+
 // MainWndProc's cases, for the window layer's events
 static void HandleEvent(const PortEvent &event)
 {
@@ -1508,6 +1512,17 @@ static void HandleEvent(const PortEvent &event)
     case PORT_EVENT_FOCUS:
         if (getenv("GTASA_PORT_TRACE"))
             fprintf(stderr, "SDL2: focus %s\n", event.down ? "gained" : "lost");  // #4681
+#if defined(GTA_MP)
+        // connected to a server the game goes on while its window is away: it only lets go of the mouse and the keys
+        if (getenv("GTASA_MP_SERVER") != NULL) {
+            mpWindowAway = !event.down;
+            if (!event.down)
+                PortWindowHoldMouse(false);
+            CPad::GetPad(0)->Clear(false, true);
+            CPad::GetPad(1)->Clear(false, true);
+            break;
+        }
+#endif
         if (!event.down) {
             AudioEngine.PauseAllSounds();
             ForegroundApp = FALSE;
@@ -1852,7 +1867,11 @@ int main(int argc, char **argv)
             }
             // the port's: play holds the mouse in the window (relative mode), where PC's Idle re-centres the cursor
             // each frame; the menu (the pause menu a focus change opens, CGame::InitAfterLostFocus) frees it (#5357)
+#if defined(GTA_MP)
+            PortWindowHoldMouse(gGameState == GS_PLAYING_GAME && !FrontEndMenuManager.m_field5c && !mpWindowAway);
+#else
             PortWindowHoldMouse(gGameState == GS_PLAYING_GAME && !FrontEndMenuManager.m_field5c);
+#endif
 
             if (trace && gGameState != lastState)
                 fprintf(stderr, "game state %u\n", (unsigned)(lastState = gGameState));

@@ -909,9 +909,19 @@ void PortWindowSetVideoMode(const PortVideoMode &mode)
     if (!fullScreen) {
         if (windowFullScreen)
             SDL_SetWindowFullscreen(window, 0);
-        SDL_SetWindowSize(window, mode.width, mode.height);
-        int display = SDL_GetWindowDisplayIndex(window);
-        SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED_DISPLAY(display), SDL_WINDOWPOS_CENTERED_DISPLAY(display));
+        // $GTASA_PORT_WINDOW=x,y,width,height: where the window goes and its size, for several games side by side
+        // (the renderer scales the game's back buffer to it)
+        int x = 0, y = 0, width = 0, height = 0;
+        const char *placed = getenv("GTASA_PORT_WINDOW");
+        if (placed != NULL && sscanf(placed, "%d,%d,%d,%d", &x, &y, &width, &height) == 4 && width > 0 && height > 0) {
+            SDL_SetWindowSize(window, width, height);
+            SDL_SetWindowPosition(window, x, y);
+        } else {
+            SDL_SetWindowSize(window, mode.width, mode.height);
+            int display = SDL_GetWindowDisplayIndex(window);
+            SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED_DISPLAY(display),
+                                  SDL_WINDOWPOS_CENTERED_DISPLAY(display));
+        }
     } else if (!windowFullScreen && SDL_SetWindowFullscreen(window, SDL_WINDOW_FULLSCREEN_DESKTOP) != 0)
         fprintf(stderr, "SDL_SetWindowFullscreen: %s\n", SDL_GetError());
     windowFullScreen = fullScreen;
@@ -1145,6 +1155,12 @@ void PortWindowGetMouseState(PortMouseState *state)
     Uint32 buttons = SDL_GetRelativeMouseState(&state->dx, &state->dy);
     state->wheel = wheelSinceRead;
     wheelSinceRead = 0;
+    // a window that isn't typed into has no mouse either (a multiplayer game goes on while it's away)
+    if (window != NULL && !(SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS)) {
+        buttons = 0;
+        state->dx = state->dy = 0;
+        state->wheel = 0;
+    }
     memset(state->buttons, 0, sizeof(state->buttons));
     // DirectInput's order: left, right, middle, then the two X buttons
     state->buttons[0] = (buttons & SDL_BUTTON_LMASK) ? 0x80 : 0;

@@ -1509,3 +1509,35 @@ fn a_driver_is_pulled_out_by_a_player_that_was_at_its_door() {
     let stats = server.stop();
     assert_eq!(stats.seats_taken, 1);
 }
+
+#[test]
+fn a_command_in_the_chat_is_the_servers_to_take_and_answered_to_its_player_only() {
+    for commands in [true, false] {
+        let (server, mut a, mut b) = with_two_armed(Config {
+            commands,
+            ..Config::default()
+        });
+        a.chat("/weapon 31 200");
+        a.chat("/time 22:30");
+        pump(&mut [&mut a, &mut b], Duration::from_millis(400), |_| false);
+        let mut answers = Vec::new();
+        while let Some(line) = a.poll_chat() {
+            answers.push(line);
+        }
+        let expected: Vec<(u16, String)> = if commands {
+            vec![(0, "weapon 31, 200 rounds".into()), (0, "22:30".into())]
+        } else {
+            vec![(0, "this server has no commands".into()); 2]
+        };
+        assert_eq!(answers, expected);
+        assert_eq!(b.poll_chat(), None);
+        if commands {
+            assert_eq!(
+                b.take_world().map(|(hour, minute, _)| (hour, minute)),
+                Some((22, 30))
+            );
+        }
+        let stats = server.stop();
+        assert_eq!((stats.chat_lines, stats.violations()), (0, 0));
+    }
+}

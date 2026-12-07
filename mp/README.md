@@ -71,6 +71,8 @@ This folder is not part of the upstream project (Almamu/gtasa-pc-matching). It l
 | `src/Game/Task/TaskJumpFall.h` | `CTaskSimpleFall` | `MpAnimId()`, `MpAnimGroup()`: which fall the local player is in |
 | `src/Game/Animation/AnimBlendAssocGroup.h` | `CAnimBlendAssocGroup` | `MpHasAnimation()`: an animation another game names is checked before it is played |
 | `port/linux/platform/window_sdl2.cpp` | the events' loop, at `SDL_KEYDOWN` | the G key is `MP_KEY_PASSENGER` |
+| `port/linux/platform/osw_linux.cpp` | `HandleEvent`, `PORT_EVENT_FOCUS`, and where the main loop holds the mouse | with a server the game goes on while its window is away: it only lets go of the mouse and the keys |
+| `port/linux/platform/window_sdl2.cpp` | where a windowed mode's window is sized, and `PortWindowGetMouseState` | `$GTASA_PORT_WINDOW=x,y,width,height` places the window; a window that isn't typed into reads no mouse |
 
 In the engine, for remote players that are players of the game (docs/architecture.md, decision 5):
 
@@ -156,6 +158,27 @@ hurts itself with `hurt <n>`. `findclimb` looks for something to climb in front 
 the passenger's key. `carcolour <a> <b>`, `siren <0|1>` and `door <n> <0-3>` change the vehicle it sits in, and `world` says the
 clock and weather its game has. `say <text>` says a line in the chat, and `hud 0` hides the game's own display
 (the weapon, the clock, the money, the radar).
+
+## Playing by hand
+
+    python3 mp/bench/play.py <game data folder> [<players>]
+
+starts a server with the test commands (`$SAO_COMMANDS=1`) and that many games (2) in windows side by side, named
+A, B…, at Grove Street. Click a window to play in it; the other goes on. T opens the chat, G gets in as a
+passenger, Tab holds the scores. In the chat, a line that starts with a slash is a command:
+
+| Command | What it does | Whose |
+|---|---|---|
+| `/weapons`, `/weapon <n> [rounds]` | a kit (blade, pistol, shotgun, uzi, M4, sniper rifle, rockets, grenades), or one weapon by the game's number | the server's |
+| `/heal`, `/armour [n]`, `/kill` | full health, armour, death | the server's |
+| `/tp <x y z>`, `/tp <player>`, `/tp <place>`, `/places`, `/pos` | puts the player there; the places are grove, airport, sea, beach, downtown, sf, lv, chiliad | the server's |
+| `/time <h[:m]>`, `/weather <n>` | the world's clock and weather, for everybody | the server's |
+| `/veh <model or name>` | a vehicle in front of the player, sat at its wheel (`/veh infernus`, `/veh 522`) | the game's, then registered as any vehicle |
+| `/skin <n>` | what the player looks like | the game asks, the server decides |
+| `/help` | the list | the server's |
+
+The server's commands are for trying things: any player may give them when `$SAO_COMMANDS` is set, nobody
+otherwise. Who may do what is a gamemode's to say, later.
 
 ## Status
 
@@ -361,6 +384,8 @@ Known gaps, next:
   as the story's player with a rifle, a bat, a rocket launcher or a chainsaw (only the story's player has those
   stances); the server can't yet choose a player's walk apart from its model. The server doesn't keep a player's looks from
   one visit to the next.
+- **The game's pause menu** still stops the game it is opened in (Escape): the others see that player stand
+  still. A game goes on when its window loses the focus, but not when it's minimised.
 - **The bots** walk a circle at one height, through walls and slopes: fine for load, not for judging movement.
 - The client is only updated while a game is being played, so a long load would time it out; a new game or a
   loaded save while connected isn't handled; no grid yet (the server looks at every pair of players each tick);

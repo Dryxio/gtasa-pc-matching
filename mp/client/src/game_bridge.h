@@ -83,6 +83,9 @@ int MpGameTakeHurt(int *handle, uint8_t *weapon);
 void MpGameSay(const char *text);
 // The next line the local player said, and 1; or 0 when there is none left.
 int MpGameTakeSaid(char *text, int size);
+// Makes a vehicle in front of the local player and sits it at its wheel: a model's number, or one of a few names.
+// 0 when that's no vehicle or there's no player on foot to give it to.
+int MpGameMakeVehicle(const char *what);
 // The server says a player's weapon hit a vehicle this game simulates: it's damaged here as the game does it (the
 // body, the petrol cap, a tyre), by that player if it's shown (shooter is its handle, or -1).
 void MpGameVehicleHit(int handle, int shooter, uint8_t weapon, uint8_t part, uint16_t damage, const float *place);

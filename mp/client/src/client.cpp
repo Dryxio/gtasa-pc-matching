@@ -596,18 +596,28 @@ void TakePlayerEvents(int playerId)
     while (MpUiTakeSent(line, sizeof(line))) {
         // a line that starts with a slash is a command, not said
         int skin = 0;
+        char vehicle[32];
         if (sscanf(line, "/skin %d", &skin) == 1 && skin >= 0 && skin < 65536)
             mp_core_client_set_skin(client, (uint16_t)skin);
-        else if (line[0] == '/')
+        else if (strncmp(line, "/skin", 5) == 0)
             MpUiSystemLine("/skin <0-299>");
-        else
+        else if (sscanf(line, "/veh %31s", vehicle) == 1 || sscanf(line, "/v %31s", vehicle) == 1 ||
+                 sscanf(line, "/car %31s", vehicle) == 1) {
+            // a vehicle is made by the game that will simulate it, then registered with the server as any other
+            if (!MpGameMakeVehicle(vehicle))
+                MpUiSystemLine("/veh <400-611>, or infernus, sultan, nrg, bmx, sanchez, maverick, hydra, jetmax, "
+                               "taxi, police, bus, rhino, monster, quad");
+        } else  // the other commands are the server's, and so are its answers
             mp_core_client_chat(client, line);
     }
     uint16_t speaker = 0;
     while (mp_core_client_poll_chat(client, &speaker, name, sizeof(name), line, sizeof(line)))
     {
         fprintf(stderr, "mp: chat %u %s: %s\n", (unsigned)speaker, name, line);
-        MpUiChatLine(speaker, name, line);
+        if (speaker == 0)  // nobody's: the server's answer to a command
+            MpUiSystemLine(line);
+        else
+            MpUiChatLine(speaker, name, line);
     }
     while (MpGameTakeHurt(&handle, &weapon)) {
         for (auto &entry : views) {
