@@ -165,8 +165,8 @@ showed it against where the driver's game had it:
 | 200 ms, 50 ms, 5% | 230 ms | 3 cm | 26 cm | 0.7 m |
 | 300 ms, 100 ms, 15% | 300 ms | 3 cm | 64 cm | 1.1 m |
 
-A player on foot stays within 2 cm of its path (median) at every one of those, 7 cm for 95% of the frames at the
-worst. The swap and the passenger runs go through at 300 ms, 100 ms, 15%: the vehicle is registered, the seats
+A player on foot stays within 2 cm of its path (median) at every one of those; for 95% of the frames it's 5 to
+41 cm, which varies from run to run more than with the network. The swap and the passenger runs go through at 300 ms, 100 ms, 15%: the vehicle is registered, the seats
 are given, it changes hands. The server refuses no more samples than on the loopback. What the delay costs is
 the "behind": a car at 180 km/h shown 300 ms late is shown 15 m behind where it is. Nothing is done about that
 yet (showing it where it should be by now rather than where it was), and the server stamps a sample when it
