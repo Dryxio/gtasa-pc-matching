@@ -73,7 +73,17 @@ typedef struct MpVehicleState {
     float rotation[4];    // a unit quaternion (x, y, z, w)
     float velocity[3];    // a second's
     float turn_speed[3];  // radians a second about the world's axes
+    // The state of its parts, packed as the game's damage manager packs them.
+    uint32_t panels;  // seven panels, 4 bits each (an aeroplane's parts, 2 bits each)
+    uint32_t doors;   // bonnet, boot and four doors, 3 bits each: 0 whole to 4 missing
+    uint16_t health;  // what it has left before it burns and blows up, 1000 when new
+    uint8_t engine;   // the engine's own state, 0 to 250
+    uint8_t wheels;   // four wheels (a bike's two), 2 bits each: 0 whole, 1 burst, 2 missing
+    uint8_t lights;   // four lights, 2 bits each: 0 whole, 1 smashed
+    uint8_t flags;    // MP_VEHICLE_WRECKED
 } MpVehicleState;
+
+enum { MP_VEHICLE_WRECKED = 1 << 0 };  // blown up
 
 // A vehicle another game simulates, or nobody's.
 typedef struct MpRemoteVehicle {

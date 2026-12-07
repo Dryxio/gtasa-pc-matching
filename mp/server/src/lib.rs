@@ -18,10 +18,10 @@ use sao_core::conn::{peek_data_header, Connection, OpenError, MAX_UNACKED};
 use sao_core::crypto::{derive_session_keys, Cipher, CookieSecret, Direction, KeyPair};
 use sao_core::handshake::{self, Cookie, COOKIE_LIFETIME};
 use sao_core::proto::{
-    clean_name, packet, reject, state_flags, Message, PlayerState, SnapshotEntry, VehicleEntry,
-    VehicleState, FULL_HEALTH, MAX_DATAGRAM, MAX_SEATS, MAX_SNAPSHOT_ENTRIES, MAX_VEHICLE_ENTRIES,
-    MESSAGE_HEADER_LENGTH, PROTOCOL_VERSION, SNAPSHOT_HEADER_LENGTH, TICK_RATE, TIMEOUT_MS,
-    VEHICLE_MODELS,
+    clean_name, packet, reject, state_flags, vehicle_flags, Message, PlayerState, SnapshotEntry,
+    VehicleEntry, VehicleState, FULL_HEALTH, MAX_DATAGRAM, MAX_SEATS, MAX_SNAPSHOT_ENTRIES,
+    MAX_VEHICLE_ENTRIES, MESSAGE_HEADER_LENGTH, PROTOCOL_VERSION, SNAPSHOT_HEADER_LENGTH,
+    TICK_RATE, TIMEOUT_MS, VEHICLE_MODELS,
 };
 
 #[derive(Clone, Debug)]
@@ -331,6 +331,11 @@ fn check_vehicle(
     now: Instant,
 ) -> Result<(), Violation> {
     if !state.is_valid() {
+        return Err(Violation::BadVehicle);
+    }
+    // a wreck stays one
+    let wrecked = |state: &VehicleState| state.flags & vehicle_flags::WRECKED != 0;
+    if previous.is_some_and(|vehicle| wrecked(&vehicle.state)) && !wrecked(state) {
         return Err(Violation::BadVehicle);
     }
     let [x, y, z] = state.position;

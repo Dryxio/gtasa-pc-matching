@@ -88,6 +88,11 @@ void MpGameSkipCutscene(void);
 //   look away                                leaves the camera alone again
 //   weapon <number>                          one of the player's weapons in its hands (0 for none)
 //   hurt <health>                            takes that much of the player's health, as a fall does
+//   smash                                    damages the car the player is in or was last in: bonnet, a door off, bumpers,
+//                                            windscreen, a headlight, a tyre, and its health to 600
+//   carhealth <health>                       that vehicle's health (under 250 it burns, then blows up)
+//   mend                                     that vehicle as new
+//   blowup                                   blows that vehicle up
 //   quit                                     ends the game as its window's close button does
 int MpGameTestCommand(const char *line);
 

@@ -1,0 +1,8 @@
+# The other half of damage-owner.txt: stands in front of the car and watches what becomes of it.
+0.2  warp 1608.5 -2502.5 14.0 0.45
+24.0 shot 1-new
+28.0 shot 2-smashed
+33.0 shot 3-mended
+37.0 shot 4-burning
+46.0 shot 5-wreck
+48.0 quit

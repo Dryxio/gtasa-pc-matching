@@ -12,7 +12,7 @@ use sao_core::conn::Connection;
 use sao_core::crypto::{derive_session_keys, Cipher, Direction, KeyPair};
 use sao_core::handshake;
 use sao_core::proto::{
-    packet, reject, state_flags, Message, PlayerState, VehicleState, MAX_DATAGRAM,
+    packet, reject, state_flags, vehicle_flags, Message, PlayerState, VehicleState, MAX_DATAGRAM,
 };
 use sao_server::{Config, Server, Stats};
 
@@ -405,6 +405,56 @@ fn a_vehicle_is_the_worlds_and_changes_hands() {
 }
 
 /// A vehicle whose owner goes is the nearest player's.
+#[test]
+fn a_vehicles_damage_is_its_owners_to_say_and_a_wreck_stays_one() {
+    let (server, mut driver, mut watcher, vehicle_id) = with_a_vehicle(Config::default());
+    driver.set_state(sat_in(vehicle_id, 0, 11.0, 10.0));
+    let damaged = VehicleState {
+        health: 430,
+        doors: 0o400002,
+        panels: 0x0300010,
+        wheels: 0b01_00,
+        lights: 0b01,
+        engine: 120,
+        ..vehicle_at(11.5, 10.0)
+    };
+    driver.set_vehicle(vehicle_id, damaged);
+    assert!(
+        pump(
+            &mut [&mut driver, &mut watcher],
+            Duration::from_secs(5),
+            |clients| seen_vehicle(clients[1], vehicle_id)
+                .map_or(false, |vehicle| vehicle.state == damaged)
+        ),
+        "the watcher has its health and parts"
+    );
+
+    // it blows up, and can't be said whole again
+    let wreck = VehicleState {
+        health: 0,
+        flags: vehicle_flags::WRECKED,
+        ..damaged
+    };
+    driver.set_vehicle(vehicle_id, wreck);
+    assert!(pump(
+        &mut [&mut driver, &mut watcher],
+        Duration::from_secs(5),
+        |clients| seen_vehicle(clients[1], vehicle_id)
+            .map_or(false, |vehicle| vehicle.state == wreck)
+    ));
+    driver.set_vehicle(vehicle_id, vehicle_at(11.5, 10.0));
+    pump(
+        &mut [&mut driver, &mut watcher],
+        Duration::from_millis(300),
+        |_| false,
+    );
+    assert_eq!(seen_vehicle(&watcher, vehicle_id).unwrap().state, wreck);
+    assert!(
+        server.stop().bad_vehicle > 0,
+        "saying it whole again was counted"
+    );
+}
+
 #[test]
 fn a_vehicle_outlives_its_owner() {
     let (server, driver, mut watcher, vehicle_id) = with_a_vehicle(Config {

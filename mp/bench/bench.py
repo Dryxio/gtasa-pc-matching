@@ -276,6 +276,13 @@ def main():
             print("   " + ";  ".join("%s: %d" % entry for entry in counts))
             healths = re.findall(r"^mp: own health (\d+), weapon (\d+)$", text, re.M)
             print("   own health, weapon: " + " ".join("%s/%s" % entry for entry in healths[:40]))
+        # vehicles' damage: what this game had or showed last, for each vehicle
+        damage = {}
+        for vehicle, side, what in re.findall(r"^mp: vehicle (\d+) (has|shows): (.*)$", text, re.M):
+            damage[vehicle] = (side, what, damage.get(vehicle, (0, 0, 0))[2] + 1)
+        for vehicle, (side, what, changes) in sorted(damage.items()):
+            if changes > 1:
+                print("   vehicle %s, %s at the end (%d changes): %s" % (vehicle, side, changes, what))
     # what a player would have seen: each game's "shows" against the "has" of the game that had it
     traces = {name: read_trace(open(os.path.join(run, name + ".log"), errors="replace").read()) for name, _ in players}
     for name, _ in players:

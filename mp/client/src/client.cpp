@@ -90,7 +90,25 @@ struct VehicleView {
     std::deque<VehicleSample> samples;  // another game's, oldest first
     float gap = -1.0f;   // as RemoteView's
     bool driven = false; // a remote player is at its wheel
+    MpVehicleState said = {};  // its health and parts as last said to stderr
+    bool saidAny = false;
 };
+
+// Says a vehicle's health and parts when they change (the health, by 50 or to nothing): what the bench compares
+// between the game that simulates it and the games that show it.
+void SayDamage(uint32_t id, VehicleView &view, const MpVehicleState &state)
+{
+    int step = (int)state.health - (int)view.said.health;
+    bool health = step >= 50 || step <= -50 || ((state.health == 0) != (view.said.health == 0));
+    if (view.saidAny && !health && state.panels == view.said.panels && state.doors == view.said.doors &&
+        state.wheels == view.said.wheels && state.lights == view.said.lights && state.flags == view.said.flags)
+        return;
+    view.said = state;
+    view.saidAny = true;
+    fprintf(stderr, "mp: vehicle %u %s: health %u, panels %07x, doors %06o, wheels %02x, lights %02x%s\n", id,
+            view.owned ? "has" : "shows", (unsigned)state.health, state.panels, state.doors, (unsigned)state.wheels,
+            (unsigned)state.lights, state.flags & MP_VEHICLE_WRECKED ? ", a wreck" : "");
+}
 
 MpCoreClient *client = nullptr;
 int lastStatus = -1;
@@ -375,6 +393,7 @@ void SendOwnVehicles()
         uint16_t model = 0;
         if (MpGameVehicleRead(view.handle, &state, &model)) {
             mp_core_client_set_vehicle(client, entry->first, &state);
+            SayDamage(entry->first, view, state);
             ++entry;
         } else {
             mp_core_client_drop_vehicle(client, entry->first);
@@ -524,6 +543,7 @@ void UpdateVehicles(bool haveOwn, const MpPlayerState &own)
                 view.gap = -1.0f;
             } else if (MpGameVehicleGap(view.handle, &state, &gap) && MpGameVehicleUpdate(view.handle, &state)) {
                 view.gap = gap;
+                SayDamage(entry.first, view, state);
             } else {
                 vehicleIdByHandle.erase(view.handle);  // the game deleted it: made again when it can be
                 view.handle = -1;

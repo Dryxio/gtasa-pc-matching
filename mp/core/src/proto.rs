@@ -4,7 +4,7 @@
 use crate::wire::{Reader, WireError, WireResult, Writer};
 
 /// Checked in the handshake: a client built from another version of this file is refused.
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 /// The largest datagram either side sends, which fits any path's MTU.
 pub const MAX_DATAGRAM: usize = 1200;
 /// Server ticks, and the most a client sends its own state, a second.
@@ -242,10 +242,34 @@ pub struct VehicleState {
     pub velocity: [f32; 3],
     /// radians a second about the world's axes
     pub turn_speed: [f32; 3],
+    /// The state of its parts, as the game's damage manager packs them. Seven panels (the wings, the windscreen,
+    /// the bumpers), 4 bits each; an aeroplane's parts are in there too, 2 bits each.
+    pub panels: u32,
+    /// six doors (bonnet, boot, four doors), 3 bits each: 0 whole to 4 missing
+    pub doors: u32,
+    /// What it has left before it burns and blows up, 1000 when new: not what it looks like, which is the parts'.
+    pub health: u16,
+    /// the engine's own state, 0 to 250: what it smokes
+    pub engine: u8,
+    /// four wheels (a bike's two), 2 bits each: 0 whole, 1 burst, 2 missing
+    pub wheels: u8,
+    /// four lights, 2 bits each: 0 whole, 1 smashed
+    pub lights: u8,
+    /// `vehicle_flags`
+    pub flags: u8,
 }
 
+pub mod vehicle_flags {
+    /// blown up: a wreck from now on
+    pub const WRECKED: u8 = 1 << 0;
+    pub const ALL: u8 = WRECKED;
+}
+
+/// the most a vehicle's health is believed to be: a script can make one stronger than new
+pub const MAX_VEHICLE_HEALTH: u16 = 10000;
+
 impl VehicleState {
-    pub const WIRE_LENGTH: usize = 13 * 4;
+    pub const WIRE_LENGTH: usize = 13 * 4 + 4 + 4 + 2 + 4;
 
     fn fields(&self) -> impl Iterator<Item = &f32> {
         self.position
@@ -259,6 +283,13 @@ impl VehicleState {
         for value in self.fields() {
             writer.f32(*value);
         }
+        writer.u32(self.panels);
+        writer.u32(self.doors);
+        writer.u16(self.health);
+        writer.u8(self.engine);
+        writer.u8(self.wheels);
+        writer.u8(self.lights);
+        writer.u8(self.flags);
     }
 
     pub fn read(reader: &mut Reader) -> WireResult<Self> {
@@ -272,13 +303,33 @@ impl VehicleState {
         {
             *value = reader.f32()?;
         }
+        state.panels = reader.u32()?;
+        state.doors = reader.u32()?;
+        state.health = reader.u16()?;
+        state.engine = reader.u8()?;
+        state.wheels = reader.u8()?;
+        state.lights = reader.u8()?;
+        state.flags = reader.u8()?;
         Ok(state)
     }
 
-    /// Whether a game can send it: numbers that are numbers, an orientation that is one.
+    /// Whether a game can send it: numbers that are numbers, an orientation that is one, and parts in states the
+    /// game has.
     pub fn is_valid(&self) -> bool {
         let length: f32 = self.rotation.iter().map(|value| value * value).sum();
-        self.fields().all(|value| value.is_finite()) && (0.9..=1.1).contains(&length)
+        let parts = |packed: u32, count: u32, bits: u32, most: u32| {
+            packed >> (count * bits) == 0
+                && (0..count).all(|part| (packed >> (part * bits)) & ((1 << bits) - 1) <= most)
+        };
+        self.fields().all(|value| value.is_finite())
+            && (0.9..=1.1).contains(&length)
+            && self.panels >> 28 == 0
+            && parts(self.doors, 6, 3, 4)
+            && parts(self.wheels as u32, 4, 2, 2)
+            && parts(self.lights as u32, 4, 2, 1)
+            && self.health <= MAX_VEHICLE_HEALTH
+            && self.engine <= 250
+            && self.flags & !vehicle_flags::ALL == 0
     }
 }
 
@@ -709,7 +760,40 @@ mod tests {
             rotation: [0.0, 0.0, 0.6, 0.8],
             velocity: [4.0, 5.0, 6.0],
             turn_speed: [0.0, 0.0, 1.5],
+            panels: 0x0123_0123,
+            doors: 0o412304,
+            health: 640,
+            engine: 200,
+            wheels: 0b10_01_00_01,
+            lights: 0b01_00_01_00,
+            flags: vehicle_flags::WRECKED,
         };
+        assert!(vehicle.is_valid());
+        assert!(!VehicleState {
+            doors: 5,
+            ..vehicle
+        }
+        .is_valid());
+        assert!(!VehicleState {
+            wheels: 3,
+            ..vehicle
+        }
+        .is_valid());
+        assert!(!VehicleState {
+            lights: 2,
+            ..vehicle
+        }
+        .is_valid());
+        assert!(!VehicleState {
+            health: 20000,
+            ..vehicle
+        }
+        .is_valid());
+        assert!(!VehicleState {
+            flags: 2,
+            ..vehicle
+        }
+        .is_valid());
         round_trip(Message::Vehicles(vec![(7, vehicle), (8, vehicle)]));
         let entry = VehicleEntry {
             vehicle_id: 7,

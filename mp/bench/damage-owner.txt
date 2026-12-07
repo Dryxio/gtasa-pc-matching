@@ -1,0 +1,22 @@
+# A car's damage: this player gets a car, gets out and stands in front of it beside the other one
+# (damage-watcher.txt), then the car is smashed, mended, smashed again and set burning until it blows up. The car
+# stays this game's to simulate: its last driver's, near it.
+0.2  warp 1600 -2494 14.0 4.71
+14.0 car 405
+15.0 warp 1600 -2494 14.0 4.71
+17.0 pad ButtonTriangle 255
+17.2 pad ButtonTriangle 0
+21.0 warp 1606.5 -2499.5 14.0 0.50
+24.0 shot 1-new
+25.0 mark smash
+25.0 smash
+28.0 shot 2-smashed
+30.0 mark mend
+30.0 mend
+33.0 shot 3-mended
+34.0 mark smash and burn
+34.0 smash
+35.0 carhealth 240
+37.0 shot 4-burning
+46.0 shot 5-wreck
+48.0 quit

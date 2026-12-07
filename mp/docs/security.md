@@ -49,6 +49,11 @@ checked, sample by sample:
   the instant is recent. The server keeps a second of everybody's positions for this.
 - **Ownership:** an update for a thing is accepted only from its current owner, with the current grant's number.
 
+**As built (2026-12-07), a vehicle's damage.** It is its owner's word, as its place is: the server checks that
+each part is in a state the game has, that the health is one a vehicle can have, and that a wreck stays a wreck,
+and passes it on. Nothing stops an owner saying its own vehicle whole again or blown up; what a vehicle's damage
+is worth (to others in it, to a gamemode's rules) isn't decided yet.
+
 **As built (2026-12-07), lives.** The server holds each player's health and the weapons it gave it. A state can
 lower its player's health, never raise it, and can't hold a weapon the server didn't give (the state is dropped).
 A hit is believed when the shooter is alive and in the world, holds the gun it names in its last state, the gun

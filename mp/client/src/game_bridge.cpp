@@ -43,6 +43,7 @@
 #include "skeleton/skeleton.h"
 
 #include <stdio.h>
+#include <map>
 #include <stdlib.h>
 #include <string.h>
 
@@ -664,6 +665,133 @@ static void PlaceVehicle(CVehicle *vehicle, const MpVehicleState *state)
     vehicle->SetTurnSpeed(CVector(state->turn_speed[0], state->turn_speed[1], state->turn_speed[2]) / kStepsPerSecond);
 }
 
+// What a vehicle's parts are, packed as the wire has them (mp_core.h). A car's are its damage manager's; a bike
+// has two wheels; the others have their health only.
+static void ReadDamage(CVehicle *vehicle, MpVehicleState *state)
+{
+    float health = vehicle->m_nHealth;
+    state->health = (uint16_t)(health < 0.0f ? 0.0f : health > 10000.0f ? 10000.0f : health);
+    state->flags = vehicle->GetStatus() == STATUS_WRECKED ? MP_VEHICLE_WRECKED : 0;
+    state->panels = state->doors = 0;
+    state->engine = state->wheels = state->lights = 0;
+    if (vehicle->GetBaseVehicleType() == VEHICLE_TYPE_CAR) {
+        const CDamageManager &damage = ((CAutomobile *)vehicle)->Damage;
+        state->panels = damage.m_Panels & 0x0fffffff;
+        for (int door = 0; door < MAX_DOORS; door++) {
+            uint32 status = damage.GetDoorStatus((eDoors)door);
+            state->doors |= (status > DT_DOOR_MISSING ? DT_DOOR_MISSING : status) << (door * 3);
+        }
+        for (int wheel = 0; wheel < MAX_WHEELS; wheel++) {
+            uint32 status = damage.GetWheelStatus(wheel);
+            state->wheels |= (status > DT_WHEEL_MISSING ? DT_WHEEL_MISSING : status) << (wheel * 2);
+        }
+        for (int light = 0; light < MAX_LIGHTS; light++)
+            state->lights |= (damage.GetLightStatus((eLights)light) != DT_LIGHT_OK ? DT_LIGHT_SMASHED : DT_LIGHT_OK)
+                             << (light * 2);
+        uint32 engine = damage.GetEngineStatus();
+        state->engine = (uint8_t)(engine > DT_ENGINE_MAX ? DT_ENGINE_MAX : engine);
+    } else if (vehicle->GetBaseVehicleType() == VEHICLE_TYPE_BIKE) {
+        CBike *bike = (CBike *)vehicle;
+        for (int wheel = 0; wheel < NUM_BIKE_WHEELS; wheel++) {
+            uint32 status = bike->m_nWheelStatus[wheel];
+            state->wheels |= (status > DT_WHEEL_MISSING ? DT_WHEEL_MISSING : status) << (wheel * 2);
+        }
+    }
+}
+
+// The parts last put on each vehicle another game simulates, by its handle: only what changed is done again.
+static std::map<int, MpVehicleState> shownDamage;
+
+// Makes a vehicle another game simulates what that game says it is: its health, its parts, and a wreck when it
+// blew up there. The game's own code does each part (the damaged model, the door off its hinges, the explosion);
+// `quiet` when the vehicle is made already so, with nothing flying off it.
+static void ShowDamage(int handle, CVehicle *vehicle, const MpVehicleState *state, bool quiet)
+{
+    std::map<int, MpVehicleState>::iterator found = shownDamage.find(handle);
+    if (found == shownDamage.end()) {
+        MpVehicleState now = {};
+        ReadDamage(vehicle, &now);
+        found = shownDamage.insert(std::make_pair(handle, now)).first;
+    }
+    MpVehicleState &shown = found->second;
+
+    if (state->flags & MP_VEHICLE_WRECKED) {
+        if (vehicle->GetStatus() != STATUS_WRECKED) {
+            vehicle->m_nVehicleFlags.bCanBeDamaged = true;
+            vehicle->BlowUpCar(NULL, false);
+        }
+        shown = *state;
+        return;
+    }
+    if (vehicle->GetStatus() == STATUS_WRECKED)
+        return;  // it blew up here first (it was burning): its own game says so next
+    vehicle->m_nHealth = (float)state->health;
+
+    if (vehicle->GetBaseVehicleType() == VEHICLE_TYPE_BIKE) {
+        CBike *bike = (CBike *)vehicle;
+        for (int wheel = 0; wheel < NUM_BIKE_WHEELS; wheel++)
+            bike->m_nWheelStatus[wheel] = (state->wheels >> (wheel * 2)) & 3;
+        shown = *state;
+        return;
+    }
+    if (vehicle->GetBaseVehicleType() != VEHICLE_TYPE_CAR) {
+        shown = *state;
+        return;
+    }
+    if (state->panels == shown.panels && state->doors == shown.doors && state->wheels == shown.wheels &&
+        state->lights == shown.lights && state->engine == shown.engine)
+        return;
+
+    CAutomobile *car = (CAutomobile *)vehicle;
+    CDamageManager &damage = car->Damage;
+    bool plane = vehicle->GetVehicleType() == VEHICLE_TYPE_PLANE;
+    // Mended there (a garage, a cheat): a part in a better state than it was shown in. The game mends the whole
+    // vehicle, and what is still damaged is put back.
+    bool mended = false;
+    for (int door = 0; door < MAX_DOORS; door++)
+        mended |= ((state->doors >> (door * 3)) & 7) < ((shown.doors >> (door * 3)) & 7);
+    for (int wheel = 0; wheel < MAX_WHEELS; wheel++)
+        mended |= ((state->wheels >> (wheel * 2)) & 3) < ((shown.wheels >> (wheel * 2)) & 3);
+    for (int light = 0; light < MAX_LIGHTS; light++)
+        mended |= ((state->lights >> (light * 2)) & 3) < ((shown.lights >> (light * 2)) & 3);
+    if (!plane)
+        for (int panel = 0; panel < MAX_PANELS; panel++)
+            mended |= ((state->panels >> (panel * 4)) & 15) < ((shown.panels >> (panel * 4)) & 15);
+    if (mended) {
+        vehicle->Fix();
+        ReadDamage(vehicle, &shown);
+        quiet = true;
+    }
+
+    for (int door = 0; door < MAX_DOORS; door++) {
+        uint32 status = (state->doors >> (door * 3)) & 7;
+        if (status != ((shown.doors >> (door * 3)) & 7)) {
+            damage.SetDoorStatus((eDoors)door, status);
+            car->SetDoorDamage((eDoors)door, quiet);
+        }
+    }
+    if (plane) {
+        damage.m_Panels = state->panels;  // an aeroplane's parts: their state, not yet what they look like
+    } else {
+        for (int panel = 0; panel < MAX_PANELS; panel++) {
+            uint32 status = (state->panels >> (panel * 4)) & 15;
+            if (status != ((shown.panels >> (panel * 4)) & 15)) {
+                damage.SetPanelStatus(panel, status);
+                if (panel == FRONT_BUMPER || panel == REAR_BUMPER)
+                    car->SetBumperDamage((ePanels)panel, quiet);
+                else
+                    car->SetPanelDamage((ePanels)panel, quiet);
+            }
+        }
+    }
+    for (int wheel = 0; wheel < MAX_WHEELS; wheel++)
+        damage.SetWheelStatus(wheel, (state->wheels >> (wheel * 2)) & 3);
+    for (int light = 0; light < MAX_LIGHTS; light++)
+        damage.SetLightStatus((eLights)light, (state->lights >> (light * 2)) & 3);
+    damage.SetEngineStatus(state->engine);
+    shown = *state;
+}
+
 int MpGameVehicleRead(int handle, MpVehicleState *state, uint16_t *model)
 {
     CVehicle *vehicle = VehicleAt(handle);
@@ -682,6 +810,7 @@ int MpGameVehicleRead(int handle, MpVehicleState *state, uint16_t *model)
     state->turn_speed[1] = turning.y * kStepsPerSecond;
     state->turn_speed[2] = turning.z * kStepsPerSecond;
     RotationOf(vehicle->GetMatrix(), state->rotation);
+    ReadDamage(vehicle, state);
     *model = (uint16_t)vehicle->GetModelIndex();
     return 1;
 }
@@ -694,6 +823,8 @@ void MpGameVehicleSetOwned(int handle, int owned)
     // Nothing in this game damages a vehicle another game simulates: its damage is that game's to report, and
     // comes with its synchronisation.
     bool proof = !owned;
+    if (owned)
+        shownDamage.erase(handle);  // its parts are this game's to change now
     vehicle->m_nPhysicalFlags.bNotDamagedByBullets = proof;
     vehicle->m_nPhysicalFlags.bNotDamagedByFlames = proof;
     vehicle->m_nPhysicalFlags.bNotDamagedByCollisions = proof;
@@ -759,6 +890,8 @@ int MpGameVehicleCreate(uint16_t modelNumber, const MpVehicleState *state)
     CWorld::Add(vehicle);
     int handle = CPools::GetVehiclePool().GetIndex(vehicle);
     MpGameVehicleSetOwned(handle, 0);
+    shownDamage.erase(handle);
+    ShowDamage(handle, vehicle, state, true);
     return handle;
 }
 
@@ -769,6 +902,7 @@ int MpGameVehicleUpdate(int handle, const MpVehicleState *state)
     CVehicle *vehicle = VehicleAt(handle);
     if (vehicle == NULL)
         return 0;
+    ShowDamage(handle, vehicle, state, false);
     CVector target(state->position[0], state->position[1], state->position[2]);
     CVector gap = target - vehicle->GetPosition();
     if (gap.Magnitude() > kVehicleJumpDistance) {
@@ -839,6 +973,7 @@ void MpGameVehicleRemove(int handle)
             remoteVehicle[slot] = -1;
         }
     }
+    shownDamage.erase(handle);
     CWorld::Remove(vehicle);
     CWorld::RemoveReferencesToDeletedObject(vehicle);
     delete vehicle;
@@ -1335,6 +1470,38 @@ int MpGameTestCommand(const char *line)
     if (sscanf(line, "hurt %d", &value) == 1) {
         // as a fall hurts it: by its own game
         ped->m_nHealth = CMaths::Max(1.0f, ped->m_nHealth - (float)value);
+        return 1;
+    }
+    if (strncmp(line, "smash", 5) == 0 || strncmp(line, "mend", 4) == 0 || strncmp(line, "blowup", 6) == 0 ||
+        sscanf(line, "carhealth %d", &value) == 1) {
+        // the vehicle the player is in or was last in, damaged or mended by the game's own code, as a crash or a
+        // garage does
+        CVehicle *vehicle = ped->m_pMyVehicle;
+        if (vehicle == NULL)
+            return 0;
+        if (line[0] == 'c') {
+            vehicle->m_nHealth = (float)value;
+        } else if (line[0] == 'm') {
+            vehicle->Fix();
+            vehicle->m_nHealth = VEHICLE_HEALTH_FULL;
+        } else if (line[0] == 'b') {
+            vehicle->BlowUpCar(NULL, false);
+        } else if (vehicle->GetBaseVehicleType() == VEHICLE_TYPE_CAR) {
+            CAutomobile *car = (CAutomobile *)vehicle;
+            car->Damage.SetDoorStatus(BONNET, DT_DOOR_BASHED);
+            car->SetDoorDamage(BONNET, false);
+            car->Damage.SetDoorStatus(FRONT_RIGHT_DOOR, DT_DOOR_MISSING);
+            car->SetDoorDamage(FRONT_RIGHT_DOOR, false);
+            car->Damage.SetPanelStatus(FRONT_BUMPER, DT_PANEL_MISSING);
+            car->SetBumperDamage(FRONT_BUMPER, false);
+            car->Damage.SetPanelStatus(WINDSCREEN_PANEL, DT_PANEL_BASHED);
+            car->SetPanelDamage(WINDSCREEN_PANEL, false);
+            car->Damage.SetPanelStatus(REAR_BUMPER, DT_PANEL_BASHED);
+            car->SetBumperDamage(REAR_BUMPER, false);
+            car->Damage.SetLightStatus(LEFT_HEADLIGHT, DT_LIGHT_SMASHED);
+            car->Damage.SetWheelStatus(REAR_LEFT_WHEEL, DT_WHEEL_BURST);
+            vehicle->m_nHealth = 600.0f;
+        }
         return 1;
     }
     if (sscanf(line, "car %d", &value) == 1) {

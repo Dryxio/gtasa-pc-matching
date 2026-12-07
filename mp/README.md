@@ -117,7 +117,9 @@ skipped, and holds the local pad's buttons and sticks as a player would (`pad Le
 test needs done at once: `warp`, `car <model>`, `shot <name>`, `mark <text>`, `report`, `quit`
 (mp/client/src/game_bridge.h). The scripts so far, in pairs: `onfoot-walker.txt` with `watcher.txt`,
 `driving-driver.txt` with `driving-watcher.txt`, `swap-first.txt` with `swap-second.txt`, `passenger-driver.txt`
-with `passenger-rider.txt`, `fight-first.txt` with `fight-second.txt`.
+with `passenger-rider.txt`, `fight-first.txt` with `fight-second.txt`, `damage-owner.txt` with `damage-watcher.txt`
+(a car smashed, mended, set burning and blown up with `smash`, `mend`, `carhealth <n>` and `blowup`; the bench
+prints each vehicle's health and parts as the game that has it and the games that show it last said them).
 
 `--spawn "x,y,z,heading;..."` and `--loadout "weapon:ammunition,..."` are the server's `$SAO_SPAWN` and
 `$SAO_LOADOUT`: where it puts players, each in turn, and the weapons it gives them. The fight scripts need both
@@ -149,6 +151,11 @@ Phase 2, first step. What works:
   local player's. Getting in and out are the game's own tasks on the remote player, so they're animated: the walk
   to the door, the door, the seat.
 
+- **A vehicle's damage** goes with where it is, from the game that simulates it: its health (what it has left
+  before it burns and blows up, 1000 when new) and, apart from it, the state of its parts as the game's damage
+  manager has them (bonnet, boot and doors, wings, windscreen and bumpers, tyres, lights, the engine's smoke). The
+  other games put each part in that state with the game's own code, so a door comes off, a tyre bursts, the car
+  burns, and it blows up when it did there; a mended car is mended. 14 bytes a vehicle.
 - **Weapons, aiming, health, death and coming back.** A player's state carries the weapon it holds, where it
   aims and whether it fires; the other games give its ped that gun and run the game's own gun task on it, told
   where to point, so it aims, strafes and fires as the local player does. The server holds every player's health
@@ -209,8 +216,11 @@ Known gaps, next:
 
 - **Only what was tried is known to work**: run, sprint, duck, run back, and driving a car. The jump is 40 cm off
   on average; the climb, the fall and swimming haven't been looked at.
-- **What a vehicle is, beyond where it is, isn't sent**: damage, colour, lights, horn, doors, wheels, the engine.
-  A vehicle another game simulates can't be damaged here. Trains and trailers aren't the world's. Loading a
+- **What a vehicle is, beyond where it is and its damage, isn't sent**: colour, lights on or off, horn, siren,
+  doors open, the engine running. A vehicle another game simulates can't be damaged here: not by this game's
+  bullets, nor by its player's car running into it (only the other game's side of the crash counts). An
+  aeroplane's parts are sent and not shown; the parts that fly off a car fall where each game throws them.
+  Trains and trailers aren't the world's. Loading a
   vehicle's model the first time stops the game for a moment.
 - **The local player can't choose to be a passenger**: the game has no key for it, so only a test script's
   `passenger` sits it beside a driver (the seat, the ride and getting out then work). Taking a driver's seat by
@@ -231,6 +241,8 @@ Known gaps, next:
   counted by the server yet, and neither is the gun's own rate of fire (60 hits a second at most, any gun). The
   server has no map, so a hit through a wall counts. Bullets don't damage a vehicle another game simulates. A
   death by anything but a player's bullet (a fall, a fire) is the player's own game saying its health is 0.
+  What a gun takes is a table in the server's code (mp/server/src/lib.rs, `gun`), the same wherever the bullet
+  lands: a gamemode will set it, and the head, the body and the limbs can then differ.
 - **The story's script still runs under a server**: its help boxes are hidden and its wanted level kept at 0,
   but its missions, markers and money are there. It goes when gamemodes come.
 - **The player's own model and clothes** come with their synchronisation.
