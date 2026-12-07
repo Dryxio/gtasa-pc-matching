@@ -16,6 +16,35 @@ typedef struct MpUiQuad {
     unsigned char red, green, blue, alpha;
 } MpUiQuad;
 
+// Two kinds of quad that aren't the text's pages: a line in one of the game's own fonts (`u0` is its place in
+// MpUiGameTexts), which the bridge has the game write there, in order with the rest; and an image a gamemode sent
+// (the page is MP_UI_PAGE_IMAGE plus its place in the images).
+#define MP_UI_PAGE_GAME_TEXT -2
+#define MP_UI_PAGE_IMAGE 1000
+#define MP_UI_MAX_IMAGES 32
+
+// The game's fonts, by the game's own numbers: its small text, its subtitles, its menus' (Bank Gothic), its titles'
+// (Pricedown).
+enum { MP_UI_FONT_GOTHIC = 0, MP_UI_FONT_SUBTITLES = 1, MP_UI_FONT_MENU = 2, MP_UI_FONT_TITLE = 3 };
+
+typedef struct MpUiGameText {
+    float x, y, size;  // its top left, and the height of a letter's cell in pixels
+    int font, outline;
+    unsigned char red, green, blue, alpha;
+    char text[160];
+} MpUiGameText;
+
+// The lines in the game's fonts of the frame last built.
+const MpUiGameText *MpUiGameTexts(int *count);
+// How the interface learns how wide the game would write a line: the bridge gives it the game's answer.
+void MpUiSetGameTextWidth(float (*width)(int font, float size, const char *text));
+// An image a gamemode sent, by its name, as RGBA pixels (in place of the one of that name); all forgotten.
+void MpUiImage(const char *name, const unsigned char *rgba, int width, int height);
+void MpUiImagesClear(void);
+// The images: how many, and one's pixels, with a number that changes when its pixels did.
+int MpUiImages(void);
+const unsigned char *MpUiImagePixels(int index, int *width, int *height, int *version);
+
 // the keys the chat takes (MpUiKeyDown) are mp_client.h's MP_KEY_*
 
 // Reads the fonts from the folder. 0 if they aren't there: nothing is drawn then.

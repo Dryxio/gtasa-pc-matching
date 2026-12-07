@@ -14,6 +14,7 @@ import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
+import { inflateSync } from "node:zlib";
 import { createInterface } from "node:readline";
 import type { Calls, Events } from "./protocol.ts";
 
@@ -283,6 +284,20 @@ class Server {
     if (path.endsWith(".ts")) source = stripTypeScriptTypes(source);
     return call("script", { name: basename(path).replace(/\.[a-z]+$/, ""), source });
   }
+  /**
+   * Gives every player's game an image, which the display scripts draw by its name (`sao.image(name, ...)`): a PNG
+   * file (8 bits a channel, with or without transparency), made `width` pixels wide if given. Its pixels are sent as
+   * they are, so 256 kB at most: 250 by 250, or 400 by 160.
+   */
+  addDisplayImage(name: string, file: URL | string, width?: number) {
+    const image = readPng(readFileSync(file instanceof URL ? fileURLToPath(file) : file));
+    const small = width && width < image.width ? shrink(image, width) : image;
+    const head = Buffer.alloc(8);
+    head.write("SAOI");
+    head.writeUInt16LE(small.width, 4);
+    head.writeUInt16LE(small.height, 6);
+    return call("script", { name, source: Buffer.concat([head, small.pixels]).toString("base64"), base64: true });
+  }
   /** Tells everybody's display scripts something. */
   tell(name: string, data?: unknown) {
     return call("tell", { name, data });
@@ -520,3 +535,89 @@ process.stdin.on("end", () => process.exit(0));
 process.on("uncaughtException", (error) => console.error("gamemode: uncaught error:", error));
 
 process.stdout.write(JSON.stringify({ call: "hello" }) + "\n");
+
+interface Pixels { width: number; height: number; pixels: Buffer }
+
+/** A PNG file's pixels as RGBA: 8 bits a channel, grey, colour or palette, not interlaced. */
+function readPng(file: Buffer): Pixels {
+  if (file.readUInt32BE(0) !== 0x89504e47) throw new Error("not a PNG file");
+  let width = 0, height = 0, kind = 0, palette: Buffer | undefined, alphas: Buffer | undefined;
+  const data: Buffer[] = [];
+  for (let at = 8; at < file.length;) {
+    const length = file.readUInt32BE(at);
+    const name = file.toString("latin1", at + 4, at + 8);
+    const body = file.subarray(at + 8, at + 8 + length);
+    if (name === "IHDR") {
+      width = body.readUInt32BE(0);
+      height = body.readUInt32BE(4);
+      kind = body[9];
+      if (body[8] !== 8 || body[12] !== 0) throw new Error("a PNG of 8 bits a channel, not interlaced, is needed");
+    } else if (name === "PLTE") palette = body;
+    else if (name === "tRNS") alphas = body;
+    else if (name === "IDAT") data.push(body);
+    at += length + 12;
+  }
+  const channels = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }[kind];
+  if (!channels) throw new Error("an unknown kind of PNG");
+  const raw = inflateSync(Buffer.concat(data));
+  const row = width * channels;
+  const lines = Buffer.alloc(row * height);
+  for (let y = 0; y < height; y++) {
+    const filter = raw[y * (row + 1)];
+    for (let x = 0; x < row; x++) {
+      const left = x >= channels ? lines[y * row + x - channels] : 0;
+      const up = y > 0 ? lines[(y - 1) * row + x] : 0;
+      const corner = x >= channels && y > 0 ? lines[(y - 1) * row + x - channels] : 0;
+      let guess = 0;
+      if (filter === 1) guess = left;
+      else if (filter === 2) guess = up;
+      else if (filter === 3) guess = (left + up) >> 1;
+      else if (filter === 4) {
+        const p = left + up - corner;
+        const [a, b, c] = [Math.abs(p - left), Math.abs(p - up), Math.abs(p - corner)];
+        guess = a <= b && a <= c ? left : b <= c ? up : corner;
+      }
+      lines[y * row + x] = (raw[y * (row + 1) + 1 + x] + guess) & 255;
+    }
+  }
+  const pixels = Buffer.alloc(width * height * 4);
+  for (let i = 0; i < width * height; i++) {
+    const from = i * channels;
+    let colour: number[];
+    if (kind === 3) {
+      const index = lines[from];
+      colour = [palette![index * 3], palette![index * 3 + 1], palette![index * 3 + 2], alphas?.[index] ?? 255];
+    } else if (kind === 0 || kind === 4) {
+      colour = [lines[from], lines[from], lines[from], kind === 4 ? lines[from + 1] : 255];
+    } else colour = [lines[from], lines[from + 1], lines[from + 2], kind === 6 ? lines[from + 3] : 255];
+    pixels.set(colour, i * 4);
+  }
+  return { width, height, pixels };
+}
+
+/** The image made `width` wide: each of its pixels the mean of those it covers (weighed by how opaque they are). */
+function shrink(image: Pixels, width: number): Pixels {
+  const height = Math.max(1, Math.round((image.height * width) / image.width));
+  const pixels = Buffer.alloc(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    const [top, bottom] = [Math.floor((y * image.height) / height), Math.ceil(((y + 1) * image.height) / height)];
+    for (let x = 0; x < width; x++) {
+      const [left, right] = [Math.floor((x * image.width) / width), Math.ceil(((x + 1) * image.width) / width)];
+      let [red, green, blue, alpha, count] = [0, 0, 0, 0, 0];
+      for (let v = top; v < bottom; v++) {
+        for (let u = left; u < right; u++) {
+          const at = (v * image.width + u) * 4;
+          const opaque = image.pixels[at + 3];
+          red += image.pixels[at] * opaque;
+          green += image.pixels[at + 1] * opaque;
+          blue += image.pixels[at + 2] * opaque;
+          alpha += opaque;
+          count++;
+        }
+      }
+      const colour = alpha > 0 ? [red / alpha, green / alpha, blue / alpha, alpha / count] : [0, 0, 0, 0];
+      pixels.set(colour.map(Math.round), (y * width + x) * 4);
+    }
+  }
+  return { width, height, pixels };
+}

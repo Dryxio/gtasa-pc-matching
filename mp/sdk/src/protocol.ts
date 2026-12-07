@@ -186,10 +186,11 @@ export interface Calls {
     toward?: [number, number, number];
     size?: number;
   };
-  /** Gives every player's game a display script, by name: JavaScript that the game runs in a sandbox, where it can draw on the screen and read (the player's place, the server's clock, what the gamemode tells it) and can change nothing. A script of the same name takes its place. Players that join later get it too. 256 kB at most. */
+  /** Gives every player's game a display script, by name: JavaScript that the game runs in a sandbox, where it can draw on the screen and read (the player's place, the server's clock, what the gamemode tells it) and can change nothing. A script of the same name takes its place. Players that join later get it too. 256 kB at most. With base64, the source is an image instead (its bytes in base64: the letters SAOI, its width and its height as two bytes each, low first, then its pixels as red, green, blue, alpha), which the scripts draw by that name. */
   script: {
     name: string;
     source: string;
+    base64?: boolean;
   };
   /** Starts recording a player's drive in the vehicle the server gave it (on true, the default), or ends it (on false) and answers with the recording as text: where the vehicle was, twenty times a second, its times counted from since on the server's clock (ms; what came before is left out). A quarter of an hour at most. What the ghost call shows. */
   record: {

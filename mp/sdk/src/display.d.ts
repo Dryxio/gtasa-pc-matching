@@ -4,6 +4,8 @@
 
 /** "#rgb", "#rrggbb", "#rrggbbaa", or a number 0xRRGGBBAA */
 type SaoColour = string | number;
+/** the game's own fonts: its small text, its subtitles, its menus' (Bank Gothic), its titles' (Pricedown) */
+type SaoFont = "gothic" | "subtitles" | "bankgothic" | "pricedown";
 
 interface Sao {
   /** every frame, with the seconds since the last one: the only place where drawing shows */
@@ -12,11 +14,29 @@ interface Sao {
   on(event: string, handler: (data: any) => void): void;
   /** a rectangle, in the screen's pixels from its top left; `radius` rounds its corners */
   rect(x: number, y: number, width: number, height: number, colour?: SaoColour, radius?: number): void;
-  /** a line of text, its top left at (x, y), or its top middle or top right with `align`; gives its width */
+  /**
+   * a line of text, its top left at (x, y), or its top middle or top right with `align`; gives its width. With
+   * `font` it is written in one of the game's own fonts (ASCII only), `size` then the height of a letter's cell
+   * (a capital is about two thirds of it), with a black edge of `outline` pixels
+   */
   text(
     text: string, x: number, y: number, size?: number, colour?: SaoColour,
-    options?: { align?: "left" | "center" | "right"; bold?: boolean },
+    options?: { align?: "left" | "center" | "right"; bold?: boolean; font?: SaoFont; outline?: number },
   ): number;
+  /** an image the gamemode gave (`server.addDisplayImage(name, file)`), stretched over the rectangle, tinted by `colour`; false while it has none of that name */
+  image(name: string, x: number, y: number, width: number, height: number, colour?: SaoColour): boolean;
+  /** the game's own counters (health, weapon, money, clock, the names of places and vehicles) shown or hidden; its radar stays */
+  hud(on: boolean): void;
+  /** one of the game's own sounds: a countdown's beep, its GO */
+  sound(name: "countdown" | "go"): void;
+  /** the game's own big text in the middle of the screen, as a race's 3, 2, 1, GO, for that long (ASCII only) */
+  bigText(text: string, ms?: number): void;
+  /** the game's own line at the bottom of the screen, as a mission's, for that long (ASCII only; "" takes it away) */
+  subtitle(text: string, ms?: number): void;
+  /** the game's own help box at the top left, shown a few seconds (ASCII only; "" takes it away) */
+  helpText(text: string): void;
+  /** the game's radar shown or hidden */
+  radar(on: boolean): void;
   /** a key pressed or let go, by its name in small letters ("return", "escape", "up", "a", "f1", "space"); not while a line is typed in the chat */
   on(event: "key", handler: (event: { key: string; down: boolean; repeat: boolean }) => void): void;
   /** a mouse button pressed or let go, while the script has the keyboard and the mouse (`focus`) */
@@ -35,7 +55,7 @@ interface Sao {
    */
   send(name: string, data?: unknown): boolean;
   /** how wide the text would be */
-  measure(text: string, size?: number, bold?: boolean): number;
+  measure(text: string, size?: number, bold?: boolean | { font: SaoFont }): number;
   /** the server's clock in milliseconds, the one the gamemode's times are on; -1 while unknown */
   time(): number;
   /** a line in the game's log */
@@ -49,6 +69,8 @@ interface Sao {
   readonly player: {
     x: number; y: number; z: number; heading: number; speed: number;
     inVehicle: boolean; health: number; armour: number;
+    /** the vehicle it drives: its health as the game has it (1000 new, burning under 250) and its model; -1 on foot */
+    vehicleHealth: number; vehicleModel: number;
   };
 }
 

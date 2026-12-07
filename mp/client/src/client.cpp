@@ -1459,9 +1459,16 @@ void MpClientFrame(void)
         int32_t kind = 0;
         size_t length = 0;
         while (mp_core_client_poll_script(client, &kind, name, sizeof(name), data, sizeof(data), &length)) {
-            if (kind == 0)
+            if (kind == 0) {
                 MpScriptReset();
-            else if (kind == 1)
+                MpUiImagesClear();
+            } else if (kind == 1 && length >= 8 && memcmp(data, "SAOI", 4) == 0) {
+                // an image, not a script: its width and height, then its pixels
+                const unsigned char *bytes = (const unsigned char *)data;
+                int width = bytes[4] | bytes[5] << 8, height = bytes[6] | bytes[7] << 8;
+                if ((size_t)width * height * 4 + 8 == length)
+                    MpUiImage(name, bytes + 8, width, height);
+            } else if (kind == 1)
                 MpScriptLoad(name, data, length);
             else
                 MpScriptTell(name, data, length);
@@ -1475,6 +1482,7 @@ void MpClientFrame(void)
             MpScriptSetPlayer(own.position, own.velocity, own.heading, (own.flags & MP_STATE_VEHICLE) != 0,
                               own.health, own.armour);
         MpScriptSetClock((double)mp_core_client_server_time_ms(client));
+        MpGameScriptEffects();
     }
     // the local player's health and weapon, said when they change
     static int saidHealth = -1, saidWeapon = -1;

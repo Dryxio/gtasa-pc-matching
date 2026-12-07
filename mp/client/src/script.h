@@ -21,6 +21,16 @@ void MpScriptTell(const char *name, const char *json, size_t length);
 void MpScriptSetPlayer(const float *position, const float *velocity, float heading, int inVehicle, int health,
                        int armour);
 void MpScriptSetClock(double serverMs);
+// The vehicle this game's player drives, for sao.player.vehicleHealth and vehicleModel: -1 for both on foot.
+void MpScriptSetVehicle(float health, int model);
+// What the scripts ask of the game, which the bridge does: 1 while they want the game's own counters hidden
+// (sao.hud(false)); the next of the game's sounds to play (1 a countdown's beep, 2 its GO; 0 when none); the game's
+// next text to show in the game's own way and for how long (kind 0 its big text in the middle, 1 a subtitle, 2 its
+// help box; 1, or 0 when there is none); 1 while they want its radar hidden.
+int MpScriptHudOff(void);
+int MpScriptRadarOff(void);
+int MpScriptTakeSound(void);
+int MpScriptTakeText(int *kind, char *text, size_t size, int *ms);
 // What the player does, for the scripts' "key" ({key, down, repeat}), "click" ({x, y, button, down}), "wheel" (notches)
 // and "text" (what was typed) handlers; where the mouse is, for sao.mouse.
 void MpScriptKey(const char *key, int down, int repeat);

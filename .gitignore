@@ -14,3 +14,7 @@ deps
 # build outputs
 build/
 __pycache__/
+
+# BUST's own artwork (its logo): the gamemode draws it when it is there, and it isn't the repository's to give
+mp/gamemodes/bust/assets/
+.DS_Store

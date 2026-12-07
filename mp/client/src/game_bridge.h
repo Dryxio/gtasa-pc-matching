@@ -67,6 +67,9 @@ void MpGameSetWorld(uint8_t hour, uint8_t minute, uint8_t weather);
 void MpGameLocalSkin(uint16_t model);
 void MpGameRemoteSkin(int handle, uint16_t model);
 // Draws the interface (ui.h) over the frame: called by the game where it draws its own (Core/main.cpp).
+// What the gamemode's display scripts ask of the game, done now: its own counters hidden or shown, its sounds, its
+// big text; and what they read of the vehicle the player drives.
+void MpGameScriptEffects(void);
 void MpGameDrawUi(void);
 // How far it is, on the ground, from state's position: what the correction has left to close. Returns 0 if the
 // game no longer has it, or while it's in a vehicle or getting in or out of one.

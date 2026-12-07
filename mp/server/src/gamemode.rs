@@ -70,6 +70,30 @@ pub const EVENTS: [&str; 10] = [
     "state",
 ];
 
+/// The bytes a base64 text stands for, or nothing if it isn't base64.
+fn base64(text: &str) -> Option<Vec<u8>> {
+    let mut bytes = Vec::with_capacity(text.len() / 4 * 3);
+    let (mut held, mut bits) = (0u32, 0);
+    for letter in text.bytes() {
+        let value = match letter {
+            b'A'..=b'Z' => letter - b'A',
+            b'a'..=b'z' => letter - b'a' + 26,
+            b'0'..=b'9' => letter - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            _ => return None,
+        };
+        held = held << 6 | value as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            bytes.push((held >> bits) as u8);
+        }
+    }
+    Some(bytes)
+}
+
 /// The most calls taken from the gamemode in one tick: the rest wait for the next.
 const CALLS_A_TICK: usize = 2000;
 /// The gamemode is told where the players are every this many ticks (10 times a second).
@@ -633,7 +657,14 @@ impl Server {
             }
             "script" => {
                 let name = text(call, "name")?;
-                let source = text(call, "source")?.as_bytes();
+                // an image's bytes come as base64 (`base64: true`): JSON has no bytes
+                let decoded;
+                let source = if call.get("base64").and_then(Value::as_bool) == Some(true) {
+                    decoded = base64(text(call, "source")?).ok_or("`source` isn't base64")?;
+                    &decoded[..]
+                } else {
+                    text(call, "source")?.as_bytes()
+                };
                 if name.is_empty() || name.len() > 60 {
                     return Err("a script's `name` is 1 to 60 letters".into());
                 }

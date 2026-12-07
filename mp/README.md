@@ -238,19 +238,40 @@ server.command("heal", (player) => { player.setHealth(100); return "healed"; }, 
   and a **mark** shown to it alone (`mark`: the game's own checkpoint, and its blip on the map).
 - **The API is described once**, in `mp/schema/api.json`; `node mp/sdk/tools/generate.mjs` writes the types the kit
   is built on (`mp/sdk/src/protocol.ts`), and a test holds the server to the same list.
-- **BUST's chase** (`mp/gamemodes/bust/chase.ts`, protocol 21): `/duel <player>`, `/accept`, `/decline`, `/forfeit`.
-  One against one in a world of their own, emptied of the game's people and cars: the two get the same car drawn
-  from ten (their colours differ), the fugitive 15 m ahead, a countdown of five seconds ended at the same moment of
-  the server's clock for both, then 3 min 30. The server decides, ten times a second, from what it knows of the two:
-  the fugitive wins by being 300 m away for 5 s (lost under 285 m); the chaser wins by the clock, or by the fugitive
-  under 5 km/h within 8 m of it for 4 s (lost over 11 m or moving); a car loses with its engine burning (health
-  250 or less), in the water, rolled over, or without its driver; a forfeit and a leave lose at once. The first
-  end is the result. Its screen (`chase-hud.ts`): the role, the clock, the gauges only while they fill, the
-  result. For it a gamemode now knows each driven vehicle's health, its being upright, its speed and its being in
-  the water (`player.car`), and `player.mount` takes the car's two colours. Known gaps: no queue, no rematch, no
-  rating yet; the round starts where the time trials start until the chase has places of its own; everything in
-  `rules` is a first guess to be tuned by playing; the arrest and escape gauges were measured in the server's log,
-  not looked at on the screen; a player asked while in a time trial is taken out of it by accepting.
+- **BUST's chase** (`mp/gamemodes/bust/chase.ts`, protocol 21): `/queue` (looks for an opponent, or stops),
+  `/duel <player>`, `/accept`, `/decline`, `/forfeit`, and F6 on the result for a rematch with the roles the other
+  way. One against one in a world of their own, emptied of the game's people and cars: the two get the same car
+  drawn from BUST's ten (some more often; their colours differ), at one of BUST's eleven starts, the fugitive ahead,
+  a countdown of five seconds ended at the same moment of the server's clock for both, then 3 min 30. The server
+  decides, ten times a second, from what it knows of the two: the fugitive wins by being 300 m away for 5 s (lost
+  under 285 m); the chaser wins by the clock, or by the fugitive under 5 km/h within 8 m of it for 4 s (lost over
+  11 m or moving); a car loses with its engine burning (health 250 or less), in the water, on its roof (0.15 s for
+  the fugitive, 2 s for the chaser), or without its driver; a forfeit and a leave lose at once. The first end is the
+  result, shown 15 s. The rules, cars and starts are those of BUST's MTA server (its config.lua). For it a gamemode
+  knows each driven vehicle's health, its being upright, its speed and its being in the water (`player.car`), and
+  `player.mount` takes the car's two colours. Known gaps: no rating and no accounts yet (a name's games, wins and
+  losses are kept while the server runs); the queue takes the two who waited longest, whoever they are; the
+  chaser's car isn't made a little faster as on BUST's server; no camera on the result; the arrest and escape
+  gauges were measured in the server's log, not looked at on the screen; a player asked while in a time trial is
+  taken out of it by accepting.
+- **BUST's screen** (`mp/gamemodes/bust/bust-hud.ts`): drawn as BUST's MTA server draws it (its client/hud.lua: the
+  same places, sizes and colours on a 640 by 448 screen scaled up), in the game's own fonts: the logo, the player's
+  card and the search for an opponent, and in a chase the opponent, the clock, the car's condition, the gauge, the
+  game's own race countdown and the result with the rematch. BUST's artwork (the logo, the Discord tile) isn't in
+  the repository: the screen is drawn without it unless `mp/gamemodes/bust/assets/logo.png` and `discord-icon.png`
+  are there. Known gaps: the letters' sizes against MTA's fonts are matched by eye; the game's fonts have no `#`
+  and no middle dot; the time trial's screens are still the earlier ones.
+- **The game's own interface for a gamemode** (display scripts, `mp/sdk/src/display.d.ts`): `sao.text` writes in
+  the game's fonts with `font` ("bankgothic", "pricedown", "subtitles", "gothic") and a black edge with `outline`,
+  and `sao.measure` measures them; `sao.image` draws an image the gamemode gave (`server.addDisplayImage(name,
+  file, width)`: a PNG, read and made smaller by the SDK, its pixels sent as a display script is, 256 kB at most);
+  `sao.hud(false)` hides the game's own counters (health, weapon, money, clock, the names of vehicles), the radar
+  staying, and `sao.radar(false)` the radar; `sao.bigText` shows the game's big text in the middle (a race's 3, 2,
+  1, GO), `sao.subtitle` its line at the bottom, `sao.helpText` its help box; `sao.sound("countdown" | "go")` plays
+  its race beeps; `sao.player.vehicleHealth` and `vehicleModel` are the car it drives. A script still changes
+  nothing of the game's world. Known gaps: the game's fonts write ASCII only; two sounds only; no part of an image,
+  no rotation, no line, no clipping; `sao.helpText` wasn't seen on the screen yet; the game's other screens (its
+  mission timers and counters, its wanted stars, its money) aren't given yet.
 - **BUST's time trials** (`mp/gamemodes/bust`, `SAO_GAMEMODE=mp/gamemodes/bust/main.ts`): `/trial [course]`,
   `/restart`, `/exit`, `/courses`, `/top`. The four courses of BUST's MTA server with the same ids, checkpoints and
   medal times. The player is alone in a world of its own, given the Sultan on the start line, held for the

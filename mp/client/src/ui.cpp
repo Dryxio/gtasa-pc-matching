@@ -428,6 +428,9 @@ const char *WeaponName(int weapon)
 
 }  // namespace
 
+// the lines in the game's own fonts of the frame being built (ui.h)
+static std::vector<MpUiGameText> gameTexts;
+
 int MpUiStart(const char *folder)
 {
     started = MpTextInit(folder);
@@ -591,6 +594,7 @@ int MpUiTakeSent(char *text, int size)
 const MpUiQuad *MpUiBuild(int width, int height, int *count)
 {
     quads.clear();
+    gameTexts.clear();
     if (started && width > 0 && height > 0) {
         float s = height / 900.0f;
         MpScriptDraw(width, height);  // the gamemode's own, under the chat
@@ -652,4 +656,123 @@ float MpUiDrawText(bool bold, int pixels, const char *text, float x, float y, un
 float MpUiTextWidth(bool bold, int pixels, const char *text)
 {
     return started ? Width(bold ? MP_TEXT_SEMIBOLD : MP_TEXT_REGULAR, pixels, text) : 0.0f;
+}
+
+// ---- the game's own fonts, and the gamemode's images ----
+
+static float (*gameTextWidth)(int font, float size, const char *text);
+
+struct Image {
+    std::string name;
+    std::vector<unsigned char> pixels;
+    int width, height, version;
+};
+static std::vector<Image> images;
+static int imageVersions;
+
+const MpUiGameText *MpUiGameTexts(int *count)
+{
+    *count = (int)gameTexts.size();
+    return gameTexts.empty() ? NULL : &gameTexts[0];
+}
+
+void MpUiSetGameTextWidth(float (*width)(int font, float size, const char *text))
+{
+    gameTextWidth = width;
+}
+
+// What the game's fonts can write of a line: its ASCII, without the `~` its text takes as a command.
+static void GameLine(const char *text, char *line, size_t size)
+{
+    size_t length = 0;
+    for (const unsigned char *in = (const unsigned char *)text; *in != 0 && length + 1 < size;) {
+        int bytes = MpTextCharBytes((const char *)in);
+        line[length++] = bytes > 1 ? '?' : *in == '~' || *in < 32 ? ' ' : (char)*in;
+        in += bytes;
+    }
+    line[length] = 0;
+}
+
+float MpUiGameTextWidth(int font, float size, const char *text)
+{
+    if (gameTextWidth == NULL || font < 0 || font > MP_UI_FONT_TITLE)
+        return 0.0f;
+    char line[160];
+    GameLine(text, line, sizeof(line));
+    return gameTextWidth(font, size, line);
+}
+
+float MpUiDrawGameText(int font, float size, const char *text, float x, float y, unsigned colour, int outline)
+{
+    if (!started || font < 0 || font > MP_UI_FONT_TITLE)
+        return 0.0f;
+    MpUiGameText line = {x, y, size, font, outline < 0 ? 0 : outline > 4 ? 4 : outline,
+                         (unsigned char)(colour >> 24), (unsigned char)(colour >> 16), (unsigned char)(colour >> 8),
+                         (unsigned char)colour, {0}};
+    GameLine(text, line.text, sizeof(line.text));
+    // how wide it is with the spaces at its end, which the game doesn't write (nor a line that ends with one)
+    float width = gameTextWidth != NULL ? gameTextWidth(font, size, line.text) : 0.0f;
+    for (size_t length = strlen(line.text); length > 0 && line.text[length - 1] == ' '; length--)
+        line.text[length - 1] = 0;
+    if (line.text[0] == 0)
+        return width;
+    MpUiQuad quad = {x, y, x, y, (float)gameTexts.size(), 0.0f, 0.0f, 0.0f, MP_UI_PAGE_GAME_TEXT, 0, 0, 0, 0};
+    gameTexts.push_back(line);
+    quads.push_back(quad);
+    return width;
+}
+
+void MpUiImage(const char *name, const unsigned char *rgba, int width, int height)
+{
+    if (width < 1 || height < 1 || width > 2048 || height > 2048)
+        return;
+    size_t found = 0;
+    while (found < images.size() && images[found].name != name)
+        found++;
+    if (found == images.size()) {
+        if (images.size() >= MP_UI_MAX_IMAGES)
+            return;
+        images.push_back(Image());
+        images[found].name = name;
+    }
+    images[found].pixels.assign(rgba, rgba + (size_t)width * height * 4);
+    images[found].width = width;
+    images[found].height = height;
+    images[found].version = ++imageVersions;
+}
+
+void MpUiImagesClear(void)
+{
+    images.clear();
+}
+
+int MpUiImages(void)
+{
+    return (int)images.size();
+}
+
+const unsigned char *MpUiImagePixels(int index, int *width, int *height, int *version)
+{
+    if (index < 0 || index >= (int)images.size())
+        return NULL;
+    *width = images[index].width;
+    *height = images[index].height;
+    *version = images[index].version;
+    return &images[index].pixels[0];
+}
+
+bool MpUiDrawImage(const char *name, float x0, float y0, float x1, float y1, unsigned colour)
+{
+    if (!started)
+        return false;
+    for (size_t index = 0; index < images.size(); index++) {
+        if (images[index].name != name)
+            continue;
+        MpUiQuad quad = {x0, y0, x1, y1, 0.0f, 0.0f, 1.0f, 1.0f, MP_UI_PAGE_IMAGE + (int)index,
+                         (unsigned char)(colour >> 24), (unsigned char)(colour >> 16), (unsigned char)(colour >> 8),
+                         (unsigned char)colour};
+        quads.push_back(quad);
+        return true;
+    }
+    return false;
 }

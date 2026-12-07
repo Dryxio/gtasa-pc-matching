@@ -3,6 +3,11 @@
 #include "game_bridge.h"
 #include "mp_client.h"
 #include "ui.h"
+#include "script.h"
+#include "Renderer/font.h"
+#include "Text/messages.h"
+#include "Audio/AudioEngine.h"
+#include "Audio/PC/GameAudioEvents.h"
 
 #include "Animation/CutsceneMgr.h"
 #include "Animation/RpAnimBlend.h"
@@ -774,6 +779,9 @@ bool MpGameWorldIsServers()
     return true;
 }
 
+// the help box a display script asked for (MpGameScriptEffects), which the game keeps a pointer to
+static char scriptHelp[200];
+
 void MpGameSetOnline(int connected)
 {
     // Crimes and the police are the server's to decide, and it has none yet. Said again whenever the story's script
@@ -782,7 +790,8 @@ void MpGameSetOnline(int connected)
         CWanted::SetMaximumWantedLevel(0);
     // What the story tells its player isn't for a server. (The story's script still runs under it: that goes when
     // gamemodes come.)
-    if (connected && CHud::m_HelpMessage[0] != '\0')
+    // (a help box the gamemode's display script asked for stays)
+    if (connected && CHud::m_HelpMessage[0] != '\0' && strcmp((const char *)CHud::m_HelpMessage, scriptHelp) != 0)
         CHud::SetHelpMessage(NULL, true, false, false);
     online = connected != 0;
 }
@@ -3327,10 +3336,139 @@ static RwRaster *UiPage(int page)
     return uiPages[page];
 }
 
+// An image a gamemode sent, as a texture of the game's, made again when its pixels changed.
+static RwRaster *uiImages[MP_UI_MAX_IMAGES];
+static int uiImageVersions[MP_UI_MAX_IMAGES];
+
+static RwRaster *UiImage(int index)
+{
+    int width = 0, height = 0, version = 0;
+    const unsigned char *from = MpUiImagePixels(index, &width, &height, &version);
+    if (from == NULL || index >= MP_UI_MAX_IMAGES)
+        return NULL;
+    if (uiImages[index] != NULL && uiImageVersions[index] == version)
+        return uiImages[index];
+    if (uiImages[index] != NULL)
+        RwRasterDestroy(uiImages[index]);
+    uiImages[index] = RwRasterCreate(width, height, 32, rwRASTERTYPETEXTURE | rwRASTERFORMAT8888);
+    uiImageVersions[index] = version;
+    if (uiImages[index] == NULL)
+        return NULL;
+    RwUInt8 *to = RwRasterLock(uiImages[index], 0, rwRASTERLOCKWRITE | rwRASTERLOCKNOFETCH);
+    if (to != NULL) {
+        int stride = RwRasterGetStride(uiImages[index]);
+        for (int y = 0; y < height; y++) {
+            const unsigned char *in = from + (size_t)y * width * 4;
+            RwUInt8 *out = to + (size_t)y * stride;
+            for (int x = 0; x < width; x++, in += 4, out += 4) {
+                out[0] = in[2];
+                out[1] = in[1];
+                out[2] = in[0];
+                out[3] = in[3];
+            }
+        }
+        RwRasterUnlock(uiImages[index]);
+    }
+    return uiImages[index];
+}
+
+// The game's own font set up for a line of the interface's: `size` is the height of a letter's cell in pixels.
+static void UiGameFont(int font, float size)
+{
+    CFont::SetProportional(true);
+    CFont::SetBackground(false, false);
+    CFont::SetFontStyle((uint8)font);
+    CFont::SetScale(size / 32.0f, size / 16.0f);
+    CFont::SetOrientation(FO_LEFT);
+    CFont::SetJustify(false);
+    CFont::SetWrapx(RsGlobal.screenWidth * 4.0f);
+    CFont::SetDropShadowPosition(0);
+}
+
+static float UiGameTextWidth(int font, float size, const char *text)
+{
+    UiGameFont(font, size);
+    return CFont::GetStringWidth((char *)text, true, false);
+}
+
+static void UiStates()
+{
+    RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)FALSE);
+    RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)FALSE);
+    RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)TRUE);
+    RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDSRCALPHA);
+    RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDINVSRCALPHA);
+    RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void *)rwFILTERLINEAR);
+    RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS, (void *)rwTEXTUREADDRESSCLAMP);
+    RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void *)FALSE);
+}
+
+// A line of the interface's written by the game, now: over what was drawn before it, under what comes after.
+static void UiGameText(const MpUiGameText &line)
+{
+    static char text[sizeof(line.text)];  // the game takes a text it may write in
+    memcpy(text, line.text, sizeof(text));
+    UiGameFont(line.font, line.size);
+    CFont::SetEdge((int8)line.outline);
+    CFont::SetDropColor(CRGBA(0, 0, 0, line.alpha));
+    CFont::SetColor(CRGBA(line.red, line.green, line.blue, line.alpha));
+    CFont::PrintString(line.x, line.y, text);
+    CFont::RenderFontBuffer();
+    CFont::SetEdge(0);
+    UiStates();
+}
+
+void MpGameScriptEffects(void)
+{
+    // the game's own counters, hidden while a script says so (the game's scripts' own switch; the radar stays)
+    static bool hidden;
+    bool hide = MpScriptHudOff() != 0;
+    if (hide != hidden) {
+        CTheScripts::bDisplayHud = !hide;
+        hidden = hide;
+    }
+    for (int sound = MpScriptTakeSound(); sound != 0; sound = MpScriptTakeSound())
+        AudioEngine.ReportFrontendAudioEvent(sound == 1 ? AUDIO_EVENT_FRONTEND_RACE_321 : AUDIO_EVENT_FRONTEND_RACE_GO,
+                                             0.0f, 1.0f);
+    static bool noRadar;
+    bool radarOff = MpScriptRadarOff() != 0;
+    if (radarOff != noRadar) {
+        CHud::bScriptDontDisplayRadar = radarOff;
+        noRadar = radarOff;
+    }
+    // the game keeps the texts it is given: each kind's stays here while shown
+    static char shown[2][200];
+    char asked[200];
+    int kind = 0, ms = 0;
+    while (MpScriptTakeText(&kind, asked, sizeof(asked), &ms)) {
+        if (kind < 0 || kind > 2)
+            continue;
+        char *text = kind == 2 ? scriptHelp : shown[kind];
+        size_t length = 0;
+        for (const char *in = asked; *in != 0 && length + 1 < sizeof(scriptHelp); in++)
+            text[length++] = *in == '~' || (unsigned char)*in < 32 || (unsigned char)*in > 126 ? ' ' : *in;
+        text[length] = 0;
+        if (kind == 0) {
+            CMessages::ClearThisBigPrintNow(BIG_MESSAGE_4);
+            if (text[0] != 0)
+                CMessages::AddBigMessage(text, (UInt32)ms, BIG_MESSAGE_4);
+        } else if (kind == 1) {
+            CMessages::ClearSmallMessagesOnly();
+            if (text[0] != 0)
+                CMessages::AddMessageJumpQ(text, (UInt32)ms, 0, false);
+        } else
+            CHud::SetHelpMessage(text[0] != 0 ? text : NULL, true, false, false);
+    }
+    CVehicle *vehicle = FindPlayerVehicle();
+    MpScriptSetVehicle(vehicle != NULL ? vehicle->m_nHealth : -1.0f, vehicle != NULL ? vehicle->GetModelIndex() : -1);
+}
+
 static void UiFlush()
 {
     if (uiBatched > 0) {
-        RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void *)(uiBatchPage < 0 ? NULL : UiPage(uiBatchPage)));
+        RwRaster *raster = uiBatchPage >= MP_UI_PAGE_IMAGE ? UiImage(uiBatchPage - MP_UI_PAGE_IMAGE)
+                           : uiBatchPage < 0 ? NULL : UiPage(uiBatchPage);
+        RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void *)raster);
         RwIm2DRenderIndexedPrimitive_BUGFIX(rwPRIMTYPETRILIST, uiVertices, uiBatched * 4, uiIndices, uiBatched * 6);
     }
     uiBatched = 0;
@@ -3369,23 +3507,25 @@ void MpGameDrawUi()
         MpUiTag(remoteIds[slot], remoteNames[slot], screen.x, screen.y, distance);
     }
 
+    MpUiSetGameTextWidth(UiGameTextWidth);
     int count = 0;
     const MpUiQuad *quads = MpUiBuild(RsGlobal.screenWidth, RsGlobal.screenHeight, &count);
     if (count == 0)
         return;
     for (int page = 0; page < MpUiPages(); page++)  // before the first draw, which may be of a page filled since
         UiPage(page);
-    RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)FALSE);
-    RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)FALSE);
-    RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)TRUE);
-    RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDSRCALPHA);
-    RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDINVSRCALPHA);
-    RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void *)rwFILTERLINEAR);
-    RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS, (void *)rwTEXTUREADDRESSCLAMP);
-    RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void *)FALSE);
+    UiStates();
+    int lines = 0;
+    const MpUiGameText *texts = MpUiGameTexts(&lines);
     float z = CSprite2d::NearScreenZ, w = CSprite2d::RecipNearClip;
     for (int i = 0; i < count; i++) {
         const MpUiQuad &quad = quads[i];
+        if (quad.page == MP_UI_PAGE_GAME_TEXT) {
+            UiFlush();
+            if ((int)quad.u0 < lines)
+                UiGameText(texts[(int)quad.u0]);
+            continue;
+        }
         if (uiBatched == MP_UI_BATCH || (uiBatched > 0 && quad.page != uiBatchPage))
             UiFlush();
         uiBatchPage = quad.page;
