@@ -10,6 +10,7 @@ import { courses } from "./courses.ts";
 import type { Course } from "./courses.ts";
 import { storage } from "./storage.ts";
 import type { Run } from "./storage.ts";
+import { actions, enterLobby, leaveLobby } from "./lobby.ts";
 
 interface Session {
   course: Course;
@@ -129,8 +130,6 @@ async function start(player: Player, session: Session) {
   session.target = targetOf(course, player);
   player.unwatch();
   await player.setWorld(worldOf(player));
-  // the course is the player's alone: nobody of the game's own walks or drives on it
-  await player.setPopulation({ peds: false, vehicles: false });
   await player.mount(course.model, course.start, course.heading);
   await player.hold();
   // at the wheel until the trial is left: the key that gets out does nothing
@@ -167,6 +166,7 @@ function begin(player: Player, course: Course) {
       from: [...player.position] as Vec3,
     };
     sessions.set(player.id, session);
+    leaveLobby(player);
   }
   session.course = course;
   const best = storage.best(course.id, course.version, player.name);
@@ -189,9 +189,8 @@ export async function leave(player: Player, putBack = true) {
   await player.release();
   await player.dismount();
   await player.setWorld(0);
-  await player.setPopulation({ peds: true, vehicles: true });
-  await player.setControls({});
   if (putBack && player.alive) await player.place(session.from);
+  await enterLobby(player);
   return true;
 }
 
@@ -310,6 +309,10 @@ server.onSignal("trial:exit", (player) => {
 server.onSignal("menu:ask", (player) => {
   if (!refused(player)) showMenu(player);
 });
+// the lobby's host of the trials opens the same menu
+actions.trial = (player) => {
+  if (!refused(player)) showMenu(player);
+};
 // what the menu says is a player's word: the course has to be one of ours, and the player alive, as for /trial
 server.onSignal("trial:pick", (player, data) => {
   const course = courses.find((course) => course.id === data?.course);

@@ -451,7 +451,7 @@
       }
     },
     "setControls": {
-      "doc": "What a player can do: get out of the vehicle it is in (exitVehicle), get into one (enterVehicle). Both true unless said; each call says them all anew. Its game no longer takes the key; a modified game could still do it, which the gamemode sees in the player's state (its vehicle).",
+      "doc": "What a player can do: get out of the vehicle it is in (exitVehicle), get into one (enterVehicle), fire, hit or throw, from a vehicle too (fire: the server refuses its hits as well), aim a weapon (aim), take another weapon in hand (switchWeapon). All true unless said; each call says them all anew. Its game no longer takes the key; a modified game could still do it, which the gamemode sees in the player's state (its vehicle).",
       "fields": {
         "player": {
           "type": "player"
@@ -460,6 +460,52 @@
           "type": "bool?"
         },
         "enterVehicle": {
+          "type": "bool?"
+        },
+        "fire": {
+          "type": "bool?"
+        },
+        "aim": {
+          "type": "bool?"
+        },
+        "switchWeapon": {
+          "type": "bool?"
+        }
+      }
+    },
+    "setCollisions": {
+      "doc": "What a player bumps into: the other players on foot when it is on foot too (players), the other players' vehicles, and they its own (vehicles). Both true unless said; each call says them all anew. Two players go through each other when either of the two has it off, and every game is told, so that all of them have the two the same way. The world, the game's own people and traffic, and vehicles nobody drives are always solid.",
+      "fields": {
+        "player": {
+          "type": "player"
+        },
+        "players": {
+          "type": "bool?"
+        },
+        "vehicles": {
+          "type": "bool?"
+        }
+      }
+    },
+    "actor": {
+      "doc": "Shows the player, and nobody else, somebody of the gamemode's standing there, by a number of the gamemode's (0 to 255): a ped of that model that doesn't move, isn't hurt and isn't synchronised. Players go through it unless solid. No model takes it away.",
+      "fields": {
+        "player": {
+          "type": "player"
+        },
+        "id": {
+          "type": "int"
+        },
+        "model": {
+          "type": "int?"
+        },
+        "position": {
+          "type": "position?"
+        },
+        "heading": {
+          "type": "number?"
+        },
+        "solid": {
           "type": "bool?"
         }
       }

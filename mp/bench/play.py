@@ -23,7 +23,8 @@ def main():
     run = tempfile.mkdtemp(prefix="sao-play-")
     server = subprocess.Popen(
         [os.path.join(root, "mp", "target", "release", "sao-server"), address],
-        env=dict(os.environ, SAO_SPAWN=spawn,
+        # a gamemode of one's own says where its players come in, unless --spawn does
+        env=dict(os.environ, **({} if "SAO_GAMEMODE" in os.environ and "--spawn" not in arguments else {"SAO_SPAWN": spawn}),
                  SAO_GAMEMODE=os.environ.get("SAO_GAMEMODE", os.path.join(root, "mp", "gamemodes", "freeroam", "main.ts"))),
         stdout=open(os.path.join(run, "server.log"), "w"), stderr=subprocess.STDOUT)
     time.sleep(0.3)

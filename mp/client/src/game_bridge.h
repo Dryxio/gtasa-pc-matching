@@ -128,6 +128,15 @@ void MpGameGhost(int id, uint16_t model, const float *position, const float *rot
 void MpGameGhostRemove(int id);
 // What the local player can't do for now (MP_CONTROL_*'s bits): the pad's key for it is emptied.
 void MpGameControls(int off);
+// What a player goes through (MP_COLLISIONS_*'s bits): the local one (slot 0) or a remote one (its handle). Two
+// players' bodies, or vehicles, go through each other when either has the bit.
+void MpGameCollisions(int slot, int off);
+// Somebody of the gamemode's, by its number: a ped of that model standing there, facing heading, that doesn't move
+// and isn't hurt (flags: MP_ACTOR_*'s bits). Model 0 takes it away; -1 as the number, all of them.
+// MpGameActorsFrame makes those whose model has come, once a frame.
+void MpGameActor(int id, uint16_t model, const float *position, float heading, int flags);
+void MpGameActorsFrame(void);
+// (CPhysical's collision loops ask game_bridge.cpp's MpGameNoCollision about the two that touch.)
 // Whether the game makes its own people on foot, and its own traffic and parked cars. The ones it has go when it
 // no longer makes them; the players and the server's vehicles (keep: their handles, count of them) stay.
 // MpGamePopulationFrame keeps it so, once a frame.

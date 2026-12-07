@@ -378,6 +378,11 @@ struct Player {
     /// what it is at because the server said so: the action, and the animation that lasts (its flags, its file's
     /// name and its own)
     pose: (u8, u8, String, String),
+    /// what the gamemode took from it (`proto::controls`' bits), what it goes through (`proto::collisions`' bits)
+    /// and the actors it is shown, by their numbers
+    controls_off: u8,
+    collisions_off: u8,
+    actors: Vec<u8>,
     /// a knife from behind is being played on it: when it dies of it, and whose knife
     stealth: Option<(Instant, u16)>,
     /// where in the list of players its next `Far` starts
@@ -1086,6 +1091,12 @@ impl Server {
                 name: name.clone(),
                 skin: 0,
             });
+            if other.collisions_off != 0 {
+                connection.queue_reliable(&Message::Collisions {
+                    player_id: other.id,
+                    off: other.collisions_off,
+                });
+            }
             if other.pose != (0, 0, String::new(), String::new()) {
                 connection.queue_reliable(&Message::Pose {
                     player_id: other.id,
@@ -1109,6 +1120,9 @@ impl Server {
                 name,
                 skin: 0,
                 last_skin: None,
+                controls_off: 0,
+                collisions_off: 0,
+                actors: Vec::new(),
                 kills: 0,
                 deaths: 0,
                 last_scores: None,
@@ -1682,6 +1696,7 @@ impl Server {
                     } else if !holds || target == player.id {
                         Some(Violation::BadHit)
                     } else if player.awaiting.is_some()
+                        || player.controls_off & sao_core::proto::controls::FIRE != 0
                         || (!player.alive && known.map(|weapon| weapon.kind) != Some(Kind::Blast))
                     {
                         // an honest game's hit can come just after its player died; what it threw while alive

@@ -53,6 +53,7 @@ This folder is not part of the upstream project (Almamu/gtasa-pc-matching). It l
 | `src/Game/Core/main.cpp` | the end of `Render2dStuffAfterFade` | `MpGameDrawUi()`: the chat, the kill feed and the players' names, drawn over the game's own display |
 | `src/Game/Peds/PlayerPed.cpp` | where the player's group of movement animations is chosen | under a server every player walks as its model does, as the game's second player already did |
 | `src/Game/Vehicles/Vehicle.cpp` | the top of `CVehicle::ProcessSirenAndHorn` | `MpGameVehicleHornHook()`: a remote player's vehicle has its horn and siren from its own game, not from the local pad |
+| `src/Game/Core/Physical.cpp` | the three collision loops (`ProcessShiftSectorList`, `ProcessCollisionSectorList`, `ProcessCollisionSectorList_SimpleCar`), in the test of the two that touch | `MpGameNoCollision()`: the gamemode has two players' bodies or vehicles, or one of its actors and somebody, go through each other |
 | `src/Game/Weapons/Weapon.cpp` | the top of `CWeapon::GenerateDamageEvent` | `MpGameDamageHook()`: a bullet or a blow on a remote player, or a remote player's, does nothing here; the local player's is told to the server, with the piece of the body it hit; a remote player's gas or spray on the local player is told as its doing |
 | `src/Game/Vehicles/Vehicle.cpp` | the top of `CVehicle::InflictDamage` | `MpGameVehicleDamageHook()`: a vehicle is damaged by the game that simulates it; the local player's bullet on another game's is told to the server, and a remote player's shown bullet does nothing to this game's |
 | `src/Game/Weapons/Weapon.cpp` | `CWeapon::FireInstantHit` and `CWeapon::DoBulletImpact`, where a bullet bursts a tyre | the same hook, with the wheel |
@@ -262,6 +263,28 @@ server.command("heal", (player) => { player.setHealth(100); return "healed"; }, 
   the repository: the screen is drawn without it unless `mp/gamemodes/bust/assets/logo.png` and `discord-icon.png`
   are there. Known gaps: the letters' sizes against MTA's fonts are matched by eye; the game's fonts have no `#`
   and no middle dot.
+- **What players bump into, and a gamemode's own people** (protocol 23). `player.setCollisions({ players, vehicles })`:
+  whether a player bumps into the other players on foot, and into their vehicles (and they into its own). Two
+  players go through each other when either has it off, and the server tells every game about every player, so
+  that all of them have the two the same way; the world, the game's own people and vehicles nobody drives stay
+  solid. It is the engine's own test of the two that touch that is skipped (`CPhysical`'s collision loops), not a
+  flag on one of them: a player that goes through the others still stands on the ground and is still hit by a
+  bullet. MTA has this per pair and in each game's own script (`setElementCollidableWith`), SA-MP for vehicles only
+  (`DisableRemoteVehicleCollisions`); here one call on the server does both. `player.showActor(id, model, position,
+  heading, { solid })` and `hideActor`: somebody of the gamemode's standing there for that player (SA-MP's actors,
+  MTA's `createPed`): it doesn't move, isn't hurt, isn't synchronised, and players go through it unless `solid`.
+  `player.setControls` also takes `fire`, `aim` and `switchWeapon`, and the server refuses the hits of a player
+  that can't fire. A display script has `sao.project(x, y, z)`: where a place of the world is on the screen.
+  Known gaps: no pair of players set apart from the others (a team that is solid for itself only); an actor has
+  no animation and still turns its head to a noise; a thrown weapon of a player that can't fire isn't refused;
+  a modified game could still push the others (the server doesn't check contacts on foot).
+- **BUST's lobby** (`mp/gamemodes/bust/lobby.ts`, `lobby-hud.ts`): Grove Street as BUST's MTA server has it (its
+  config.lua, lobby.lua, interactions.lua). A player in no trial and no chase is in the lobby: the players there
+  go through each other, nobody fires or aims, the town is empty, and BUST's seven hosts stand at their places with
+  their titles over their heads (seen from 18 m, gold within reach). E by a host: BUST TRIALS opens the courses'
+  menu, 1V1 PURSUIT joins or leaves the queue; the other five (watch live, freeroam, appearance, settings, VIP)
+  say their games aren't on San Andreas Online yet. Known gaps: no standings' panel in the street; the bench
+  walked nobody through a host or a player (they were put in the same place and stayed there).
 - **BUST's time trial screens** (`mp/gamemodes/bust/trial-hud.ts`, `trial-menu.ts`): drawn as BUST's MTA server
   draws them (its trial_race.lua and trial_menu.lua). The menu (F2 or `/trial`): the courses on the left; on the
   right the player's best, the number of competitors, the rival, the ten best, the ghost on or off, the start. In
@@ -317,7 +340,7 @@ server.command("heal", (player) => { player.setHealth(100); return "healed"; }, 
 - **The game's own people and traffic** (protocol 16): `player.setPopulation({ peds, vehicles })`, or
   `server.setPopulation(...)` for everybody and those who join later, says whether a game makes its own people on
   foot, and its own traffic and parked cars. The ones it has go at once; the players and the vehicles the server
-  knows stay. BUST's time trial empties the town for the player on a course. Known gaps: the game's own people
+  knows stay. BUST empties the town for everybody. Known gaps: the game's own people
   and cars are each game's alone (not shared between players, as before); a client that ignores the message only
   keeps obstacles for itself; emergency services, trains and planes of the game's own are not looked at yet.
 - **Display scripts** (protocol 15): a gamemode draws its own screen. `server.addDisplayScript(file)` gives every

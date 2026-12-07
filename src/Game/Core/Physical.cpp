@@ -44,6 +44,12 @@
 #include "General.h"
 #include "ModelIds.h"
 
+#if defined(GTA_MP)
+// mp/client/src/game_bridge.cpp: whether the gamemode has two players' bodies or vehicles, or one of its actors
+// and somebody, go through each other
+bool MpGameNoCollision(CEntity *a, CEntity *b);
+#endif
+
 float HIGHSPEED_ELASTICITY_MULT_COPCAR = 2.0f;
 
 float PHYSICAL_SHIFT_SPEED_DAMP = 0.707f;
@@ -1756,6 +1762,9 @@ bool CPhysical::ProcessShiftSectorList(Int32 x, Int32 y)
 
             if (pEntity != this && pEntity->GetScanCode() != CWorld::GetCurrentScanCode() &&
                 pEntity->GetUsesCollision() && (!GetHasHitWall() || bTreatAsBuilding) &&
+#if defined(GTA_MP)
+                !MpGameNoCollision(this, pEntity) &&  // mp/client: the two go through each other
+#endif
                 pEntity->GetIsTouching(centre, radius))
             {
                 if (pEntity->GetIsTypeBuilding())
@@ -3530,6 +3539,9 @@ bool CPhysical::ProcessCollisionSectorList(Int32 x, Int32 y)
 
             if (pEntity->GetUsesCollision() && pEntity != this &&
                 pEntity->GetScanCode() != CWorld::GetCurrentScanCode() &&
+#if defined(GTA_MP)
+                !MpGameNoCollision(this, pEntity) &&  // mp/client: the two go through each other
+#endif
                 (bIsTouching = pEntity->GetIsTouching(centre, radius)))
             {
                 bSkipTest = false;
@@ -4116,6 +4128,9 @@ bool CPhysical::ProcessCollisionSectorList_SimpleCar(CRepeatSector *pSectorList)
                 bKnockedOverLampPost = true;
 
             if (pEntity != this && !bKnockedOverLampPost && pEntity->GetScanCode() != CWorld::GetCurrentScanCode() &&
+#if defined(GTA_MP)
+                !MpGameNoCollision(this, pEntity) &&  // mp/client: the two go through each other
+#endif
                 pEntity->GetUsesCollision() && pEntity->GetIsTouching(centre, radius))
             {
                 pEntity->SetScanCode(CWorld::GetCurrentScanCode());

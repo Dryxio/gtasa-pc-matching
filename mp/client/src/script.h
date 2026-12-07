@@ -18,6 +18,9 @@ void MpScriptLoad(const char *name, const char *source, size_t length);
 void MpScriptTell(const char *name, const char *json, size_t length);
 // What the scripts may read, each frame: where this game's player is and how it moves, and the server's clock (ms,
 // negative when unknown).
+// What turns a place of the world into one of the screen for sao.project: writes x, y in pixels and the distance
+// from the camera in metres, and says 1, or 0 when the place isn't in front of the camera.
+void MpScriptSetProjector(int (*project)(const float *world, float *screen));
 void MpScriptSetPlayer(const float *position, const float *velocity, float heading, int inVehicle, int health,
                        int armour);
 void MpScriptSetClock(double serverMs);

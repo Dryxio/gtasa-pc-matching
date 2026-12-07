@@ -206,11 +206,29 @@ export interface Calls {
     recording?: string;
     startAt?: number;
   };
-  /** What a player can do: get out of the vehicle it is in (exitVehicle), get into one (enterVehicle). Both true unless said; each call says them all anew. Its game no longer takes the key; a modified game could still do it, which the gamemode sees in the player's state (its vehicle). */
+  /** What a player can do: get out of the vehicle it is in (exitVehicle), get into one (enterVehicle), fire, hit or throw, from a vehicle too (fire: the server refuses its hits as well), aim a weapon (aim), take another weapon in hand (switchWeapon). All true unless said; each call says them all anew. Its game no longer takes the key; a modified game could still do it, which the gamemode sees in the player's state (its vehicle). */
   setControls: {
     player: number;
     exitVehicle?: boolean;
     enterVehicle?: boolean;
+    fire?: boolean;
+    aim?: boolean;
+    switchWeapon?: boolean;
+  };
+  /** What a player bumps into: the other players on foot when it is on foot too (players), the other players' vehicles, and they its own (vehicles). Both true unless said; each call says them all anew. Two players go through each other when either of the two has it off, and every game is told, so that all of them have the two the same way. The world, the game's own people and traffic, and vehicles nobody drives are always solid. */
+  setCollisions: {
+    player: number;
+    players?: boolean;
+    vehicles?: boolean;
+  };
+  /** Shows the player, and nobody else, somebody of the gamemode's standing there, by a number of the gamemode's (0 to 255): a ped of that model that doesn't move, isn't hurt and isn't synchronised. Players go through it unless solid. No model takes it away. */
+  actor: {
+    player: number;
+    id: number;
+    model?: number;
+    position?: [number, number, number];
+    heading?: number;
+    solid?: boolean;
   };
   /** Whether a player's game (everybody's, and that of those who join later, with no player) makes its own people on foot (peds) and its own traffic and parked cars (vehicles): both true unless said. The ones it has go when it no longer makes them. Players, and the vehicles the server knows, are never touched. */
   setPopulation: {

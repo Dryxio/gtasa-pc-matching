@@ -127,6 +127,7 @@ typedef struct MpRemotePlayer {
     MpPose pose;         // what the server last said it is at
     uint16_t has_far;    // 1 when far holds where it is on the map, said not long ago
     float far[2];
+    uint16_t collisions;  // what it goes through: MP_COLLISIONS_*'s bits
 } MpRemotePlayer;
 
 // A player's line of the scores.
@@ -196,7 +197,22 @@ typedef struct MpVehicleEvent {
 
 // What the server decided about players' lives.
 // What a player can't do (MP_PLAYER_CONTROLS).
-enum { MP_CONTROL_EXIT_VEHICLE = 1, MP_CONTROL_ENTER_VEHICLE = 2 };
+enum {
+    MP_CONTROL_EXIT_VEHICLE = 1,
+    MP_CONTROL_ENTER_VEHICLE = 2,
+    MP_CONTROL_FIRE = 4,           // fire, hit, throw, from a vehicle too
+    MP_CONTROL_AIM = 8,
+    MP_CONTROL_SWITCH_WEAPON = 16,
+};
+
+// What a player goes through. Two players' bodies, or vehicles, go through each other when either has the bit.
+enum {
+    MP_COLLISIONS_PLAYERS = 1,   // the other players on foot, when it is on foot too
+    MP_COLLISIONS_VEHICLES = 2,  // the other players' vehicles, and they its own
+};
+
+// An actor's flags (MP_PLAYER_ACTOR).
+enum { MP_ACTOR_SOLID = 1 };
 
 enum {
     MP_PLAYER_SPAWN = 1,   // this game's player is put at position, facing heading, with health, armour and the weapons
@@ -227,6 +243,9 @@ enum {
     // velocity (metres a second), its turn by spin (radians a second). part 1, how the crash left it: at position,
     // turned as rotation (a unit quaternion), moving at velocity and turning at spin
     MP_PLAYER_VEHICLE_CRASH = 13,
+    // somebody of the gamemode's that stands at position, facing heading, for this game alone: part is its number,
+    // model its ped's model (0: taken away), placed its MP_ACTOR_*'s bits
+    MP_PLAYER_ACTOR = 14,
 };
 
 enum {
@@ -324,6 +343,8 @@ void mp_core_client_stealth(MpCoreClient *client, uint16_t victim);
 // What the client's player looks like (a ped's model): asked of the server, and as the server has it.
 void mp_core_client_set_skin(MpCoreClient *client, uint16_t skin);
 uint16_t mp_core_client_own_skin(const MpCoreClient *client);
+// What this client's player goes through, as the server says: MP_COLLISIONS_*'s bits.
+uint8_t mp_core_client_own_collisions(const MpCoreClient *client);
 // The world's clock (the game's hour and minute) and weather, when the server has said them since the last call:
 // 1 and they are written, or 0.
 int32_t mp_core_client_take_world(MpCoreClient *client, uint8_t *hour, uint8_t *minute, uint8_t *weather);

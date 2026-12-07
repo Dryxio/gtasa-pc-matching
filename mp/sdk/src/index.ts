@@ -203,8 +203,34 @@ export class Player {
    * What it can do: get out of the vehicle it is in, get into one (both, unless said; each call says them all).
    * `player.setControls({ exitVehicle: false })` keeps it at the wheel.
    */
-  setControls(controls: { exitVehicle?: boolean; enterVehicle?: boolean }) {
+  setControls(controls: {
+    exitVehicle?: boolean;
+    enterVehicle?: boolean;
+    fire?: boolean;
+    aim?: boolean;
+    switchWeapon?: boolean;
+  }) {
     return call("setControls", { player: this.id, ...controls });
+  }
+  /**
+   * What it bumps into: the other players on foot (`players`), the other players' vehicles and they its own
+   * (`vehicles`); both, unless said, and each call says them all. Two players go through each other when either
+   * has it off, the same way in every game. `player.setCollisions({ players: false })` for a lobby,
+   * `{ vehicles: false }` for a race where nobody is pushed off the road.
+   */
+  setCollisions(collisions: { players?: boolean; vehicles?: boolean }) {
+    return call("setCollisions", { player: this.id, ...collisions });
+  }
+  /**
+   * Shows it, and nobody else, somebody of yours standing there (a ped's model, a heading in radians), by a number
+   * of yours: it doesn't move and isn't hurt; players go through it unless `solid`.
+   */
+  showActor(id: number, model: number, position: Vec3, heading = 0, options: { solid?: boolean } = {}) {
+    return call("actor", { player: this.id, id, model, position, heading, solid: options.solid });
+  }
+  /** Takes an actor away. */
+  hideActor(id: number) {
+    return call("actor", { player: this.id, id });
   }
   /** Metres to another player or to a place. */
   distanceTo(other: Player | Vec3): number {

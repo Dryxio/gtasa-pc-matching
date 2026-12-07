@@ -30,6 +30,8 @@ pub struct MpRemotePlayer {
     /// 1 when `far` holds where it is on the map, said not long ago
     pub has_far: u16,
     pub far: [f32; 2],
+    /// what it goes through (`proto::collisions`' bits)
+    pub collisions: u16,
 }
 
 /// `MpPose` in mp_core.h
@@ -241,6 +243,7 @@ pub unsafe extern "C" fn mp_core_client_remotes(
                     .is_some_and(|(_, when)| when.elapsed() < std::time::Duration::from_secs(20))
                     as u16,
                 far: remote.far.map_or([0.0; 2], |(place, _)| place),
+                collisions: remote.collisions as u16,
             });
         }
     }
@@ -359,6 +362,7 @@ const PLAYER_EVENT_MARK: i32 = 10;
 const PLAYER_EVENT_POPULATION: i32 = 11;
 const PLAYER_EVENT_CONTROLS: i32 = 12;
 const PLAYER_EVENT_VEHICLE_CRASH: i32 = 13;
+const PLAYER_EVENT_ACTOR: i32 = 14;
 const PLAYER_EVENT_PROJECTILE: i32 = 4;
 const PLAYER_EVENT_BLAST: i32 = 5;
 const PLAYER_EVENT_VEHICLE_HIT: i32 = 6;
@@ -567,6 +571,20 @@ pub unsafe extern "C" fn mp_core_client_poll_player_event(
         PlayerEvent::Controls { off } => {
             written.kind = PLAYER_EVENT_CONTROLS;
             written.part = off;
+        }
+        PlayerEvent::Actor {
+            id,
+            model,
+            position,
+            heading,
+            flags,
+        } => {
+            written.kind = PLAYER_EVENT_ACTOR;
+            written.part = id;
+            written.model = model;
+            written.position = position;
+            written.heading = heading;
+            written.placed = flags;
         }
         PlayerEvent::Population { peds, vehicles } => {
             written.kind = PLAYER_EVENT_POPULATION;
@@ -829,6 +847,15 @@ pub unsafe extern "C" fn mp_core_client_set_skin(client: *mut Client, skin: u16)
 #[no_mangle]
 pub unsafe extern "C" fn mp_core_client_own_skin(client: *const Client) -> u16 {
     client.as_ref().map_or(0, |client| client.own_skin())
+}
+
+/// What this client's player goes through, as the server says (`proto::collisions`' bits).
+///
+/// # Safety
+/// As `mp_core_client_free`.
+#[no_mangle]
+pub unsafe extern "C" fn mp_core_client_own_collisions(client: *const Client) -> u8 {
+    client.as_ref().map_or(0, |client| client.own_collisions())
 }
 
 /// The world's clock and weather, when the server has said them since this was last called: 1 and they are

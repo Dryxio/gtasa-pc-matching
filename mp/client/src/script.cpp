@@ -315,6 +315,26 @@ JSValue Radar(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv)
     return JS_UNDEFINED;
 }
 
+// sao.project(x, y, z): where a place of the world is on the screen, {x, y, distance} in pixels and metres from the
+// camera, or null when it is behind the camera or off the screen's depth
+int (*projector)(const float *world, float *screen);
+
+JSValue Project(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv)
+{
+    double place[3] = {0.0, 0.0, 0.0};
+    for (int i = 0; i < 3 && i < argc; i++)
+        JS_ToFloat64(ctx, &place[i], argv[i]);
+    float world[3] = {(float)place[0], (float)place[1], (float)place[2]};
+    float screen[3];
+    if (argc < 3 || projector == NULL || !projector(world, screen))
+        return JS_NULL;
+    JSValue result = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, result, "x", JS_NewFloat64(ctx, screen[0]));
+    JS_SetPropertyStr(ctx, result, "y", JS_NewFloat64(ctx, screen[1]));
+    JS_SetPropertyStr(ctx, result, "distance", JS_NewFloat64(ctx, screen[2]));
+    return result;
+}
+
 // sao.time(): the server's clock in milliseconds, the one the gamemode's times are on; -1 when unknown
 JSValue Time(JSContext *ctx, JSValueConst, int, JSValueConst *)
 {
@@ -443,6 +463,7 @@ void Start()
     JS_SetPropertyStr(context, sao, "helpText", JS_NewCFunction(context, HelpText, "helpText", 1));
     JS_SetPropertyStr(context, sao, "radar", JS_NewCFunction(context, Radar, "radar", 1));
     JS_SetPropertyStr(context, sao, "time", JS_NewCFunction(context, Time, "time", 0));
+    JS_SetPropertyStr(context, sao, "project", JS_NewCFunction(context, Project, "project", 3));
     JS_SetPropertyStr(context, sao, "log", JS_NewCFunction(context, Log, "log", 1));
     JS_SetPropertyStr(context, sao, "focus", JS_NewCFunction(context, Focus, "focus", 1));
     JS_SetPropertyStr(context, sao, "send", JS_NewCFunction(context, Send, "send", 2));
@@ -593,6 +614,11 @@ int MpScriptTakeSent(char *name, size_t nameSize, char *json, size_t jsonSize)
     snprintf(json, jsonSize, "%s", sent.front().second.c_str());
     sent.erase(sent.begin());
     return 1;
+}
+
+void MpScriptSetProjector(int (*project)(const float *world, float *screen))
+{
+    projector = project;
 }
 
 void MpScriptSetPlayer(const float *position, const float *velocity, float heading, int inVehicle, int health,

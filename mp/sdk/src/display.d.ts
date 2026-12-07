@@ -37,6 +37,11 @@ interface Sao {
   helpText(text: string): void;
   /** the game's radar shown or hidden */
   radar(on: boolean): void;
+  /**
+   * where a place of the world is on the screen (pixels) and how far from the camera (metres); null when it is
+   * behind the camera. For a title over somebody, a prompt at a door.
+   */
+  project(x: number, y: number, z: number): { x: number; y: number; distance: number } | null;
   /** a key pressed or let go, by its name in small letters ("return", "escape", "up", "a", "f1", "space"); not while a line is typed in the chat */
   on(event: "key", handler: (event: { key: string; down: boolean; repeat: boolean }) => void): void;
   /** a mouse button pressed or let go, while the script has the keyboard and the mouse (`focus`) */

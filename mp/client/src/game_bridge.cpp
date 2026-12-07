@@ -40,6 +40,7 @@
 #include "Peds/PlayerPed.h"
 #include "Peds/population.h"
 #include "Peds/copped.h"
+#include "Peds/CivilianPed.h"
 #include "Renderer/Sprite.h"
 #include "RwStuff/handy.h"
 #include "Renderer/sprite2d.h"
@@ -3254,6 +3255,7 @@ void MpGameRemoteRemove(int slot)
         ped->GetPedIntelligence()->FlushImmediately(false);
     }
     remoteNames[slot][0] = '\0';
+    MpGameCollisions(slot, 0);
     remoteStage[slot] = STAGE_FOOT;
     remoteVehicle[slot] = -1;
     remoteDead[slot] = false;
@@ -3749,6 +3751,166 @@ void MpGameControls(int off)
     controlsOff = off;
 }
 
+// sao.project's: as the players' names are placed (CSprite::CalcScreenCoors)
+static int ProjectForScripts(const float *world, float *screen)
+{
+    RwV3d place = {world[0], world[1], world[2]};
+    RwV3d on;
+    float scaleX, scaleY;
+    if (!CSprite::CalcScreenCoors(place, &on, &scaleX, &scaleY, true, true))
+        return 0;
+    const CVector &eye = TheCamera.GetPosition();
+    float dx = world[0] - eye.x, dy = world[1] - eye.y, dz = world[2] - eye.z;
+    screen[0] = on.x;
+    screen[1] = on.y;
+    screen[2] = CMaths::Sqrt(dx * dx + dy * dy + dz * dz);
+    return 1;
+}
+
+// What each player goes through, by its slot (the local one's is 0), and how many go through something.
+static uint8_t collisionsOff[WORLD_MAX_PLAYERS];
+static int collisionsOffCount;
+
+void MpGameCollisions(int slot, int off)
+{
+    if (slot < 0 || slot >= WORLD_MAX_PLAYERS || collisionsOff[slot] == (uint8_t)off)
+        return;
+    collisionsOff[slot] = (uint8_t)off;
+    collisionsOffCount = 0;
+    for (int i = 0; i < WORLD_MAX_PLAYERS; i++)
+        collisionsOffCount += collisionsOff[i] != 0;
+}
+
+// The gamemode's actors, by its numbers; `ped` is NULL until the model has come.
+struct Actor {
+    CPed *ped;
+    uint16_t model;
+    CVector position;
+    float heading;
+    bool solid;
+};
+static std::map<int, Actor> actors;
+static int actorsThrough;  // how many are in the world and not solid
+
+static void RemoveActorPed(Actor &actor)
+{
+    if (actor.ped != NULL) {
+        if (!actor.solid)
+            actorsThrough--;
+        CTheScripts::RemoveThisPed(actor.ped);
+        actor.ped = NULL;
+        CStreaming::SetMissionDoesntRequireModel(actor.model);
+    }
+}
+
+void MpGameActor(int id, uint16_t model, const float *position, float heading, int flags)
+{
+    if (id < 0) {
+        for (std::map<int, Actor>::iterator it = actors.begin(); it != actors.end(); ++it)
+            RemoveActorPed(it->second);
+        actors.clear();
+        return;
+    }
+    std::map<int, Actor>::iterator known = actors.find(id);
+    if (known != actors.end()) {
+        RemoveActorPed(known->second);
+        actors.erase(known);
+    }
+    if (model == 0)
+        return;
+    Actor actor = {NULL, model, CVector(position[0], position[1], position[2]), heading,
+                   (flags & MP_ACTOR_SOLID) != 0};
+    actors[id] = actor;
+}
+
+void MpGameActorsFrame(void)
+{
+    MpScriptSetProjector(ProjectForScripts);
+    for (std::map<int, Actor>::iterator it = actors.begin(); it != actors.end(); ++it) {
+        Actor &actor = it->second;
+        if (actor.ped != NULL)
+            continue;
+        if (!CStreaming::HasModelLoaded(actor.model)) {
+            CStreaming::RequestModel(actor.model, STRFLAG_MISSION_REQUIRED);
+            continue;
+        }
+        if (CPools::GetPedPool().GetNoOfFreeSpaces() < 8)
+            continue;
+        // as the script's CREATE_CHAR: a mission's character, which the game's own clearing of its people leaves,
+        // standing still for good; nothing moves it (FREEZE_CHAR_POSITION) and nothing hurts it
+        CPed *ped = new CCivilianPed(PEDTYPE_CIVMALE, actor.model);
+        ped->GetPedIntelligence()->AddTaskDefault(
+            new CTaskSimpleStandStill(SCRIPT_STAND_STILL_FOREVER, true, false, 8.0f), false);
+        ped->SetCharCreatedBy(MISSION_CHAR);
+        ped->m_nPedFlags.bAllowMedicsToReviveMe = false;
+        ped->SetPosition(actor.position);
+        ped->SetHeading(actor.heading);
+        ped->SetCurrentHeading(actor.heading);
+        ped->SetDesiredHeading(actor.heading);
+        CWorld::Add(ped);
+        CPopulation::ms_nTotalMissionPeds++;
+        ped->m_nPhysicalFlags.bCoorsFrozenByScript = true;
+        ped->m_nPhysicalFlags.bNotDamagedByBullets = true;
+        ped->m_nPhysicalFlags.bNotDamagedByFlames = true;
+        ped->m_nPhysicalFlags.bNotDamagedByCollisions = true;
+        ped->m_nPhysicalFlags.bNotDamagedByMelee = true;
+        ped->m_nPhysicalFlags.bIgnoresExplosions = true;
+        actor.ped = ped;
+        if (!actor.solid)
+            actorsThrough++;
+        fprintf(stderr, "mp: actor %d, model %u\n", it->first, (unsigned)actor.model);
+    }
+}
+
+// The player a ped is, or whose vehicle it is (its driver's, or a passenger's with nobody at the wheel): its slot,
+// or -1 for the game's own.
+static int PlayerSlotOf(CEntity *entity, bool *vehicle)
+{
+    CPed *ped = NULL;
+    if (entity->GetIsTypePed()) {
+        ped = (CPed *)entity;
+    } else {
+        CVehicle *car = (CVehicle *)entity;
+        *vehicle = true;
+        ped = car->pDriver;
+        for (int i = 0; (ped == NULL || !ped->IsPlayer()) && i < car->m_nMaxPassengers; i++)
+            ped = car->pPassengers[i];
+    }
+    if (ped == NULL || !ped->IsPlayer())
+        return -1;
+    for (int i = 0; i < WORLD_MAX_PLAYERS; i++)
+        if (CWorld::Players[i].pPed == ped)
+            return i;
+    return -1;
+}
+
+// Called by CPhysical::ProcessCollisionSectorList, ProcessShiftSectorList and ProcessCollisionSectorList_SimpleCar
+// for the two that are about to be tested: whether the gamemode has them go through each other. Asked both ways
+// round, with the same answer.
+bool MpGameNoCollision(CEntity *a, CEntity *b)
+{
+    if (collisionsOffCount == 0 && actorsThrough == 0)
+        return false;
+    if (!(a->GetIsTypePed() || a->GetIsTypeVehicle()) || !(b->GetIsTypePed() || b->GetIsTypeVehicle()))
+        return false;  // the world, and the game's objects, are always solid
+    if (actorsThrough != 0) {
+        for (std::map<int, Actor>::iterator it = actors.begin(); it != actors.end(); ++it)
+            if (!it->second.solid && it->second.ped != NULL && (it->second.ped == a || it->second.ped == b))
+                return true;
+    }
+    if (collisionsOffCount == 0)
+        return false;
+    bool vehicle = false;
+    int first = PlayerSlotOf(a, &vehicle);
+    if (first < 0)
+        return false;
+    int second = PlayerSlotOf(b, &vehicle);
+    if (second < 0 || second == first)
+        return false;
+    int off = collisionsOff[first] | collisionsOff[second];
+    return (off & (vehicle ? MP_COLLISIONS_VEHICLES : MP_COLLISIONS_PLAYERS)) != 0;
+}
+
 // Called by CPad::UpdatePads once the local pad has its frame's state: a script's held values take the place of the
 // keyboard's and the controller's.
 void MpGamePadHook(CControllerState *state)
@@ -3767,6 +3929,17 @@ void MpGamePadHook(CControllerState *state)
         bool inVehicle = ped != NULL && ped->m_nPedFlags.bInVehicle;
         if (controlsOff & (inVehicle ? MP_CONTROL_EXIT_VEHICLE : MP_CONTROL_ENTER_VEHICLE))
             state->ButtonTriangle = 0;
+        // the pad's keys as the game reads them: circle fires (on foot, and a vehicle's weapons, with the left
+        // shoulder), the right shoulder aims on foot, the two triggers take the next and the last weapon on foot
+        if (controlsOff & MP_CONTROL_FIRE) {
+            state->ButtonCircle = 0;
+            if (inVehicle)
+                state->LeftShoulder1 = 0;
+        }
+        if (!inVehicle && (controlsOff & MP_CONTROL_AIM))
+            state->RightShoulder1 = 0;
+        if (!inVehicle && (controlsOff & MP_CONTROL_SWITCH_WEAPON))
+            state->LeftShoulder2 = state->RightShoulder2 = 0;
     }
     if (padPressCross) {
         state->ButtonCross = kButtonDown;

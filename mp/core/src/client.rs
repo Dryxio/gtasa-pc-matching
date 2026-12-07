@@ -35,6 +35,8 @@ pub struct Remote {
     pub name: String,
     /// what it looks like: a ped's model
     pub skin: u16,
+    /// what it goes through (`proto::collisions`' bits)
+    pub collisions: u8,
     /// its last sample and the server's time for it; `None` until one comes
     pub sample: Option<(PlayerState, u32)>,
     /// what the server last said it is at
@@ -140,6 +142,14 @@ pub enum PlayerEvent {
     Hold { on: bool, at: u32 },
     /// what this client's player can't do for now (`proto::controls`' bits)
     Controls { off: u8 },
+    /// somebody of the gamemode's that stands there for this client (`model` 0: taken away; `proto::actor`)
+    Actor {
+        id: u8,
+        model: u16,
+        position: [f32; 3],
+        heading: f32,
+        flags: u8,
+    },
     /// whether this client's game makes its own people and its own traffic
     Population { peds: bool, vehicles: bool },
     /// a mark of the world's for this client (`proto::mark`)
@@ -212,6 +222,7 @@ pub struct Client {
     remotes: BTreeMap<u16, Remote>,
     /// what this client's player looks like, as the server has it
     own_skin: u16,
+    own_collisions: u8,
     own_pose: Pose,
     /// the world's clock and weather as the server last said, until taken
     world: Option<(u8, u8, u8)>,
@@ -264,6 +275,7 @@ impl Client {
             player_id: None,
             remotes: BTreeMap::new(),
             own_skin: 0,
+            own_collisions: 0,
             own_pose: Pose::default(),
             world: None,
             scores: (0, Vec::new()),
@@ -453,6 +465,11 @@ impl Client {
     /// What this client's player looks like, as the server has it.
     pub fn own_skin(&self) -> u16 {
         self.own_skin
+    }
+
+    /// What this client's player goes through, as the server says (`proto::collisions`' bits).
+    pub fn own_collisions(&self) -> u8 {
+        self.own_collisions
     }
 
     /// The world's clock (hour, minute) and weather, when the server has said them since this was last asked.
@@ -664,6 +681,7 @@ impl Client {
                         id: player_id,
                         name,
                         skin,
+                        collisions: 0,
                         sample: None,
                         pose: Pose::default(),
                         far: None,
@@ -930,6 +948,26 @@ impl Client {
             Message::Controls { off } => {
                 self.player_events.push_back(PlayerEvent::Controls { off })
             }
+            Message::Collisions { player_id, off } => {
+                if self.player_id == Some(player_id) {
+                    self.own_collisions = off;
+                } else if let Some(remote) = self.remotes.get_mut(&player_id) {
+                    remote.collisions = off;
+                }
+            }
+            Message::Actor {
+                id,
+                model,
+                position,
+                heading,
+                flags,
+            } => self.player_events.push_back(PlayerEvent::Actor {
+                id,
+                model,
+                position,
+                heading,
+                flags,
+            }),
             Message::Population { peds, vehicles } => self
                 .player_events
                 .push_back(PlayerEvent::Population { peds, vehicles }),

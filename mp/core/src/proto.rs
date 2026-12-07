@@ -4,7 +4,7 @@
 use crate::wire::{Reader, WireError, WireResult, Writer};
 
 /// Checked in the handshake: a client built from another version of this file is refused.
-pub const PROTOCOL_VERSION: u32 = 22;
+pub const PROTOCOL_VERSION: u32 = 23;
 /// The largest datagram either side sends, which fits any path's MTU.
 pub const MAX_DATAGRAM: usize = 1200;
 /// Server ticks, and the most a client sends its own state, a second.
@@ -853,6 +853,20 @@ pub enum Message {
     /// server to client: what the client's player can't do for now (`controls`' bits): its game doesn't take the
     /// key. A game that does it anyway is the gamemode's to see (the player's state says where it is).
     Controls { off: u8 },
+    /// server to client: what `player_id` (the client's own too) goes through (`collisions`' bits). Two players'
+    /// bodies, or vehicles, go through each other when either has the bit: every game is told of every player, so
+    /// that all of them have the two the same way.
+    Collisions { player_id: u16, off: u8 },
+    /// server to client: somebody of the gamemode's that stands there for this client alone, by a number of the
+    /// gamemode's: a ped of that `model` that doesn't move, isn't hurt and isn't synchronised (`actor`'s bits).
+    /// `model` 0 takes it away.
+    Actor {
+        id: u8,
+        model: u16,
+        position: [f32; 3],
+        heading: f32,
+        flags: u8,
+    },
     /// client to server: something one of the gamemode's display scripts says to the gamemode, by name, with what
     /// it says (JSON). A player's word, never a fact: the gamemode checks it as it checks a command.
     Signal { name: String, data: Vec<u8> },
@@ -950,6 +964,8 @@ const TYPE_VEHICLE_CRASH: u8 = 48;
 // 49 to 59 are the vehicles' branch's to take
 const TYPE_CONTROLS: u8 = 60;
 const TYPE_GHOST: u8 = 61;
+const TYPE_COLLISIONS: u8 = 62;
+const TYPE_ACTOR: u8 = 63;
 
 /// A frame of a recorded drive: u32 time (ms), 3 f32 place, 4 i16 rotation (a unit quaternion's x, y, z, w by
 /// 32767), little-endian.
@@ -963,6 +979,29 @@ pub mod controls {
     pub const EXIT_VEHICLE: u8 = 1;
     /// get into a vehicle
     pub const ENTER_VEHICLE: u8 = 2;
+    /// fire, hit, throw, from a vehicle too: the server refuses its hits as well
+    pub const FIRE: u8 = 4;
+    /// aim a weapon
+    pub const AIM: u8 = 8;
+    /// take another weapon in hand
+    pub const SWITCH_WEAPON: u8 = 16;
+    pub const ALL: u8 = 31;
+}
+
+/// `Message::Collisions::off`: what a player goes through.
+pub mod collisions {
+    /// the other players on foot, when it is on foot too
+    pub const PLAYERS: u8 = 1;
+    /// the other players' vehicles, and they its own; on foot, the other players' vehicles as well
+    pub const VEHICLES: u8 = 2;
+    pub const ALL: u8 = 3;
+}
+
+/// `Message::Actor::flags`.
+pub mod actor {
+    /// the players bump into it; without, they go through
+    pub const SOLID: u8 = 1;
+    pub const ALL: u8 = 1;
 }
 
 /// The most bytes of a script in one `Message::Script`, and of what a `Message::Tell` says.
@@ -1038,6 +1077,8 @@ impl Message {
             Message::Signal { .. } => TYPE_SIGNAL,
             Message::Controls { .. } => TYPE_CONTROLS,
             Message::Ghost { .. } => TYPE_GHOST,
+            Message::Collisions { .. } => TYPE_COLLISIONS,
+            Message::Actor { .. } => TYPE_ACTOR,
             Message::Scores { .. } => TYPE_SCORES,
         }
     }
@@ -1234,6 +1275,25 @@ impl Message {
                 writer.u32(*at);
             }
             Message::Controls { off } => writer.u8(*off),
+            Message::Collisions { player_id, off } => {
+                writer.u16(*player_id);
+                writer.u8(*off);
+            }
+            Message::Actor {
+                id,
+                model,
+                position,
+                heading,
+                flags,
+            } => {
+                writer.u8(*id);
+                writer.u16(*model);
+                for value in position {
+                    writer.f32(*value);
+                }
+                writer.f32(*heading);
+                writer.u8(*flags);
+            }
             Message::Ghost {
                 id,
                 model,
@@ -1524,7 +1584,39 @@ impl Message {
                     data: reader.bytes(length)?.to_vec(),
                 }
             }
-            TYPE_CONTROLS => Message::Controls { off: reader.u8()? },
+            TYPE_CONTROLS => {
+                let off = reader.u8()?;
+                if off & !controls::ALL != 0 {
+                    return Err(WireError::Invalid);
+                }
+                Message::Controls { off }
+            }
+            TYPE_COLLISIONS => {
+                let player_id = reader.u16()?;
+                let off = reader.u8()?;
+                if off & !collisions::ALL != 0 {
+                    return Err(WireError::Invalid);
+                }
+                Message::Collisions { player_id, off }
+            }
+            TYPE_ACTOR => {
+                let id = reader.u8()?;
+                let model = reader.u16()?;
+                let position = [reader.f32()?, reader.f32()?, reader.f32()?];
+                let heading = reader.f32()?;
+                let flags = reader.u8()?;
+                let finite = position.iter().all(|value| value.is_finite()) && heading.is_finite();
+                if !finite || flags & !actor::ALL != 0 || (model != 0 && !is_ped_model(model)) {
+                    return Err(WireError::Invalid);
+                }
+                Message::Actor {
+                    id,
+                    model,
+                    position,
+                    heading,
+                    flags,
+                }
+            }
             TYPE_GHOST => {
                 let id = reader.u8()?;
                 let model = reader.u16()?;
@@ -1978,6 +2070,17 @@ mod tests {
         round_trip(Message::Population {
             peds: false,
             vehicles: true,
+        });
+        round_trip(Message::Collisions {
+            player_id: 7,
+            off: collisions::PLAYERS,
+        });
+        round_trip(Message::Actor {
+            id: 3,
+            model: 217,
+            position: [2488.0, -1664.25, 13.3],
+            heading: 1.57,
+            flags: actor::SOLID,
         });
         round_trip(Message::Mark {
             id: 2,

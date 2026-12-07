@@ -127,6 +127,7 @@ struct RemoteView {
     int shown = -1;  // its handle in the game, or -1
     int skin = 0;       // what it looks like, as the server says
     int skinShown = 0;  // and as the game shows it
+    int collisions = 0;  // what it goes through (MP_COLLISIONS_*'s bits), as the server says
     MpPose pose = {};   // what the server says it is at
     bool hasFar = false;  // where it is on the map, for one too far to be sent as it moves
     float far[2] = {0.0f, 0.0f};
@@ -962,6 +963,9 @@ void TakePlayerEvents(int playerId)
                 MpGamePopulation(event.placed, event.part, keep.data(), (int)keep.size());
             }
             break;
+        case MP_PLAYER_ACTOR:
+            MpGameActor(event.part, event.model, event.position, event.heading, event.placed);
+            break;
         case MP_PLAYER_MARK:
             fprintf(stderr, "mp: mark %u, kind %u, at (%.1f, %.1f, %.1f)\n", (unsigned)event.part,
                     (unsigned)event.weapon, event.position[0], event.position[1], event.position[2]);
@@ -1276,6 +1280,7 @@ void UpdateRemotes(size_t count, bool haveOwn, const MpPlayerState &own)
         RemoteView &view = views[remote.id];
         view.listed = true;
         view.skin = remote.skin;
+        view.collisions = remote.collisions;
         view.pose = remote.pose;
         view.hasFar = remote.has_far != 0;
         view.far[0] = remote.far[0];
@@ -1695,6 +1700,7 @@ void MpClientFrame(void)
     }
     MpGameHoldFrame();
     MpGamePopulationFrame();
+    MpGameActorsFrame();
     // the gamemode's display scripts: what the server sent of them, and what they may read
     {
         static char data[300 * 1024];
@@ -1837,6 +1843,12 @@ void MpClientFrame(void)
         MpGameLocalSkin((uint16_t)skin);
         fprintf(stderr, "mp: looks like model %d\n", skin);
     }
+    // what they go through, as the server says: the same pairs in every game
+    if (haveOwn)
+        MpGameCollisions(0, mp_core_client_own_collisions(client));
+    for (auto &entry : views)
+        if (entry.second.shown >= 0)
+            MpGameCollisions(entry.second.shown, entry.second.collisions);
     for (auto &entry : views) {
         RemoteView &view = entry.second;
         if (view.shown >= 0 && view.skin != view.skinShown) {
@@ -1922,6 +1934,9 @@ void MpClientStop(void)
     for (auto &entry : ghosts)
         MpGameGhostRemove(entry.first);
     ghosts.clear();
+    const float nowhere[3] = {0.0f, 0.0f, 0.0f};
+    MpGameActor(-1, 0, nowhere, 0.0f, 0);
+    MpGameCollisions(0, 0);
     // the vehicles made here for the world go with the connection; the game's own stay
     for (auto &entry : vehicles) {
         if (entry.second.handle >= 0 && !entry.second.owned)

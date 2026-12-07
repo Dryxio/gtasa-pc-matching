@@ -19,14 +19,14 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use sao_core::proto::{
-    action, clean_chat, controls, is_ped_model, pose_flags, Message, FULL_ARMOUR, FULL_HEALTH,
-    MAX_SCRIPT_PART, MAX_WEATHER, PROTOCOL_VERSION,
+    action, actor as actor_flags, clean_chat, collisions, controls, is_ped_model, pose_flags,
+    Message, FULL_ARMOUR, FULL_HEALTH, MAX_SCRIPT_PART, MAX_WEATHER, PROTOCOL_VERSION,
 };
 
 use crate::{weapon, Server, EVERYBODY};
 
 /// Every call a gamemode can make, as mp/schema/api.json names them (a test holds the two together).
-pub const CALLS: [&str; 27] = [
+pub const CALLS: [&str; 29] = [
     "hello",
     "message",
     "giveWeapon",
@@ -52,6 +52,8 @@ pub const CALLS: [&str; 27] = [
     "tell",
     "setPopulation",
     "setControls",
+    "setCollisions",
+    "actor",
     "record",
     "ghost",
 ];
@@ -458,6 +460,26 @@ impl Server {
                 ));
                 // nor anything the old one took from the players: their keys, their games' own people
                 self.population = (true, true);
+                let mut solid_again = Vec::new();
+                for player in self.players.values_mut() {
+                    player.controls_off = 0;
+                    if std::mem::take(&mut player.collisions_off) != 0 {
+                        solid_again.push(player.id);
+                    }
+                    for id in std::mem::take(&mut player.actors) {
+                        player.connection.queue_reliable(&Message::Actor {
+                            id,
+                            model: 0,
+                            position: [0.0; 3],
+                            heading: 0.0,
+                            flags: 0,
+                        });
+                    }
+                }
+                for player_id in solid_again {
+                    self.outbox
+                        .push((EVERYBODY, Message::Collisions { player_id, off: 0 }));
+                }
                 self.outbox.push((EVERYBODY, Message::Controls { off: 0 }));
                 self.outbox.push((
                     EVERYBODY,
@@ -745,7 +767,72 @@ impl Server {
                 if !allowed("enterVehicle") {
                     off |= controls::ENTER_VEHICLE;
                 }
+                if !allowed("fire") {
+                    off |= controls::FIRE;
+                }
+                if !allowed("aim") {
+                    off |= controls::AIM;
+                }
+                if !allowed("switchWeapon") {
+                    off |= controls::SWITCH_WEAPON;
+                }
+                if let Some(player) = self.player_by_id(id) {
+                    player.controls_off = off;
+                }
                 self.outbox.push((id, Message::Controls { off }));
+            }
+            "setCollisions" => {
+                let id = player(self)?;
+                let solid = |name: &str| call.get(name).and_then(Value::as_bool).unwrap_or(true);
+                let mut off = 0;
+                if !solid("players") {
+                    off |= collisions::PLAYERS;
+                }
+                if !solid("vehicles") {
+                    off |= collisions::VEHICLES;
+                }
+                let changed = self.player_by_id(id).is_some_and(|player| {
+                    std::mem::replace(&mut player.collisions_off, off) != off
+                });
+                if changed {
+                    self.outbox
+                        .push((EVERYBODY, Message::Collisions { player_id: id, off }));
+                }
+            }
+            "actor" => {
+                let id = player(self)?;
+                let actor = whole(call, "id", 0, 255)? as u8;
+                let model = match call.get("model") {
+                    None | Some(Value::Null) => 0,
+                    Some(_) => whole(call, "model", 0, u16::MAX as i64)? as u16,
+                };
+                let (position, heading) = if model == 0 {
+                    ([0.0; 3], 0.0)
+                } else {
+                    if !is_ped_model(model) {
+                        return Err(format!("{model} isn't one of the game's peds"));
+                    }
+                    let heading = match call.get("heading") {
+                        None | Some(Value::Null) => 0.0,
+                        Some(_) => number(call, "heading")? as f32,
+                    };
+                    (place_of(call.get("position"), "position")?, heading)
+                };
+                let solid = call.get("solid").and_then(Value::as_bool).unwrap_or(false);
+                let Some(player) = self.player_by_id(id) else {
+                    return Err("no such player".into());
+                };
+                player.actors.retain(|&shown| shown != actor);
+                if model != 0 {
+                    player.actors.push(actor);
+                }
+                player.connection.queue_reliable(&Message::Actor {
+                    id: actor,
+                    model,
+                    position,
+                    heading,
+                    flags: if solid { actor_flags::SOLID } else { 0 },
+                });
             }
             "setPopulation" => {
                 let to = match call.get("player") {

@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { server } from "../../sdk/src/index.ts";
 import type { Player, Vec3 } from "../../sdk/src/index.ts";
 import { guards, inTrial, leave as leaveTrial } from "./trial.ts";
+import { actions, enterLobby, leaveLobby } from "./lobby.ts";
 
 /** What decides a round. */
 export const rules = {
@@ -160,11 +161,11 @@ async function start(first: Player, second: Player, before?: Duel) {
     invites.delete(player.id);
     duels.set(player.id, duel);
     tellQueue(player);
+    await leaveLobby(player);
   }
   for (const player of [fugitive, chaser]) {
     const mine = player === fugitive ? where.fugitive : where.chaser;
     await player.setWorld(2000 + duel.id);
-    await player.setPopulation({ peds: false, vehicles: false });
     await player.mount(car.model, mine.position, mine.heading, player === fugitive ? FUGITIVE_COLOURS : CHASER_COLOURS);
     await player.hold();
     await player.setControls({ exitVehicle: false, enterVehicle: false });
@@ -236,10 +237,9 @@ async function back(duel: Duel) {
     await player.release();
     await player.dismount();
     await player.setWorld(0);
-    await player.setPopulation({ peds: true, vehicles: true });
-    await player.setControls({});
     const from = duel.from.get(player.id);
     if (from && player.alive) await player.place(from);
+    await enterLobby(player);
   }
 }
 
@@ -367,7 +367,8 @@ server.on("start", () => {
   server.addDisplayScript(new URL("./bust-hud.ts", import.meta.url));
 });
 
-server.command(["queue", "play"], (player) => {
+/** Looks for an opponent, or stops looking; what it says is why not. */
+function toggleQueue(player: Player) {
   if (queue.delete(player.id)) {
     tellQueue(player);
     notice(player, "Search cancelled.");
@@ -379,7 +380,13 @@ server.command(["queue", "play"], (player) => {
   queue.set(player.id, Date.now());
   tellQueue(player);
   notice(player, "Searching for an opponent... /queue again to cancel.", 8000);
-}, "looks for an opponent for a chase, or stops looking");
+}
+server.command(["queue", "play"], toggleQueue, "looks for an opponent for a chase, or stops looking");
+// the lobby's host of the chase does the same
+actions.queue = (player) => {
+  const why = toggleQueue(player);
+  if (why) notice(player, why);
+};
 
 server.command(["duel", "chase"], (player, [name]) => {
   if (!name) return "/duel <player>";
