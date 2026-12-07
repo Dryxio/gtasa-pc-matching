@@ -13,6 +13,7 @@
 #include "Core/General.h"
 #include "Core/Pad.h"
 #include "Core/Pools.h"
+#include "Frontend/Frontend.h"
 #include "Core/Timer.h"
 #include "Core/World.h"
 #include "Core/Wanted.h"
@@ -2585,6 +2586,9 @@ static void UiFlush()
 
 void MpGameDrawUi()
 {
+    // nothing of ours over the game's own menu
+    if (FrontEndMenuManager.m_field5c)
+        return;
     // the names over the players this game shows, where their heads are on the screen now
     MpUiClearTags();
     CPlayerPed *own = CWorld::Players[0].pPed;
@@ -2732,6 +2736,11 @@ extern "C" void MpGamePadHook(CControllerState *state);
 // keyboard's and the controller's.
 void MpGamePadHook(CControllerState *state)
 {
+    // a player typing in the chat isn't playing: nothing held or pressed reaches the game
+    if (MpClientTyping()) {
+        state->Clear();
+        return;
+    }
     for (int i = 0; i < kPadFields; i++)
         if (padHeld[i])
             state->*(padFields[i].field) = padValue[i];

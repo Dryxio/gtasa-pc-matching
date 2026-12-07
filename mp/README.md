@@ -385,7 +385,8 @@ Known gaps, next:
   stances); the server can't yet choose a player's walk apart from its model. The server doesn't keep a player's looks from
   one visit to the next.
 - **The game's pause menu** still stops the game it is opened in (Escape): the others see that player stand
-  still. A game goes on when its window loses the focus, but not when it's minimised.
+  still. It will go: a game with a server never pauses, and the settings get a menu of ours that leaves the world
+  running. A game goes on when its window loses the focus, but not when it's minimised.
 - **The bots** walk a circle at one height, through walls and slopes: fine for load, not for judging movement.
 - The client is only updated while a game is being played, so a long load would time it out; a new game or a
   loaded save while connected isn't handled; no grid yet (the server looks at every pair of players each tick);

@@ -1160,7 +1160,12 @@ void PortWindowGetMouseState(PortMouseState *state)
     state->wheel = wheelSinceRead;
     wheelSinceRead = 0;
     // a window that isn't typed into has no mouse either (a multiplayer game goes on while it's away)
-    if (window != NULL && !(SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS)) {
+#if defined(GTA_MP)
+    bool typing = MpClientTyping() != 0;  // the chat's line: the mouse doesn't turn the camera or fire
+#else
+    bool typing = false;
+#endif
+    if (typing || (window != NULL && !(SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS))) {
         buttons = 0;
         state->dx = state->dy = 0;
         state->wheel = 0;
