@@ -1,10 +1,9 @@
 # Stands by the car while it waits, then beside the runway, halfway down the drive, and watches.
 0.2  warp 1600 -2484 14.0 3.14
-4.5  shot parked
-6.0  shot parked-2
-6.2  warp 1740 -2480 14.0 3.14
-12.2 shot passing
-12.4 shot passing-2
-12.6 shot passing-3
-12.8 shot passing-4
-40.0 quit
+17.0 shot parked
+18.2 warp 1740 -2480 14.0 3.14
+24.2 shot passing
+24.4 shot passing-2
+24.6 shot passing-3
+24.8 shot passing-4
+52.0 quit

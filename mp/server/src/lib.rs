@@ -1,7 +1,12 @@
 //! The dedicated server: it accepts connections, checks what each client says about itself, and sends each client
 //! the players nearest to it within a byte budget (mp/docs/architecture.md, decisions 1, 3 and 6; security.md).
 //!
-//! Phase 2's first form: players on foot, one space, no grid yet (every pair is looked at each tick).
+//! Phase 2's form: players and the vehicles they use, one space, no grid yet (every pair is looked at each tick).
+//!
+//! A vehicle is a thing of the world with an id of the server's. One game simulates it, its owner: the driver's
+//! when it has one, otherwise the last driver's while that player stays near, then the nearest player's. The
+//! server decides who the owner is and who has which seat (the first to ask), and believes a vehicle's place only
+//! from its owner.
 
 use std::collections::HashMap;
 use std::io;
@@ -13,8 +18,10 @@ use sao_core::conn::{peek_data_header, Connection, OpenError, MAX_UNACKED};
 use sao_core::crypto::{derive_session_keys, Cipher, CookieSecret, Direction, KeyPair};
 use sao_core::handshake::{self, Cookie, COOKIE_LIFETIME};
 use sao_core::proto::{
-    clean_name, packet, reject, Message, PlayerState, SnapshotEntry, MAX_DATAGRAM,
-    MAX_SNAPSHOT_ENTRIES, PROTOCOL_VERSION, SNAPSHOT_HEADER_LENGTH, TICK_RATE, TIMEOUT_MS,
+    clean_name, packet, reject, state_flags, Message, PlayerState, SnapshotEntry, VehicleEntry,
+    VehicleState, MAX_DATAGRAM, MAX_SEATS, MAX_SNAPSHOT_ENTRIES, MAX_VEHICLE_ENTRIES,
+    MESSAGE_HEADER_LENGTH, PROTOCOL_VERSION, SNAPSHOT_HEADER_LENGTH, TICK_RATE, TIMEOUT_MS,
+    VEHICLE_MODELS,
 };
 
 #[derive(Clone, Debug)]
@@ -32,6 +39,18 @@ pub struct Config {
     pub snapshot_budget: usize,
     /// distance at which a player's priority is halved
     pub priority_distance: f32,
+    /// the vehicle snapshot bytes a client is sent each tick
+    pub vehicle_budget: usize,
+    /// vehicles further than this from a client aren't sent to it
+    pub vehicle_range: f32,
+    /// the vehicles one player may have made the world's; the oldest empty one goes for a new one
+    pub max_vehicles_per_player: usize,
+    /// how far from a vehicle a player may be to register it or take a seat in it
+    pub seat_distance: f32,
+    /// an empty vehicle's owner keeps it within this distance; further, it goes to the nearest player
+    pub owner_distance: f32,
+    /// the most vehicles a client may register a second
+    pub max_registers_per_second: u32,
 }
 
 impl Default for Config {
@@ -44,6 +63,12 @@ impl Default for Config {
             max_states_per_second: TICK_RATE * 2,
             snapshot_budget: 600,
             priority_distance: 50.0,
+            vehicle_budget: 600,
+            vehicle_range: 300.0,
+            max_vehicles_per_player: 8,
+            seat_distance: 20.0,
+            owner_distance: 200.0,
+            max_registers_per_second: 4,
         }
     }
 }
@@ -63,6 +88,9 @@ pub enum Violation {
     TooManyMessages,
     /// a message only the server sends
     NotAClientMessage,
+    /// a vehicle no game sends: a model that isn't a vehicle's, an orientation that isn't one, a place too far
+    /// from the player that registers it
+    BadVehicle,
 }
 
 #[derive(Default, Clone, Debug)]
@@ -87,6 +115,12 @@ pub struct Stats {
     pub too_fast: u64,
     pub too_many_messages: u64,
     pub not_a_client_message: u64,
+    pub bad_vehicle: u64,
+    pub vehicles_registered: u64,
+    /// seats asked for that were somebody else's, or too far: a race between honest players counts here too
+    pub seats_refused: u64,
+    /// vehicle samples from a game that doesn't simulate the vehicle (any more)
+    pub not_the_owner: u64,
     /// the longest tick, and all of them together
     pub tick_max: Duration,
     pub tick_total: Duration,
@@ -100,6 +134,7 @@ impl Stats {
             + self.too_fast
             + self.too_many_messages
             + self.not_a_client_message
+            + self.bad_vehicle
     }
 
     fn count(&mut self, violation: Violation) {
@@ -110,6 +145,7 @@ impl Stats {
             Violation::TooFast => self.too_fast += 1,
             Violation::TooManyMessages => self.too_many_messages += 1,
             Violation::NotAClientMessage => self.not_a_client_message += 1,
+            Violation::BadVehicle => self.bad_vehicle += 1,
         }
     }
 }
@@ -128,6 +164,35 @@ struct Player {
     /// for each other player's id, the tick it was last sent to this one; 0 for never, which makes a player just
     /// arrived the first to be sent
     last_sent: Vec<u64>,
+    /// for each vehicle's id, the tick it was last sent to this one
+    vehicle_last_sent: HashMap<u32, u64>,
+    /// the seat it holds or is getting into
+    seat: Option<(u32, u8)>,
+    last_refusal: Option<Instant>,
+    registers_this_second: u32,
+}
+
+struct Vehicle {
+    id: u32,
+    model: u16,
+    /// the player whose game simulates it; 0 for nobody's
+    owner: u16,
+    /// the player that made it the world's, for the limit on how many one may
+    registered_by: u16,
+    /// the last sample accepted, the server's clock for it, and when it came
+    state: VehicleState,
+    time_ms: u32,
+    when: Instant,
+    /// the tick its state last changed
+    changed: u64,
+    /// the player in each seat, 0 for none
+    seats: [u16; MAX_SEATS as usize],
+}
+
+impl Vehicle {
+    fn is_empty(&self) -> bool {
+        self.seats.iter().all(|&player| player == 0)
+    }
 }
 
 pub struct Server {
@@ -138,6 +203,10 @@ pub struct Server {
     config: Config,
     players: HashMap<u32, Player>,
     by_key: HashMap<[u8; 32], u32>,
+    vehicles: HashMap<u32, Vehicle>,
+    next_vehicle_id: u32,
+    /// reliable messages for players by id, queued where the players can't be reached and sent after
+    outbox: Vec<(u16, Message)>,
     tick: u64,
     next_tick: Instant,
     pub stats: Stats,
@@ -155,7 +224,7 @@ pub fn check_state(
     if !state.is_finite() {
         return Err(Violation::NotFinite);
     }
-    if !state.commands_are_valid() || !state.vehicle_is_valid() {
+    if !state.commands_are_valid() {
         return Err(Violation::BadCommands);
     }
     let [x, y, z] = state.position;
@@ -175,6 +244,99 @@ pub fn check_state(
     Ok(())
 }
 
+/// What a vehicle's sample has to pass: numbers that are numbers, an orientation that is one, a place in the
+/// world, and no further from the last one than the fastest vehicle goes.
+fn check_vehicle(
+    config: &Config,
+    previous: Option<&Vehicle>,
+    state: &VehicleState,
+    now: Instant,
+) -> Result<(), Violation> {
+    if !state.is_valid() {
+        return Err(Violation::BadVehicle);
+    }
+    let [x, y, z] = state.position;
+    if x.abs() > WORLD_LIMIT_XY
+        || y.abs() > WORLD_LIMIT_XY
+        || !(WORLD_MIN_Z..=WORLD_MAX_Z).contains(&z)
+    {
+        return Err(Violation::OutOfWorld);
+    }
+    if let Some(vehicle) = previous {
+        let seconds = now.duration_since(vehicle.when).as_secs_f32();
+        let allowed = config.max_speed * seconds + config.speed_slack;
+        if distance(&vehicle.state.position, &state.position) > allowed {
+            return Err(Violation::TooFast);
+        }
+    }
+    Ok(())
+}
+
+/// `outbox`'s player for a message to everybody
+const EVERYBODY: u16 = 0;
+
+/// Gives the player the seat its sample says it has or is getting into, if it's free and near, and frees the one
+/// it had. Says whether the sample stands: false when the seat isn't the player's to have. A driver that has sat
+/// down becomes the vehicle's owner at once; one still getting in does at the next tick's settling, as the door it
+/// opens is its game's to move.
+fn take_seat(
+    config: &Config,
+    vehicles: &mut HashMap<u32, Vehicle>,
+    player: &mut Player,
+    state: &PlayerState,
+    outbox: &mut Vec<(u16, Message)>,
+) -> bool {
+    let wanted = state
+        .has_vehicle()
+        .then_some((state.vehicle_id, state.seat));
+    if wanted != player.seat {
+        if let Some((vehicle_id, seat)) = wanted {
+            let Some(vehicle) = vehicles.get(&vehicle_id) else {
+                return false;
+            };
+            // from where the player was, or is: a player on foot sends its own place, one sat the vehicle's
+            let from = player
+                .sample
+                .map_or(state.position, |(own, _, _)| own.position);
+            if vehicle.seats[seat as usize] != 0
+                || distance(&from, &vehicle.state.position) > config.seat_distance
+            {
+                return false;
+            }
+        }
+        if let Some((vehicle_id, seat)) = player.seat.take() {
+            if let Some(vehicle) = vehicles.get_mut(&vehicle_id) {
+                vehicle.seats[seat as usize] = 0;
+            }
+        }
+        if let Some((vehicle_id, seat)) = wanted {
+            if let Some(vehicle) = vehicles.get_mut(&vehicle_id) {
+                vehicle.seats[seat as usize] = player.id;
+            }
+            player.seat = wanted;
+        }
+    }
+    // sat at the wheel: its game simulates the vehicle from now on
+    if let Some((vehicle_id, 0)) = wanted {
+        if state.flags & state_flags::VEHICLE != 0 {
+            if let Some(vehicle) = vehicles.get_mut(&vehicle_id) {
+                if vehicle.owner != player.id {
+                    let message = Message::VehicleOwner {
+                        vehicle_id,
+                        owner: player.id,
+                    };
+                    if vehicle.owner != 0 {
+                        outbox.push((vehicle.owner, message.clone()));
+                    }
+                    player.connection.queue_reliable(&message);
+                    vehicle.owner = player.id;
+                }
+            }
+        }
+    }
+    true
+}
+
 fn distance(a: &[f32; 3], b: &[f32; 3]) -> f32 {
     let (dx, dy, dz) = (a[0] - b[0], a[1] - b[1], a[2] - b[2]);
     (dx * dx + dy * dy + dz * dz).sqrt()
@@ -192,6 +354,9 @@ impl Server {
             config,
             players: HashMap::new(),
             by_key: HashMap::new(),
+            vehicles: HashMap::new(),
+            next_vehicle_id: 1,
+            outbox: Vec::new(),
             tick: 0,
             next_tick: now,
             stats: Stats::default(),
@@ -205,6 +370,25 @@ impl Server {
 
     pub fn player_count(&self) -> usize {
         self.players.len()
+    }
+
+    pub fn vehicle_count(&self) -> usize {
+        self.vehicles.len()
+    }
+
+    /// Queues what `outbox` holds on its players' connections. `None` as the player means everybody.
+    fn flush_outbox(&mut self) {
+        if self.outbox.is_empty() {
+            return;
+        }
+        let outbox = std::mem::take(&mut self.outbox);
+        for (player_id, message) in outbox {
+            for player in self.players.values_mut() {
+                if player_id == EVERYBODY || player.id == player_id {
+                    player.connection.queue_reliable(&message);
+                }
+            }
+        }
     }
 
     fn clock_ms(&self) -> u32 {
@@ -389,6 +573,10 @@ impl Server {
                 states_this_second: 0,
                 second_started: now,
                 last_sent: Vec::new(),
+                vehicle_last_sent: HashMap::new(),
+                seat: None,
+                last_refusal: None,
+                registers_this_second: 0,
             },
         );
         self.by_key.insert(connect.client_public, connection_id);
@@ -441,7 +629,9 @@ impl Server {
         if now.duration_since(player.second_started) >= Duration::from_secs(1) {
             player.second_started = now;
             player.states_this_second = 0;
+            player.registers_this_second = 0;
         }
+        let tick = self.tick;
         for message in messages {
             let violation = match message {
                 Message::State(state) => {
@@ -451,12 +641,139 @@ impl Server {
                     } else {
                         match check_state(&self.config, player.sample.as_ref(), &state, now) {
                             Ok(()) => {
-                                player.sample = Some((state, clock, now));
+                                // the seat it says it has or asks for is the server's to give
+                                let seat = take_seat(
+                                    &self.config,
+                                    &mut self.vehicles,
+                                    player,
+                                    &state,
+                                    &mut self.outbox,
+                                );
+                                if seat {
+                                    player.sample = Some((state, clock, now));
+                                } else {
+                                    self.stats.seats_refused += 1;
+                                    let told = player.last_refusal.map_or(false, |when| {
+                                        now.duration_since(when) < Duration::from_millis(500)
+                                    });
+                                    if !told {
+                                        player.last_refusal = Some(now);
+                                        player.connection.queue_reliable(&Message::SeatRefused {
+                                            vehicle_id: state.vehicle_id,
+                                        });
+                                    }
+                                }
                                 None
                             }
                             Err(violation) => Some(violation),
                         }
                     }
+                }
+                Message::Vehicles(samples) => {
+                    let mut violation = None;
+                    for (vehicle_id, state) in samples {
+                        let Some(vehicle) = self.vehicles.get_mut(&vehicle_id) else {
+                            continue; // gone since it was sent
+                        };
+                        if vehicle.owner != player.id {
+                            self.stats.not_the_owner += 1; // crossed a change of hands
+                            continue;
+                        }
+                        match check_vehicle(&self.config, Some(&*vehicle), &state, now) {
+                            Ok(()) => {
+                                if vehicle.state != state {
+                                    vehicle.changed = tick;
+                                }
+                                vehicle.state = state;
+                                vehicle.time_ms = clock;
+                                vehicle.when = now;
+                            }
+                            Err(found) => violation = Some(found),
+                        }
+                    }
+                    violation
+                }
+                Message::VehicleRegister {
+                    token,
+                    model,
+                    state,
+                } => {
+                    player.registers_this_second += 1;
+                    let near = player.sample.map_or(false, |(own, _, _)| {
+                        distance(&own.position, &state.position) <= self.config.seat_distance
+                    });
+                    if player.registers_this_second > self.config.max_registers_per_second {
+                        Some(Violation::TooManyMessages)
+                    } else if !VEHICLE_MODELS.contains(&model)
+                        || !near
+                        || check_vehicle(&self.config, None, &state, now).is_err()
+                    {
+                        Some(Violation::BadVehicle)
+                    } else {
+                        // one player's vehicles are limited: its oldest empty one makes room
+                        let own: Vec<(u32, bool)> = self
+                            .vehicles
+                            .values()
+                            .filter(|vehicle| vehicle.registered_by == player.id)
+                            .map(|vehicle| (vehicle.id, vehicle.is_empty()))
+                            .collect();
+                        let mut room = own.len() < self.config.max_vehicles_per_player;
+                        if !room {
+                            let oldest = own
+                                .iter()
+                                .filter(|&&(_, empty)| empty)
+                                .map(|&(id, _)| id)
+                                .min();
+                            if let Some(vehicle_id) = oldest {
+                                self.vehicles.remove(&vehicle_id);
+                                self.outbox
+                                    .push((EVERYBODY, Message::VehicleGone { vehicle_id }));
+                                room = true;
+                            }
+                        }
+                        if room {
+                            let vehicle_id = self.next_vehicle_id;
+                            self.next_vehicle_id += 1;
+                            self.vehicles.insert(
+                                vehicle_id,
+                                Vehicle {
+                                    id: vehicle_id,
+                                    model,
+                                    owner: player.id,
+                                    registered_by: player.id,
+                                    state,
+                                    time_ms: clock,
+                                    when: now,
+                                    changed: tick,
+                                    seats: [0; MAX_SEATS as usize],
+                                },
+                            );
+                            self.stats.vehicles_registered += 1;
+                            player
+                                .connection
+                                .queue_reliable(&Message::VehicleRegistered { token, vehicle_id });
+                        }
+                        None
+                    }
+                }
+                Message::VehicleGone { vehicle_id } => {
+                    // its game no longer has it: believed from its owner, and only of a vehicle nobody is in
+                    let gone = self.vehicles.get(&vehicle_id).map_or(false, |vehicle| {
+                        vehicle.owner == player.id
+                            && vehicle
+                                .seats
+                                .iter()
+                                .all(|&seat| seat == 0 || seat == player.id)
+                    });
+                    if gone {
+                        self.vehicles.remove(&vehicle_id);
+                        if player.seat.map_or(false, |(id, _)| id == vehicle_id) {
+                            player.seat = None;
+                        }
+                        self.outbox
+                            .push((EVERYBODY, Message::VehicleGone { vehicle_id }));
+                    }
+                    None
                 }
                 _ => Some(Violation::NotAClientMessage),
             };
@@ -471,12 +788,77 @@ impl Server {
                 }
             }
         }
+        self.flush_outbox();
+    }
+
+    /// Gives each vehicle the owner it should have: its driver's game; or the owner it has, while that player is
+    /// near; or the nearest player's; or nobody's. The one that owned it and the one that does are told.
+    fn settle_owners(&mut self) {
+        let places: Vec<(u16, [f32; 3])> = self
+            .players
+            .values()
+            .filter_map(|player| {
+                player
+                    .sample
+                    .map(|(state, _, _)| (player.id, state.position))
+            })
+            .collect();
+        let keep = self.config.owner_distance;
+        for vehicle in self.vehicles.values_mut() {
+            let place = vehicle.state.position;
+            let near = |player_id: u16| {
+                places
+                    .iter()
+                    .find(|&&(id, _)| id == player_id)
+                    .map_or(false, |(_, at)| distance(at, &place) <= keep)
+            };
+            let driver = vehicle.seats[0];
+            let owner = if driver != 0 && places.iter().any(|&(id, _)| id == driver) {
+                driver
+            } else if vehicle.owner != 0 && near(vehicle.owner) {
+                vehicle.owner
+            } else {
+                places
+                    .iter()
+                    .map(|&(id, at)| (distance(&at, &place), id))
+                    .filter(|&(far, _)| far <= keep)
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .map_or(0, |(_, id)| id)
+            };
+            if owner != vehicle.owner {
+                let message = Message::VehicleOwner {
+                    vehicle_id: vehicle.id,
+                    owner,
+                };
+                if vehicle.owner != 0 {
+                    self.outbox.push((vehicle.owner, message.clone()));
+                }
+                if owner != 0 {
+                    self.outbox.push((owner, message));
+                }
+                vehicle.owner = owner;
+            }
+        }
     }
 
     fn remove_player(&mut self, connection_id: u32, why: &str) {
         let Some(player) = self.players.remove(&connection_id) else {
             return;
         };
+        // its seat is free, and its vehicles are nobody's until the next settling
+        for vehicle in self.vehicles.values_mut() {
+            for seat in vehicle.seats.iter_mut() {
+                if *seat == player.id {
+                    *seat = 0;
+                }
+            }
+            if vehicle.owner == player.id {
+                vehicle.owner = 0;
+            }
+            if vehicle.registered_by == player.id {
+                vehicle.registered_by = 0;
+            }
+        }
         self.by_key.remove(&player.public_key);
         if self.verbose {
             println!(
@@ -514,6 +896,12 @@ impl Server {
         for (connection_id, why) in gone {
             self.remove_player(connection_id, why);
         }
+        self.settle_owners();
+        self.flush_outbox();
+        let vehicles: Vec<&Vehicle> = self.vehicles.values().collect();
+        let vehicle_budget = self.config.vehicle_budget;
+        let vehicle_range = self.config.vehicle_range;
+        let mut ranked_vehicles: Vec<(f32, usize)> = Vec::with_capacity(vehicles.len());
 
         // everybody's last sample, once, for every client's choice below
         let samples: Vec<SnapshotEntry> = self
@@ -552,15 +940,70 @@ impl Server {
                     own_position.map_or(0.0, |position| distance(&position, &entry.state.position));
                 ranked.push((waited as f32 / (1.0 + far / priority_distance), index));
             }
+            // the vehicles this client doesn't simulate, within range: one that hasn't changed since it was sent
+            // is sent again once a second
+            ranked_vehicles.clear();
+            let own_id = player.id;
+            for (index, vehicle) in vehicles.iter().enumerate() {
+                if vehicle.owner == own_id {
+                    continue;
+                }
+                let far = own_position
+                    .map_or(0.0, |position| distance(&position, &vehicle.state.position));
+                if far > vehicle_range {
+                    continue;
+                }
+                let sent = player
+                    .vehicle_last_sent
+                    .get(&vehicle.id)
+                    .copied()
+                    .unwrap_or(0);
+                let waited = tick - sent;
+                if sent >= vehicle.changed && sent != 0 && waited < TICK_RATE as u64 {
+                    continue;
+                }
+                ranked_vehicles.push((waited as f32 / (1.0 + far / priority_distance), index));
+            }
+            ranked_vehicles.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+            let vehicle_last_sent = &mut player.vehicle_last_sent;
             let last_sent = &mut player.last_sent;
             let datagram = player.connection.build_datagram(now, clock, |space| {
+                // the vehicles first: there are few, and a player in one is drawn in it
+                let vehicle_room = space
+                    .min(vehicle_budget)
+                    .saturating_sub(MESSAGE_HEADER_LENGTH + 1);
+                let vehicle_count = (vehicle_room / VehicleEntry::WIRE_LENGTH)
+                    .min(ranked_vehicles.len())
+                    .min(MAX_VEHICLE_ENTRIES);
+                let mut messages = Vec::with_capacity(2);
+                let mut space = space;
+                if vehicle_count > 0 {
+                    let entries: Vec<VehicleEntry> = ranked_vehicles[..vehicle_count]
+                        .iter()
+                        .map(|&(_, index)| {
+                            let vehicle = vehicles[index];
+                            vehicle_last_sent.insert(vehicle.id, tick);
+                            VehicleEntry {
+                                vehicle_id: vehicle.id,
+                                time_ms: vehicle.time_ms,
+                                model: vehicle.model,
+                                owner: vehicle.owner,
+                                state: vehicle.state,
+                            }
+                        })
+                        .collect();
+                    space = space.saturating_sub(
+                        MESSAGE_HEADER_LENGTH + 1 + vehicle_count * VehicleEntry::WIRE_LENGTH,
+                    );
+                    messages.push(Message::VehicleSnapshot(entries));
+                }
                 let room = space.min(budget).saturating_sub(SNAPSHOT_HEADER_LENGTH);
                 // as many as could fit if all were the shortest, the most urgent first; then those that do fit
                 let most = (room / SnapshotEntry::WIRE_LENGTH)
                     .min(ranked.len())
                     .min(MAX_SNAPSHOT_ENTRIES);
                 if most == 0 {
-                    return Vec::new();
+                    return messages;
                 }
                 if most < ranked.len() {
                     ranked.select_nth_unstable_by(most - 1, |a, b| b.0.total_cmp(&a.0));
@@ -582,7 +1025,8 @@ impl Server {
                         samples[index]
                     })
                     .collect();
-                vec![Message::Snapshot(entries)]
+                messages.push(Message::Snapshot(entries));
+                messages
             });
             outgoing.push((player.address, datagram));
         }

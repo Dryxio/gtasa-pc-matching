@@ -4,7 +4,7 @@
 use crate::wire::{Reader, WireError, WireResult, Writer};
 
 /// Checked in the handshake: a client built from another version of this file is refused.
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 /// The largest datagram either side sends, which fits any path's MTU.
 pub const MAX_DATAGRAM: usize = 1200;
 /// Server ticks, and the most a client sends its own state, a second.
@@ -35,18 +35,23 @@ pub mod state_flags {
     pub const SPRINT: u16 = 1 << 0;
     pub const DUCK: u16 = 1 << 1;
     pub const JUMP: u16 = 1 << 2;
-    /// driving a vehicle: the state's vehicle fields hold it, and position and velocity are the vehicle's
+    /// sat in a vehicle: `vehicle_id` and `seat` say where, and position and velocity are the vehicle's
     pub const VEHICLE: u16 = 1 << 3;
     pub const HANDBRAKE: u16 = 1 << 4;
+    /// on foot, getting into `vehicle_id` by `seat`'s door: the seat is asked for from here
+    pub const ENTERING: u16 = 1 << 5;
     /// every bit that means something: a sample with another set is refused
-    pub const ALL: u16 = SPRINT | DUCK | JUMP | VEHICLE | HANDBRAKE;
+    pub const ALL: u16 = SPRINT | DUCK | JUMP | VEHICLE | HANDBRAKE | ENTERING;
 }
 
 /// `PlayerState::move_amount` at a stick pushed all the way.
 pub const MOVE_AMOUNT_FULL: u16 = 128;
 
-/// Where a player is, how it moves and what it's asking its character to do. On foot only, plain floats; packing
-/// to the bits each field needs comes later.
+/// The seats of a vehicle: 0 is the driver's, the rest are passengers'.
+pub const MAX_SEATS: u8 = 9;
+
+/// Where a player is, how it moves and what it's asking its character to do. Plain floats; packing to the bits
+/// each field needs comes later.
 ///
 /// `position`, `velocity` and `heading` are where the player's own game has it: what the others correct to.
 /// `move_heading`, `move_amount` and `flags` are its commands, which the others' games play on a player of their
@@ -63,14 +68,12 @@ pub struct PlayerState {
     pub flags: u16,
     /// how far the stick is pushed, 0 to `MOVE_AMOUNT_FULL`
     pub move_amount: u16,
-    // The vehicle the player drives, when `flags` has VEHICLE; not on the wire otherwise. For now a vehicle is
-    // its driver's: vehicles as things of their own, with an owner, come with the world's (architecture.md, 2).
-    /// the vehicle's orientation, a unit quaternion (x, y, z, w)
-    pub rotation: [f32; 4],
-    /// radians a second about the world's axes
-    pub turn_speed: [f32; 3],
-    /// the game's model number
-    pub vehicle_model: u16,
+    // The vehicle the player is in or getting into, when `flags` has VEHICLE or ENTERING; not on the wire
+    // otherwise. The vehicle itself is a thing of its own (`VehicleState`), sent by the game that simulates it.
+    /// the server's id for the vehicle
+    pub vehicle_id: u32,
+    /// 0 for the driver's
+    pub seat: u8,
     /// the driver's commands: steering -128 (left) to 127, the two pedals 0 to 255
     pub steer: i8,
     pub gas: u8,
@@ -83,11 +86,16 @@ pub const VEHICLE_MODELS: std::ops::RangeInclusive<u16> = 400..=611;
 impl PlayerState {
     /// on foot
     pub const WIRE_LENGTH: usize = 36;
-    /// what driving a vehicle adds
-    pub const VEHICLE_WIRE_LENGTH: usize = 16 + 12 + 2 + 3;
+    /// what a vehicle adds
+    pub const VEHICLE_WIRE_LENGTH: usize = 4 + 1 + 3;
+
+    /// in a vehicle or getting into one: the vehicle fields are on the wire
+    pub fn has_vehicle(&self) -> bool {
+        self.flags & (state_flags::VEHICLE | state_flags::ENTERING) != 0
+    }
 
     pub fn wire_length(&self) -> usize {
-        if self.flags & state_flags::VEHICLE != 0 {
+        if self.has_vehicle() {
             Self::WIRE_LENGTH + Self::VEHICLE_WIRE_LENGTH
         } else {
             Self::WIRE_LENGTH
@@ -102,11 +110,9 @@ impl PlayerState {
         writer.f32(self.move_heading);
         writer.u16(self.flags);
         writer.u16(self.move_amount);
-        if self.flags & state_flags::VEHICLE != 0 {
-            for value in self.rotation.iter().chain(self.turn_speed.iter()) {
-                writer.f32(*value);
-            }
-            writer.u16(self.vehicle_model);
+        if self.has_vehicle() {
+            writer.u32(self.vehicle_id);
+            writer.u8(self.seat);
             writer.u8(self.steer as u8);
             writer.u8(self.gas);
             writer.u8(self.brake);
@@ -122,11 +128,9 @@ impl PlayerState {
         state.move_heading = reader.f32()?;
         state.flags = reader.u16()?;
         state.move_amount = reader.u16()?;
-        if state.flags & state_flags::VEHICLE != 0 {
-            for value in state.rotation.iter_mut().chain(state.turn_speed.iter_mut()) {
-                *value = reader.f32()?;
-            }
-            state.vehicle_model = reader.u16()?;
+        if state.has_vehicle() {
+            state.vehicle_id = reader.u32()?;
+            state.seat = reader.u8()?;
             state.steer = reader.u8()? as i8;
             state.gas = reader.u8()?;
             state.brake = reader.u8()?;
@@ -141,26 +145,82 @@ impl PlayerState {
             .all(|value| value.is_finite())
             && self.heading.is_finite()
             && self.move_heading.is_finite()
-            && self
-                .rotation
-                .iter()
-                .chain(self.turn_speed.iter())
-                .all(|value| value.is_finite())
     }
 
-    /// Whether the commands are ones a game can send: no unknown flag, a stick no further than all the way.
+    /// Whether the commands are ones a game can send: no unknown flag, a stick no further than all the way, a
+    /// seat a vehicle has, and not both in a vehicle and getting into one.
     pub fn commands_are_valid(&self) -> bool {
-        self.flags & !state_flags::ALL == 0 && self.move_amount <= MOVE_AMOUNT_FULL
+        let both = state_flags::VEHICLE | state_flags::ENTERING;
+        self.flags & !state_flags::ALL == 0
+            && self.move_amount <= MOVE_AMOUNT_FULL
+            && self.flags & both != both
+            && (!self.has_vehicle() || (self.seat < MAX_SEATS && self.vehicle_id != 0))
+    }
+}
+
+/// Where a vehicle is and how it moves, as the game that simulates it has it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct VehicleState {
+    pub position: [f32; 3],
+    /// a unit quaternion (x, y, z, w)
+    pub rotation: [f32; 4],
+    pub velocity: [f32; 3],
+    /// radians a second about the world's axes
+    pub turn_speed: [f32; 3],
+}
+
+impl VehicleState {
+    pub const WIRE_LENGTH: usize = 13 * 4;
+
+    fn fields(&self) -> impl Iterator<Item = &f32> {
+        self.position
+            .iter()
+            .chain(self.rotation.iter())
+            .chain(self.velocity.iter())
+            .chain(self.turn_speed.iter())
     }
 
-    /// Whether the vehicle fields are ones a game can send: a vehicle's model, an orientation that is one.
-    pub fn vehicle_is_valid(&self) -> bool {
-        if self.flags & state_flags::VEHICLE == 0 {
-            return true;
+    pub fn write(&self, writer: &mut Writer) {
+        for value in self.fields() {
+            writer.f32(*value);
         }
-        let length: f32 = self.rotation.iter().map(|value| value * value).sum();
-        VEHICLE_MODELS.contains(&self.vehicle_model) && (0.9..=1.1).contains(&length)
     }
+
+    pub fn read(reader: &mut Reader) -> WireResult<Self> {
+        let mut state = VehicleState::default();
+        for value in state
+            .position
+            .iter_mut()
+            .chain(state.rotation.iter_mut())
+            .chain(state.velocity.iter_mut())
+            .chain(state.turn_speed.iter_mut())
+        {
+            *value = reader.f32()?;
+        }
+        Ok(state)
+    }
+
+    /// Whether a game can send it: numbers that are numbers, an orientation that is one.
+    pub fn is_valid(&self) -> bool {
+        let length: f32 = self.rotation.iter().map(|value| value * value).sum();
+        self.fields().all(|value| value.is_finite()) && (0.9..=1.1).contains(&length)
+    }
+}
+
+/// One vehicle in a snapshot: which, the server's time when it received the sample, what it is, the player whose
+/// game simulates it (0 for nobody's) and the sample.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VehicleEntry {
+    pub vehicle_id: u32,
+    pub time_ms: u32,
+    pub model: u16,
+    pub owner: u16,
+    pub state: VehicleState,
+}
+
+impl VehicleEntry {
+    pub const WIRE_LENGTH: usize = 4 + 4 + 2 + 2 + VehicleState::WIRE_LENGTH;
 }
 
 /// One player in a snapshot: who, the server's time when it received the sample, and the sample.
@@ -189,6 +249,10 @@ pub enum Message {
     State(PlayerState),
     /// server to client: the players the server chose to send this tick
     Snapshot(Vec<SnapshotEntry>),
+    /// client to server: the vehicles the client's game simulates, by the server's ids
+    Vehicles(Vec<(u32, VehicleState)>),
+    /// server to client: the vehicles the server chose to send this tick, none of them the client's own
+    VehicleSnapshot(Vec<VehicleEntry>),
 
     // the Event lane: arrives, in order
     /// server to client, first: who the client is
@@ -197,20 +261,45 @@ pub enum Message {
     Joined { player_id: u16, name: String },
     /// server to client: a player has gone
     Left { player_id: u16 },
+    /// client to server: a vehicle of the client's game that the server doesn't know, to be made one of the
+    /// world's. `token` is the client's own name for it, given back in the answer.
+    VehicleRegister {
+        token: u32,
+        model: u16,
+        state: VehicleState,
+    },
+    /// server to client: the vehicle registered as `token` is `vehicle_id`, and the client's to simulate
+    VehicleRegistered { token: u32, vehicle_id: u32 },
+    /// server to client: who simulates the vehicle from now on, sent to the one that did and the one that does
+    VehicleOwner { vehicle_id: u32, owner: u16 },
+    /// client to server: the client's game no longer has the vehicle it simulated. Server to client: the vehicle
+    /// is no longer one of the world's.
+    VehicleGone { vehicle_id: u32 },
+    /// server to client: the seat the client's player took or asked for isn't its: it gets out
+    SeatRefused { vehicle_id: u32 },
 }
 
 const TYPE_STATE: u8 = 1;
 const TYPE_SNAPSHOT: u8 = 2;
+const TYPE_VEHICLES: u8 = 3;
+const TYPE_VEHICLE_SNAPSHOT: u8 = 4;
 /// types from here up are reliable
 const FIRST_RELIABLE_TYPE: u8 = 16;
 const TYPE_WELCOME: u8 = 16;
 const TYPE_JOINED: u8 = 17;
 const TYPE_LEFT: u8 = 18;
+const TYPE_VEHICLE_REGISTER: u8 = 19;
+const TYPE_VEHICLE_REGISTERED: u8 = 20;
+const TYPE_VEHICLE_OWNER: u8 = 21;
+const TYPE_VEHICLE_GONE: u8 = 22;
+const TYPE_SEAT_REFUSED: u8 = 23;
 
 /// type and length
 pub const MESSAGE_HEADER_LENGTH: usize = 3;
 pub const SNAPSHOT_HEADER_LENGTH: usize = MESSAGE_HEADER_LENGTH + 1;
 pub const MAX_SNAPSHOT_ENTRIES: usize = 255;
+/// the most vehicles in one `Vehicles` or `VehicleSnapshot`: what fits a datagram with room to spare
+pub const MAX_VEHICLE_ENTRIES: usize = 12;
 
 pub fn is_reliable_type(message_type: u8) -> bool {
     message_type >= FIRST_RELIABLE_TYPE
@@ -224,6 +313,13 @@ impl Message {
             Message::Welcome { .. } => TYPE_WELCOME,
             Message::Joined { .. } => TYPE_JOINED,
             Message::Left { .. } => TYPE_LEFT,
+            Message::Vehicles(_) => TYPE_VEHICLES,
+            Message::VehicleSnapshot(_) => TYPE_VEHICLE_SNAPSHOT,
+            Message::VehicleRegister { .. } => TYPE_VEHICLE_REGISTER,
+            Message::VehicleRegistered { .. } => TYPE_VEHICLE_REGISTERED,
+            Message::VehicleOwner { .. } => TYPE_VEHICLE_OWNER,
+            Message::VehicleGone { .. } => TYPE_VEHICLE_GONE,
+            Message::SeatRefused { .. } => TYPE_SEAT_REFUSED,
         }
     }
 
@@ -257,6 +353,45 @@ impl Message {
                 writer.short_string(name);
             }
             Message::Left { player_id } => writer.u16(*player_id),
+            Message::Vehicles(vehicles) => {
+                let count = vehicles.len().min(MAX_VEHICLE_ENTRIES);
+                writer.u8(count as u8);
+                for (vehicle_id, state) in &vehicles[..count] {
+                    writer.u32(*vehicle_id);
+                    state.write(&mut writer);
+                }
+            }
+            Message::VehicleSnapshot(entries) => {
+                let count = entries.len().min(MAX_VEHICLE_ENTRIES);
+                writer.u8(count as u8);
+                for entry in &entries[..count] {
+                    writer.u32(entry.vehicle_id);
+                    writer.u32(entry.time_ms);
+                    writer.u16(entry.model);
+                    writer.u16(entry.owner);
+                    entry.state.write(&mut writer);
+                }
+            }
+            Message::VehicleRegister {
+                token,
+                model,
+                state,
+            } => {
+                writer.u32(*token);
+                writer.u16(*model);
+                state.write(&mut writer);
+            }
+            Message::VehicleRegistered { token, vehicle_id } => {
+                writer.u32(*token);
+                writer.u32(*vehicle_id);
+            }
+            Message::VehicleOwner { vehicle_id, owner } => {
+                writer.u32(*vehicle_id);
+                writer.u16(*owner);
+            }
+            Message::VehicleGone { vehicle_id } | Message::SeatRefused { vehicle_id } => {
+                writer.u32(*vehicle_id)
+            }
         }
         writer.into_vec()
     }
@@ -288,6 +423,47 @@ impl Message {
             },
             TYPE_LEFT => Message::Left {
                 player_id: reader.u16()?,
+            },
+            TYPE_VEHICLES => {
+                let count = reader.u8()? as usize;
+                let mut vehicles = Vec::with_capacity(count.min(MAX_VEHICLE_ENTRIES));
+                for _ in 0..count {
+                    vehicles.push((reader.u32()?, VehicleState::read(&mut reader)?));
+                }
+                Message::Vehicles(vehicles)
+            }
+            TYPE_VEHICLE_SNAPSHOT => {
+                let count = reader.u8()? as usize;
+                let mut entries = Vec::with_capacity(count.min(MAX_VEHICLE_ENTRIES));
+                for _ in 0..count {
+                    entries.push(VehicleEntry {
+                        vehicle_id: reader.u32()?,
+                        time_ms: reader.u32()?,
+                        model: reader.u16()?,
+                        owner: reader.u16()?,
+                        state: VehicleState::read(&mut reader)?,
+                    });
+                }
+                Message::VehicleSnapshot(entries)
+            }
+            TYPE_VEHICLE_REGISTER => Message::VehicleRegister {
+                token: reader.u32()?,
+                model: reader.u16()?,
+                state: VehicleState::read(&mut reader)?,
+            },
+            TYPE_VEHICLE_REGISTERED => Message::VehicleRegistered {
+                token: reader.u32()?,
+                vehicle_id: reader.u32()?,
+            },
+            TYPE_VEHICLE_OWNER => Message::VehicleOwner {
+                vehicle_id: reader.u32()?,
+                owner: reader.u16()?,
+            },
+            TYPE_VEHICLE_GONE => Message::VehicleGone {
+                vehicle_id: reader.u32()?,
+            },
+            TYPE_SEAT_REFUSED => Message::SeatRefused {
+                vehicle_id: reader.u32()?,
             },
             _ => return Ok(None),
         };
@@ -338,9 +514,8 @@ mod tests {
         };
         let driving = PlayerState {
             flags: state_flags::VEHICLE | state_flags::HANDBRAKE,
-            rotation: [0.0, 0.0, 0.6, 0.8],
-            turn_speed: [0.0, 0.0, 1.5],
-            vehicle_model: 411,
+            vehicle_id: 70_000,
+            seat: 0,
             steer: -128,
             gas: 255,
             brake: 3,
@@ -351,6 +526,40 @@ mod tests {
             Message::State(driving).encode_body().len(),
             driving.wire_length()
         );
+        let vehicle = VehicleState {
+            position: [1.0, 2.0, 3.0],
+            rotation: [0.0, 0.0, 0.6, 0.8],
+            velocity: [4.0, 5.0, 6.0],
+            turn_speed: [0.0, 0.0, 1.5],
+        };
+        round_trip(Message::Vehicles(vec![(7, vehicle), (8, vehicle)]));
+        let entry = VehicleEntry {
+            vehicle_id: 7,
+            time_ms: 55,
+            model: 411,
+            owner: 3,
+            state: vehicle,
+        };
+        round_trip(Message::VehicleSnapshot(vec![entry]));
+        assert_eq!(
+            Message::VehicleSnapshot(vec![entry]).encode_body().len(),
+            1 + VehicleEntry::WIRE_LENGTH
+        );
+        round_trip(Message::VehicleRegister {
+            token: 1,
+            model: 411,
+            state: vehicle,
+        });
+        round_trip(Message::VehicleRegistered {
+            token: 1,
+            vehicle_id: 7,
+        });
+        round_trip(Message::VehicleOwner {
+            vehicle_id: 7,
+            owner: 2,
+        });
+        round_trip(Message::VehicleGone { vehicle_id: 7 });
+        round_trip(Message::SeatRefused { vehicle_id: 7 });
         round_trip(Message::State(state));
         round_trip(Message::Snapshot(vec![
             SnapshotEntry {

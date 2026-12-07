@@ -1,0 +1,9 @@
+# The other half of passenger-driver.txt: sits in the car's passenger seat and is driven.
+0.2  warp 1603 -2488 14.0 3.14
+18.0 mark sit
+18.0 passenger
+25.0 shot riding
+31.0 mark get out
+31.0 pad ButtonTriangle 255
+31.2 pad ButtonTriangle 0
+36.0 quit

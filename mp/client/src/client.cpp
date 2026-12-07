@@ -4,6 +4,10 @@
 // With $GTASA_MP_SERVER=host:port it connects, sends the local player's state every frame, and shows the other
 // players near enough as players of the game, which animates them from the commands in their state and is drawn
 // to the positions the server sends. $GTASA_MP_NAME is the player's name.
+//
+// Vehicles are the world's: one the local player gets into is registered with the server, which gives it an id
+// and says whose game simulates it. The ones this game simulates are sent every frame; the others are made here
+// when near, drawn to where their own games have them, and the players in them sat in them.
 // $GTASA_MP_REPORT_MS is how often the module reports to stderr (5000 by default).
 //
 // $GTASA_MP_SCRIPT names a test script, which plays the local player with no keyboard, window or person: lines of
@@ -41,6 +45,13 @@ const float kStreamOutDistance = 170.0f;
 // the game's remote player slots (Core/World.h's MP_MAX_REMOTE_PLAYERS; the bridge refuses past them)
 const size_t kMaxShown = 64;
 const size_t kMaxSamples = 32;
+// A vehicle another game simulates is made here within the first distance and removed beyond the second: further
+// than the server's owner_distance, so that a vehicle handed to this game is one it has.
+const float kVehicleInDistance = 250.0f;
+const float kVehicleOutDistance = 270.0f;
+// Two samples of a vehicle further apart than this are a vehicle that stood still and then moved: it's moved
+// between them over this long, not over the whole time it stood.
+const uint32_t kMaxSampleSpanMs = 150;
 const float kPi = 3.14159265f;
 
 struct Sample {
@@ -56,6 +67,21 @@ struct RemoteView {
     float gap = -1.0f;
 };
 
+struct VehicleSample {
+    uint32_t time;
+    MpVehicleState state;
+};
+
+// A vehicle of the world, by the server's id.
+struct VehicleView {
+    int handle = -1;     // the game's handle for it, or -1 when this game doesn't have it
+    bool owned = false;  // this game simulates it
+    uint16_t model = 0;
+    std::deque<VehicleSample> samples;  // another game's, oldest first
+    float gap = -1.0f;   // as RemoteView's
+    bool driven = false; // a remote player is at its wheel
+};
+
 MpCoreClient *client = nullptr;
 int lastStatus = -1;
 int lastPlayerId = -1;
@@ -69,6 +95,20 @@ float gapMax = 0.0f;
 Clock::time_point lastReport;
 std::vector<MpRemotePlayer> remotes(1024);
 std::unordered_map<uint16_t, RemoteView> views;
+std::vector<MpRemoteVehicle> remoteVehicles(1024);
+std::unordered_map<uint32_t, VehicleView> vehicles;
+std::unordered_map<int, uint32_t> vehicleIdByHandle;
+// vehicles asked to be registered, until the server answers: the token by handle, and back
+struct Asked {
+    uint32_t token;
+    Clock::time_point when;
+};
+std::unordered_map<int, Asked> tokenByHandle;
+// A registration the server didn't answer (it refuses one too far from where it believes the player is, as after
+// a jump of the player's place it hasn't caught up with) is asked again after this long.
+const std::chrono::milliseconds kRegisterAgain(1000);
+std::unordered_map<uint32_t, int> handleByToken;
+uint32_t nextToken = 1;
 std::chrono::milliseconds reportInterval(5000);
 bool reportNow = false;
 
@@ -148,18 +188,6 @@ MpPlayerState StateAt(std::deque<Sample> &samples, uint32_t time)
         state.heading = LerpAngle(first.state.heading, second.state.heading, t);
         // the commands are the newer sample's, but for the heading steered to, which turns smoothly
         state.move_heading = LerpAngle(first.state.move_heading, second.state.move_heading, t);
-        // the same vehicle in both: its orientation and how it turns go from one to the other as its place does
-        if ((first.state.flags & second.state.flags & MP_STATE_VEHICLE) &&
-            first.state.vehicle_model == second.state.vehicle_model) {
-            float along = 0.0f;
-            for (int i = 0; i < 4; i++)
-                along += first.state.rotation[i] * second.state.rotation[i];
-            float side = along < 0.0f ? -1.0f : 1.0f;  // the same orientation has two signs: the nearer one
-            for (int i = 0; i < 4; i++)
-                state.rotation[i] = Lerp(first.state.rotation[i], side * second.state.rotation[i], t);
-            for (int axis = 0; axis < 3; axis++)
-                state.turn_speed[axis] = Lerp(first.state.turn_speed[axis], second.state.turn_speed[axis], t);
-        }
         return state;
     }
     // past the newest sample
@@ -178,10 +206,227 @@ MpPlayerState StateAt(std::deque<Sample> &samples, uint32_t time)
     return state;
 }
 
-float Distance(const MpPlayerState &a, const MpPlayerState &b)
+// Where a vehicle another game simulates is at `time`, as StateAt.
+MpVehicleState VehicleStateAt(std::deque<VehicleSample> &samples, uint32_t time)
 {
-    float dx = a.position[0] - b.position[0], dy = a.position[1] - b.position[1], dz = a.position[2] - b.position[2];
+    while (samples.size() > 2 && !After(samples[1].time, time))
+        samples.pop_front();
+
+    const VehicleSample &first = samples.front();
+    if (!After(time, first.time))
+        return first.state;
+    if (samples.size() > 1 && After(samples[1].time, time)) {
+        const VehicleSample &second = samples[1];
+        uint32_t span = second.time - first.time;
+        if (span > kMaxSampleSpanMs)
+            span = kMaxSampleSpanMs;
+        uint32_t left = second.time - time;
+        float t = left >= span ? 0.0f : 1.0f - (float)left / (float)span;
+        MpVehicleState state = second.state;
+        for (int axis = 0; axis < 3; axis++) {
+            state.position[axis] = Lerp(first.state.position[axis], second.state.position[axis], t);
+            state.velocity[axis] = Lerp(first.state.velocity[axis], second.state.velocity[axis], t);
+            state.turn_speed[axis] = Lerp(first.state.turn_speed[axis], second.state.turn_speed[axis], t);
+        }
+        float along = 0.0f;
+        for (int i = 0; i < 4; i++)
+            along += first.state.rotation[i] * second.state.rotation[i];
+        float side = along < 0.0f ? -1.0f : 1.0f;  // the same orientation has two signs: the nearer one
+        for (int i = 0; i < 4; i++)
+            state.rotation[i] = Lerp(first.state.rotation[i], side * second.state.rotation[i], t);
+        return state;
+    }
+    const VehicleSample &newest = samples.back();
+    uint32_t ahead = time - newest.time;
+    if (ahead > kMaxExtrapolationMs)
+        ahead = kMaxExtrapolationMs;
+    MpVehicleState state = newest.state;
+    for (int axis = 0; axis < 3; axis++)
+        state.position[axis] += newest.state.velocity[axis] * ((float)ahead / 1000.0f);
+    return state;
+}
+
+float Distance(const float *a, const float *b)
+{
+    float dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
     return std::sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+void ForgetVehicle(uint32_t id)
+{
+    auto found = vehicles.find(id);
+    if (found == vehicles.end())
+        return;
+    if (found->second.handle >= 0)
+        vehicleIdByHandle.erase(found->second.handle);
+    vehicles.erase(found);
+}
+
+// The local player's vehicle, for its state: the server's id for it, asked for if the server doesn't know the
+// vehicle yet. Until the answer the player is sent as on foot.
+void NameOwnVehicle(MpPlayerState &own, int handle)
+{
+    if (handle < 0)
+        return;
+    auto known = vehicleIdByHandle.find(handle);
+    if (known != vehicleIdByHandle.end()) {
+        own.vehicle_id = known->second;
+        return;
+    }
+    auto asked = tokenByHandle.find(handle);
+    Clock::time_point now = Clock::now();
+    if (asked != tokenByHandle.end() && now - asked->second.when >= kRegisterAgain) {
+        handleByToken.erase(asked->second.token);
+        tokenByHandle.erase(asked);
+        asked = tokenByHandle.end();
+    }
+    if (asked == tokenByHandle.end()) {
+        MpVehicleState state = {};
+        uint16_t model = 0;
+        if (MpGameVehicleRead(handle, &state, &model)) {
+            uint32_t token = nextToken++;
+            tokenByHandle[handle] = {token, now};
+            handleByToken[token] = handle;
+            mp_core_client_register_vehicle(client, token, model, &state);
+        }
+    }
+    own.flags &= ~(MP_STATE_VEHICLE | MP_STATE_ENTERING | MP_STATE_HANDBRAKE);
+}
+
+// Tells the core where the vehicles this game simulates are; one the game has deleted is no longer the world's.
+void SendOwnVehicles()
+{
+    for (auto entry = vehicles.begin(); entry != vehicles.end();) {
+        VehicleView &view = entry->second;
+        if (!view.owned || view.handle < 0) {
+            ++entry;
+            continue;
+        }
+        MpVehicleState state = {};
+        uint16_t model = 0;
+        if (MpGameVehicleRead(view.handle, &state, &model)) {
+            mp_core_client_set_vehicle(client, entry->first, &state);
+            ++entry;
+        } else {
+            mp_core_client_drop_vehicle(client, entry->first);
+            vehicleIdByHandle.erase(view.handle);
+            entry = vehicles.erase(entry);
+        }
+    }
+}
+
+// What the server decided about vehicles since the last frame.
+void TakeVehicleEvents()
+{
+    MpVehicleEvent event;
+    while (mp_core_client_poll_event(client, &event)) {
+        switch (event.kind) {
+        case MP_VEHICLE_REGISTERED: {
+            auto asked = handleByToken.find(event.token);
+            if (asked == handleByToken.end())
+                break;
+            int handle = asked->second;
+            handleByToken.erase(asked);
+            tokenByHandle.erase(handle);
+            MpVehicleState state = {};
+            uint16_t model = 0;
+            if (!MpGameVehicleRead(handle, &state, &model)) {
+                mp_core_client_drop_vehicle(client, event.vehicle_id);  // deleted while the server answered
+                break;
+            }
+            VehicleView &view = vehicles[event.vehicle_id];
+            view.handle = handle;
+            view.owned = true;
+            view.model = model;
+            vehicleIdByHandle[handle] = event.vehicle_id;
+            fprintf(stderr, "mp: vehicle %u is the world's (model %u), simulated here\n", event.vehicle_id,
+                    (unsigned)model);
+            break;
+        }
+        case MP_VEHICLE_OWNED:
+        case MP_VEHICLE_NOT_OWNED: {
+            VehicleView &view = vehicles[event.vehicle_id];
+            view.owned = event.kind == MP_VEHICLE_OWNED;
+            fprintf(stderr, "mp: vehicle %u is %s\n", event.vehicle_id,
+                    view.owned ? "simulated here from now on" : "no longer simulated here");
+            if (view.owned) {
+                view.gap = -1.0f;
+                // handed a vehicle this game doesn't have yet: made where it was last heard to be
+                if (view.handle < 0 && !view.samples.empty()) {
+                    view.handle = MpGameVehicleCreate(view.model, &view.samples.back().state);
+                    if (view.handle >= 0)
+                        vehicleIdByHandle[view.handle] = event.vehicle_id;
+                }
+            }
+            view.samples.clear();  // what follows is its new owner's
+            MpGameVehicleSetOwned(view.handle, view.owned);
+            break;
+        }
+        case MP_VEHICLE_GONE: {
+            auto found = vehicles.find(event.vehicle_id);
+            // one this game made for the world goes; one of the game's own (it was registered here) stays the
+            // game's
+            if (found != vehicles.end() && found->second.handle >= 0 && !found->second.owned)
+                MpGameVehicleRemove(found->second.handle);
+            ForgetVehicle(event.vehicle_id);
+            fprintf(stderr, "mp: vehicle %u is gone\n", event.vehicle_id);
+            break;
+        }
+        case MP_SEAT_REFUSED:
+            fprintf(stderr, "mp: the seat in vehicle %u isn't ours\n", event.vehicle_id);
+            MpGameLocalLeaveVehicle();
+            break;
+        }
+    }
+}
+
+// Takes in the vehicles' samples, and makes, moves and removes the ones other games simulate.
+void UpdateVehicles(bool haveOwn, const MpPlayerState &own)
+{
+    size_t count = mp_core_client_vehicles(client, remoteVehicles.data(), remoteVehicles.size());
+    for (size_t i = 0; i < count && i < remoteVehicles.size(); i++) {
+        const MpRemoteVehicle &remote = remoteVehicles[i];
+        VehicleView &view = vehicles[remote.id];
+        if (view.owned)
+            continue;
+        view.model = remote.model;
+        if (view.samples.empty() || After(remote.time_ms, view.samples.back().time)) {
+            view.samples.push_back({remote.time_ms, remote.state});
+            if (view.samples.size() > kMaxSamples)
+                view.samples.pop_front();
+        }
+    }
+    if (!haveOwn)
+        return;
+
+    int64_t serverTime = mp_core_client_server_time_ms(client);
+    for (auto &entry : vehicles) {
+        VehicleView &view = entry.second;
+        if (view.owned || view.samples.empty())
+            continue;
+        uint32_t time = serverTime >= 0 ? (uint32_t)serverTime - kInterpolationDelayMs : view.samples.back().time;
+        MpVehicleState state = VehicleStateAt(view.samples, time);
+        float distance = Distance(state.position, own.position);
+        if (view.handle >= 0) {
+            float gap = 0.0f;
+            if (distance > kVehicleOutDistance) {
+                MpGameVehicleRemove(view.handle);
+                vehicleIdByHandle.erase(view.handle);
+                view.handle = -1;
+                view.gap = -1.0f;
+            } else if (MpGameVehicleGap(view.handle, &state, &gap) && MpGameVehicleUpdate(view.handle, &state)) {
+                view.gap = gap;
+            } else {
+                vehicleIdByHandle.erase(view.handle);  // the game deleted it: made again when it can be
+                view.handle = -1;
+                view.gap = -1.0f;
+            }
+        } else if (distance < kVehicleInDistance) {
+            view.handle = MpGameVehicleCreate(view.model, &state);
+            if (view.handle >= 0)
+                vehicleIdByHandle[view.handle] = entry.first;
+        }
+    }
 }
 
 size_t ShownCount()
@@ -227,6 +472,8 @@ void UpdateRemotes(size_t count, bool haveOwn, const MpPlayerState &own)
     if (!haveOwn)
         return;
 
+    for (auto &entry : vehicles)
+        entry.second.driven = false;
     int64_t serverTime = mp_core_client_server_time_ms(client);
     size_t shown = ShownCount();
     for (auto &entry : views) {
@@ -235,7 +482,17 @@ void UpdateRemotes(size_t count, bool haveOwn, const MpPlayerState &own)
             continue;
         uint32_t time = serverTime >= 0 ? (uint32_t)serverTime - kInterpolationDelayMs : view.samples.back().time;
         MpPlayerState state = StateAt(view.samples, time);
-        float distance = Distance(state, own);
+        float distance = Distance(state.position, own.position);
+        // the vehicle it's in or getting into, as this game has it
+        int vehicle = -1;
+        if (state.flags & (MP_STATE_VEHICLE | MP_STATE_ENTERING)) {
+            auto found = vehicles.find(state.vehicle_id);
+            if (found != vehicles.end()) {
+                vehicle = found->second.handle;
+                if ((state.flags & MP_STATE_VEHICLE) && state.seat == 0)
+                    found->second.driven = true;
+            }
+        }
         if (view.shown >= 0) {
             if (distance > kStreamOutDistance) {
                 HideRemote(view);
@@ -249,8 +506,10 @@ void UpdateRemotes(size_t count, bool haveOwn, const MpPlayerState &own)
                     gapCount++;
                     if (gap > gapMax)
                         gapMax = gap;
+                } else {
+                    view.gap = -1.0f;
                 }
-                if (!MpGameRemoteUpdate(view.shown, &state)) {
+                if (!MpGameRemoteUpdate(view.shown, &state, vehicle)) {
                     view.shown = -1;  // the game deleted it: made again below when it can be
                     shown--;
                 }
@@ -359,10 +618,29 @@ void MpClientFrame(void)
         return;
 
     MpPlayerState own = {};
-    bool haveOwn = MpGameLocalPlayer(&own) != 0;
-    if (haveOwn)
+    int ownVehicle = -1;
+    bool haveOwn = MpGameLocalPlayer(&own, &ownVehicle) != 0;
+    if (haveOwn) {
+        NameOwnVehicle(own, ownVehicle);
         mp_core_client_set_state(client, &own);
+    }
+    // what the local player is to vehicles, said when it changes
+    static uint32_t saidVehicle = 0;
+    static unsigned saidFlags = 0, saidSeat = 0;
+    unsigned vehicleFlags = own.flags & (MP_STATE_VEHICLE | MP_STATE_ENTERING);
+    if (haveOwn && (vehicleFlags != saidFlags || (vehicleFlags && (own.vehicle_id != saidVehicle || own.seat != saidSeat)))) {
+        saidFlags = vehicleFlags;
+        saidVehicle = own.vehicle_id;
+        saidSeat = own.seat;
+        if (vehicleFlags == 0)
+            fprintf(stderr, "mp: own player on foot\n");
+        else
+            fprintf(stderr, "mp: own player %s vehicle %u, seat %u\n",
+                    vehicleFlags & MP_STATE_VEHICLE ? "sat in" : "getting into", own.vehicle_id, (unsigned)own.seat);
+    }
+    SendOwnVehicles();
     mp_core_client_update(client);
+    TakeVehicleEvents();
 
     int status = mp_core_client_status(client);
     if (status != lastStatus) {
@@ -375,6 +653,8 @@ void MpClientFrame(void)
         fprintf(stderr, "mp: this is player %d\n", playerId);
     }
 
+    // the vehicles before the players, which are sat in them
+    UpdateVehicles(haveOwn, own);
     size_t count = mp_core_client_remotes(client, remotes.data(), remotes.size());
     UpdateRemotes(count, haveOwn, own);
     size_t shown = ShownCount();
@@ -406,10 +686,22 @@ void MpClientFrame(void)
             const MpPlayerState &theirs = view.samples.back().state;
             gap = view.gap;
             fprintf(stderr, "mp: gap %u %.2f %s%s%s%s%s\n", (unsigned)entry.first, gap,
-                    theirs.flags & MP_STATE_VEHICLE ? "in a vehicle" : theirs.move_amount > 0 ? "moving" : "still",
+                    theirs.move_amount > 0 ? "moving" : "still",
                     theirs.flags & MP_STATE_SPRINT ? ", sprinting" : "", theirs.flags & MP_STATE_DUCK ? ", ducked" : "",
                     theirs.flags & MP_STATE_JUMP ? ", jumping" : "", "");
         }
+        // and each vehicle another game simulates
+        size_t owned = 0, here = 0;
+        for (auto &entry : vehicles) {
+            const VehicleView &view = entry.second;
+            owned += view.owned;
+            here += view.handle >= 0;
+            if (view.owned || view.handle < 0 || view.gap < 0.0f)
+                continue;
+            fprintf(stderr, "mp: gap %u %.2f vehicle, %s\n", (unsigned)entry.first, view.gap,
+                    view.driven ? "driven" : "nobody at the wheel");
+        }
+        fprintf(stderr, "mp: %zu vehicles known, %zu in this game, %zu simulated here\n", vehicles.size(), here, owned);
     }
 }
 
@@ -420,6 +712,15 @@ void MpClientStop(void)
     for (auto &entry : views)
         HideRemote(entry.second);
     views.clear();
+    // the vehicles made here for the world go with the connection; the game's own stay
+    for (auto &entry : vehicles) {
+        if (entry.second.handle >= 0 && !entry.second.owned)
+            MpGameVehicleRemove(entry.second.handle);
+    }
+    vehicles.clear();
+    vehicleIdByHandle.clear();
+    tokenByHandle.clear();
+    handleByToken.clear();
     mp_core_client_free(client);
     client = nullptr;
     fprintf(stderr, "mp: disconnected\n");

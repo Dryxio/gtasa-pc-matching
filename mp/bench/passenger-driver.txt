@@ -1,0 +1,15 @@
+# A driver and a passenger: this player gets a car and waits for the other one (passenger-rider.txt) to sit beside
+# it, then drives down the runway and back to a stop.
+0.2  warp 1600 -2494 14.0 4.71
+# (the server catches up with the jump before the car can be registered: driving-driver.txt)
+14.0 car 411
+15.0 warp 1600 -2494 14.0 4.71
+20.0 shot passenger-sat
+22.0 mark drive
+22.0 pad ButtonCross 255
+25.0 shot driving
+27.0 pad ButtonCross 0
+27.0 pad ButtonSquare 255
+30.0 pad ButtonSquare 0
+30.0 pad RightShoulder1 255
+34.0 quit

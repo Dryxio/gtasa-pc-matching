@@ -128,13 +128,16 @@ there in one go beyond 3 m). Two games on one Mac: 4 to 5 cm of gap on average w
 the cost: the first place that assumed one player, the shadow manager, crashed the game on shutdown; each such
 place is found and decided as it shows up or by going through them.
 
-**As built (2026-12-07), driving:** the vehicle a player drives travels in that player's state, which is longer
-then (33 bytes more: the orientation as a quaternion, the turn speed, the model, steering, accelerator, brake).
-The receiving game makes the vehicle, sits the remote player in it and puts the driving commands on the player's
-pad; each vehicle type reads its driver's pad, where the engine took the ped type for the pad's number. The gap in
-place, orientation and both speeds is closed at the same rate as on foot (put there in one go beyond 8 m). An
-Infernus at 180 km/h: 3 cm of gap on average. This is a stopgap in one respect: a vehicle is part of its driver
-and not an entity, so it's gone when nobody drives it. Entities with owners (decision 4) replace that.
+**As built (2026-12-07), vehicles:** a vehicle is the first kind of entity with an owner. The server gives it an
+id when a player's game registers it (a vehicle of that game the player gets into), keeps its seats and names its
+owner: the driver's game, else the last driver's while that player is within 200 units, else the nearest
+player's, else nobody's. The owner sends the vehicle's place, orientation and speeds (52 bytes) every tick it
+changes and once a second at rest; the server believes them from the owner only and sends each client the
+vehicles within 300 units it doesn't own, the longest unsent first. A player's state names the vehicle and seat
+it's in or getting into (8 bytes more), plus the driver's commands, which go on the remote player's pad so that
+each game drives the vehicle between corrections; each vehicle type reads its driver's pad, where the engine took
+the ped type for the pad's number. Getting in and out are the game's own tasks given to the remote player. An
+Infernus at 180 km/h: 1 cm of gap on average.
 
 ### 6. The server decides what matters
 

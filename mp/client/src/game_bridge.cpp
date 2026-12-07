@@ -19,7 +19,9 @@
 #include "Peds/PlayerPed.h"
 #include "Peds/copped.h"
 #include "Renderer/Streaming.h"
+#include "Task/TaskCar.h"
 #include "Task/TaskCarAccessories.h"
+#include "Task/TaskCarUtils.h"
 #include "Task/TaskPlayer.h"
 #include "Task/TaskTypes.h"
 #include "Vehicles/Automobile.h"
@@ -60,15 +62,23 @@ typedef char MpGroupsMatchSlots[CPedGroups::MAX_NUM_GROUPS == 8 + MP_MAX_REMOTE_
 static uint32 lastDuckPress[WORLD_MAX_PLAYERS];
 static uint32 lastJumpPress[WORLD_MAX_PLAYERS];
 
-// the vehicle a remote player drives, by the player's slot: made for it, and gone when it gets out
-static CVehicle *remoteVehicle[WORLD_MAX_PLAYERS];
+// A remote player and vehicles, by the player's slot: on foot, getting into one (the game's own task plays it),
+// sat in one, or getting out.
+enum RemoteStage { STAGE_FOOT, STAGE_ENTERING, STAGE_SEATED, STAGE_LEAVING };
+static RemoteStage remoteStage[WORLD_MAX_PLAYERS];
+static int remoteVehicle[WORLD_MAX_PLAYERS];  // the vehicle's handle, or -1
+static int remoteSeat[WORLD_MAX_PLAYERS];
+static uint32 remoteStageSince[WORLD_MAX_PLAYERS];
+// getting in or out that takes longer than this is cut short: the player is put where its own game has it
+static const uint32 kEnterMs = 6000;
+static const uint32 kLeaveMs = 3000;
 // a vehicle further than this from where its own game has it is put there
 static const float kVehicleJumpDistance = 8.0f;
 static const float kStickFull = 128.0f;
 static const float kSteerFull = 127.0f;
 
-// Whether a vehicle of this class is one a remote player is shown driving. A train runs on its track and a
-// trailer is towed: they come with the vehicles that are entities of their own.
+// Whether a vehicle of this class is one the world has. A train runs on its track and a trailer is towed: they
+// need more than a place and an orientation, and aren't synchronised yet.
 static bool IsDrivableClass(int32 vehicleClass)
 {
     switch (vehicleClass) {
@@ -145,8 +155,27 @@ static bool IsJumping(CPed *ped)
     return ped->GetPedIntelligence()->FindTaskByType(CTaskTypes::TASK_COMPLEX_JUMP) != NULL;
 }
 
-int MpGameLocalPlayer(MpPlayerState *state)
+// A vehicle's handle is the pool's: it stops naming the vehicle when the game deletes it.
+static CVehicle *VehicleAt(int handle)
 {
+    return handle < 0 ? NULL : CPools::GetVehiclePool().GetAt(handle);
+}
+
+// 0 for the driver's, 1 and up for the passengers', -1 if the ped isn't sat in it
+static int SeatOf(CVehicle *vehicle, CPed *ped)
+{
+    if (vehicle->pDriver == ped)
+        return 0;
+    for (int i = 0; i < vehicle->m_nMaxPassengers; i++) {
+        if (vehicle->pPassengers[i] == ped)
+            return i + 1;
+    }
+    return -1;
+}
+
+int MpGameLocalPlayer(MpPlayerState *state, int *vehicleHandle)
+{
+    *vehicleHandle = -1;
     CPlayerPed *ped = FindPlayerPed();
     if (ped == NULL)
         return 0;
@@ -187,38 +216,62 @@ int MpGameLocalPlayer(MpPlayerState *state)
         if (IsJumping(ped))
             state->flags |= MP_STATE_JUMP;
     }
-    // The vehicle it drives travels in its state: where the vehicle is and how it moves, and the driving commands.
-    // A passenger is sent as on foot until vehicles are entities of their own.
+    // Sat in a vehicle: which seat, and where the vehicle is (the vehicle itself is sent apart, by the game that
+    // simulates it). At the wheel, the driving commands.
     CVehicle *vehicle = ped->m_nPedFlags.bInVehicle ? ped->m_pMyVehicle : NULL;
-    if (vehicle != NULL && vehicle->pDriver == ped && IsDrivableClass(vehicle->GetVehicleType())) {
+    int seat = vehicle != NULL && IsDrivableClass(vehicle->GetVehicleType()) ? SeatOf(vehicle, ped) : -1;
+    if (seat >= 0) {
         const CVector &place = vehicle->GetPosition();
         const CVector &moving = vehicle->GetMoveSpeed();
-        const CVector &turning = vehicle->GetTurnSpeed();
         state->position[0] = place.x;
         state->position[1] = place.y;
         state->position[2] = place.z;
         state->velocity[0] = moving.x * kStepsPerSecond;
         state->velocity[1] = moving.y * kStepsPerSecond;
         state->velocity[2] = moving.z * kStepsPerSecond;
-        state->turn_speed[0] = turning.x * kStepsPerSecond;
-        state->turn_speed[1] = turning.y * kStepsPerSecond;
-        state->turn_speed[2] = turning.z * kStepsPerSecond;
-        RotationOf(vehicle->GetMatrix(), state->rotation);
-        state->vehicle_model = (uint16_t)vehicle->GetModelIndex();
-        // the steering as the vehicle has it, smoothed from the stick or the mouse; the pedals as the pad has them
-        float steer = CMaths::Max(-1.0f, CMaths::Min(1.0f, vehicle->GetSteer()));
-        state->steer = (int8_t)(steer * kSteerFull);
-        if (pad != NULL) {
-            int accelerate = pad->GetAccelerate();
-            int brake = pad->GetBrake();
-            state->gas = (uint8_t)(accelerate < 0 ? 0 : accelerate > 255 ? 255 : accelerate);
-            state->brake = (uint8_t)(brake < 0 ? 0 : brake > 255 ? 255 : brake);
-            if (pad->GetHandBrake())
-                state->flags |= MP_STATE_HANDBRAKE;
+        state->seat = (uint8_t)seat;
+        if (seat == 0) {
+            // the steering as the vehicle has it, smoothed from the stick or the mouse; the pedals as the pad has
+            // them
+            float steer = CMaths::Max(-1.0f, CMaths::Min(1.0f, vehicle->GetSteer()));
+            state->steer = (int8_t)(steer * kSteerFull);
+            if (pad != NULL) {
+                int accelerate = pad->GetAccelerate();
+                int brake = pad->GetBrake();
+                state->gas = (uint8_t)(accelerate < 0 ? 0 : accelerate > 255 ? 255 : accelerate);
+                state->brake = (uint8_t)(brake < 0 ? 0 : brake > 255 ? 255 : brake);
+                if (pad->GetHandBrake())
+                    state->flags |= MP_STATE_HANDBRAKE;
+            }
         }
         state->flags |= MP_STATE_VEHICLE;
+        *vehicleHandle = CPools::GetVehiclePool().GetIndex(vehicle);
+    } else if (!ped->m_nPedFlags.bInVehicle) {
+        // Getting into one, from the walk to its door on: the seat is asked for from here.
+        CTask *task = ped->GetPedIntelligence()->FindTaskActiveByType(CTaskTypes::TASK_COMPLEX_ENTER_CAR_AS_DRIVER);
+        CVehicle *target = task != NULL ? ((CTaskComplexEnterCar *)task)->GetTargetVehicle() : NULL;
+        if (target != NULL && IsDrivableClass(target->GetVehicleType())) {
+            state->seat = 0;
+            state->flags |= MP_STATE_ENTERING;
+            *vehicleHandle = CPools::GetVehiclePool().GetIndex(target);
+        }
     }
     return 1;
+}
+
+void MpGameLocalLeaveVehicle(void)
+{
+    CPlayerPed *ped = FindPlayerPed();
+    if (ped == NULL)
+        return;
+    CVehicle *vehicle = ped->m_nPedFlags.bInVehicle ? ped->m_pMyVehicle : NULL;
+    ped->GetPedIntelligence()->FlushImmediately(false);  // an entering under way stops there
+    if (vehicle != NULL && ped->m_nPedFlags.bInVehicle) {
+        CTaskSimpleCarSetPedOut task(vehicle, CCarEnterExit::ComputeTargetDoorToExit(*vehicle, *ped), false);
+        task.SetIsWarpingPedOutOfCar();
+        task.ProcessPed(ped);
+    }
+    ped->GetPedIntelligence()->AddTaskDefault(new CTaskSimplePlayerOnFoot(), false);
 }
 
 static CPlayerPed *RemotePed(int slot)
@@ -282,7 +335,9 @@ static void SetDrivingCommands(int slot, CVehicle *vehicle, const MpPlayerState 
         pad->NewState.RightShoulder1 = kButtonDown;
 }
 
-static void PlaceVehicle(CVehicle *vehicle, const MpPlayerState *state)
+static void Place(CPlayerPed *ped, const MpPlayerState *state);
+
+static void PlaceVehicle(CVehicle *vehicle, const MpVehicleState *state)
 {
     SetRotation(vehicle->GetMatrix(), state->rotation);
     vehicle->SetPosition(CVector(state->position[0], state->position[1], state->position[2]));
@@ -290,43 +345,59 @@ static void PlaceVehicle(CVehicle *vehicle, const MpPlayerState *state)
     vehicle->SetTurnSpeed(CVector(state->turn_speed[0], state->turn_speed[1], state->turn_speed[2]) / kStepsPerSecond);
 }
 
-// Takes the remote player out of the vehicle it was shown driving, and the vehicle out of the world: until
-// vehicles are entities of their own, one nobody drives isn't shown.
-static void LeaveVehicle(int slot, CPlayerPed *ped)
+int MpGameVehicleRead(int handle, MpVehicleState *state, uint16_t *model)
 {
-    CVehicle *vehicle = remoteVehicle[slot];
+    CVehicle *vehicle = VehicleAt(handle);
     if (vehicle == NULL)
-        return;
-    remoteVehicle[slot] = NULL;
-    if (ped != NULL && ped->m_nPedFlags.bInVehicle) {
-        ped->GetPedIntelligence()->FlushImmediately(false);
-        CTaskSimpleCarSetPedOut task(vehicle, 0, false);
-        task.SetIsWarpingPedOutOfCar();
-        task.ProcessPed(ped);
-        ped->GetPedIntelligence()->AddTaskDefault(new CTaskSimplePlayerOnFoot(), false);
-    }
-    CWorld::Remove(vehicle);
-    CWorld::RemoveReferencesToDeletedObject(vehicle);
-    delete vehicle;
+        return 0;
+    const CVector &place = vehicle->GetPosition();
+    const CVector &moving = vehicle->GetMoveSpeed();
+    const CVector &turning = vehicle->GetTurnSpeed();
+    state->position[0] = place.x;
+    state->position[1] = place.y;
+    state->position[2] = place.z;
+    state->velocity[0] = moving.x * kStepsPerSecond;
+    state->velocity[1] = moving.y * kStepsPerSecond;
+    state->velocity[2] = moving.z * kStepsPerSecond;
+    state->turn_speed[0] = turning.x * kStepsPerSecond;
+    state->turn_speed[1] = turning.y * kStepsPerSecond;
+    state->turn_speed[2] = turning.z * kStepsPerSecond;
+    RotationOf(vehicle->GetMatrix(), state->rotation);
+    *model = (uint16_t)vehicle->GetModelIndex();
+    return 1;
 }
 
-// Makes the vehicle the remote player drives, as the vehicle cheats make one (Control/cheat.cpp), and sits the
-// player in it as the script's WARP_CHAR_INTO_CAR does (Control/script4.cpp). Says whether it could.
-static bool EnterVehicle(int slot, CPlayerPed *ped, const MpPlayerState *state)
+void MpGameVehicleSetOwned(int handle, int owned)
 {
-    int32 model = state->vehicle_model;
+    CVehicle *vehicle = VehicleAt(handle);
+    if (vehicle == NULL)
+        return;
+    // Nothing in this game damages a vehicle another game simulates: its damage is that game's to report, and
+    // comes with its synchronisation.
+    bool proof = !owned;
+    vehicle->m_nPhysicalFlags.bNotDamagedByBullets = proof;
+    vehicle->m_nPhysicalFlags.bNotDamagedByFlames = proof;
+    vehicle->m_nPhysicalFlags.bNotDamagedByCollisions = proof;
+    vehicle->m_nPhysicalFlags.bNotDamagedByMelee = proof;
+    vehicle->m_nPhysicalFlags.bIgnoresExplosions = proof;
+}
+
+// Made as the vehicle cheats make one (Control/cheat.cpp).
+int MpGameVehicleCreate(uint16_t modelNumber, const MpVehicleState *state)
+{
+    int32 model = modelNumber;
     CBaseModelInfo *info = CModelInfo::GetModelInfo(model);
     if (info == NULL || info->GetModelType() != MI_TYPE_VEHICLE)
-        return false;
+        return -1;
     int32 vehicleClass = ((CVehicleModelInfo *)info)->GetVehicleClass();
     if (!IsDrivableClass(vehicleClass) || CPools::GetVehiclePool().GetNoOfFreeSpaces() < 8)  // room left for the game's own
-        return false;
+        return -1;
 
     uint32 flags = CStreaming::GetModelFlags(model);
     CStreaming::RequestModel(model, STRFLAG_DONTDELETE);
     CStreaming::LoadAllRequestedModels(false);
     if (!CStreaming::HasModelLoaded(model))
-        return false;
+        return -1;
     if (!(flags & STRFLAG_DONTDELETE)) {
         CStreaming::SetModelIsDeletable(model);
         CStreaming::SetModelTxdIsDeletable(model);
@@ -360,39 +431,30 @@ static bool EnterVehicle(int slot, CPlayerPed *ped, const MpPlayerState *state)
         break;
     }
     if (vehicle == NULL)
-        return false;
+        return -1;
 
     PlaceVehicle(vehicle, state);
     vehicle->SetStatus(STATUS_ABANDONED);
-    // nobody in this game gets in it or takes it: it's its driver's
-    vehicle->SetCarDoorLocks(CARLOCK_LOCKED);
-    vehicle->m_nVehicleFlags.bHasBeenOwnedByPlayer = true;  // or sitting the player in it is a car theft
-    // Nothing in this game damages it: its damage is its own game's to report, and comes with its synchronisation.
-    vehicle->m_nPhysicalFlags.bNotDamagedByBullets = true;
-    vehicle->m_nPhysicalFlags.bNotDamagedByFlames = true;
-    vehicle->m_nPhysicalFlags.bNotDamagedByCollisions = true;
-    vehicle->m_nPhysicalFlags.bNotDamagedByMelee = true;
-    vehicle->m_nPhysicalFlags.bIgnoresExplosions = true;
+    vehicle->SetCarDoorLocks(CARLOCK_UNLOCKED);
+    vehicle->m_nVehicleFlags.bHasBeenOwnedByPlayer = true;  // or sitting a player in it is a car theft
     CWorld::Add(vehicle);
-
-    ped->GetPedIntelligence()->FlushImmediately(false);
-    CTaskSimpleCarSetPedInAsDriver task(vehicle, NULL);
-    task.SetIsWarpingPedIntoCar();
-    task.ProcessPed(ped);
-    remoteVehicle[slot] = vehicle;
-    return true;
+    int handle = CPools::GetVehiclePool().GetIndex(vehicle);
+    MpGameVehicleSetOwned(handle, 0);
+    return handle;
 }
 
-// Gives the vehicle its commands and closes the gap to where its own game has it: its place and its orientation,
-// and how it moves and turns, so that what's left to close doesn't grow back.
-static void UpdateVehicle(int slot, CVehicle *vehicle, const MpPlayerState *state)
+// Closes a share of the gap to where its own game has it: its place and its orientation, and how it moves and
+// turns, so that what's left to close doesn't grow back.
+int MpGameVehicleUpdate(int handle, const MpVehicleState *state)
 {
-    SetDrivingCommands(slot, vehicle, state);
+    CVehicle *vehicle = VehicleAt(handle);
+    if (vehicle == NULL)
+        return 0;
     CVector target(state->position[0], state->position[1], state->position[2]);
     CVector gap = target - vehicle->GetPosition();
     if (gap.Magnitude() > kVehicleJumpDistance) {
         PlaceVehicle(vehicle, state);
-        return;
+        return 1;
     }
     float share = kCorrectionRate * CTimer::GetTimeStep() / kStepsPerSecond;
     if (share > 1.0f)
@@ -413,6 +475,181 @@ static void UpdateVehicle(int slot, CVehicle *vehicle, const MpPlayerState *stat
     CVector turning = CVector(state->turn_speed[0], state->turn_speed[1], state->turn_speed[2]) / kStepsPerSecond;
     vehicle->SetMoveSpeed(vehicle->GetMoveSpeed() + (moving - vehicle->GetMoveSpeed()) * share);
     vehicle->SetTurnSpeed(vehicle->GetTurnSpeed() + (turning - vehicle->GetTurnSpeed()) * share);
+    return 1;
+}
+
+int MpGameVehicleGap(int handle, const MpVehicleState *state, float *gap)
+{
+    CVehicle *vehicle = VehicleAt(handle);
+    if (vehicle == NULL)
+        return 0;
+    *gap = (CVector(state->position[0], state->position[1], state->position[2]) - vehicle->GetPosition()).Magnitude2D();
+    return 1;
+}
+
+// Out of the vehicle at once, as the script's warps do, and on foot again.
+static void WarpOut(CPed *ped, CVehicle *vehicle)
+{
+    ped->GetPedIntelligence()->FlushImmediately(false);
+    if (ped->m_nPedFlags.bInVehicle) {
+        CTaskSimpleCarSetPedOut task(vehicle, CCarEnterExit::ComputeTargetDoorToExit(*vehicle, *ped), false);
+        task.SetIsWarpingPedOutOfCar();
+        task.ProcessPed(ped);
+    }
+    if (ped->IsPlayer())
+        ped->GetPedIntelligence()->AddTaskDefault(new CTaskSimplePlayerOnFoot(), false);
+}
+
+void MpGameVehicleRemove(int handle)
+{
+    CVehicle *vehicle = VehicleAt(handle);
+    if (vehicle == NULL)
+        return;
+    // whoever is in it is put out first: the players, this game's or the others'
+    if (vehicle->pDriver != NULL)
+        WarpOut(vehicle->pDriver, vehicle);
+    for (int i = 0; i < vehicle->m_nMaxPassengers; i++) {
+        if (vehicle->pPassengers[i] != NULL)
+            WarpOut(vehicle->pPassengers[i], vehicle);
+    }
+    for (int slot = MP_FIRST_REMOTE_PLAYER; slot < WORLD_MAX_PLAYERS; slot++) {
+        if (remoteVehicle[slot] == handle) {
+            if (remoteStage[slot] == STAGE_ENTERING && CWorld::Players[slot].pPed != NULL)
+                WarpOut(CWorld::Players[slot].pPed, vehicle);
+            remoteStage[slot] = STAGE_FOOT;
+            remoteVehicle[slot] = -1;
+        }
+    }
+    CWorld::Remove(vehicle);
+    CWorld::RemoveReferencesToDeletedObject(vehicle);
+    delete vehicle;
+}
+
+// Sits the remote player in the seat at once, as the script's WARP_CHAR_INTO_CAR and its passenger form do
+// (Control/script4.cpp, script6.cpp).
+static void WarpIn(CPlayerPed *ped, CVehicle *vehicle, int seat)
+{
+    if (ped->m_nPedFlags.bInVehicle && ped->m_pMyVehicle != NULL)
+        WarpOut(ped, ped->m_pMyVehicle);
+    ped->GetPedIntelligence()->FlushImmediately(false);
+    if (seat == 0) {
+        CTaskSimpleCarSetPedInAsDriver task(vehicle, NULL);
+        task.SetIsWarpingPedIntoCar();
+        task.ProcessPed(ped);
+    } else {
+        int door = CCarEnterExit::ComputeTargetDoorToEnterAsPassenger(*vehicle, seat - 1);
+        CTaskSimpleCarSetPedInAsPassenger task(vehicle, door, NULL);
+        task.SetIsWarpingPedIntoCar();
+        task.ProcessPed(ped);
+    }
+}
+
+static void SetStage(int slot, RemoteStage stage, int vehicleHandle, int seat)
+{
+    remoteStage[slot] = stage;
+    remoteVehicle[slot] = vehicleHandle;
+    remoteSeat[slot] = seat;
+    remoteStageSince[slot] = CTimer::GetTimeInMilliseconds();
+}
+
+// Keeps the remote player where its state says it is about vehicles: sat in one, getting into one or on foot.
+// Getting in and out are the game's own tasks, so they're animated as the local player's are; one that takes too
+// long, or that the game can't play (the seat is taken here, the door is blocked), is cut short. Says whether the
+// player is on foot and to be moved as such.
+static bool UpdateSeat(int slot, CPlayerPed *ped, const MpPlayerState *state, int vehicleHandle)
+{
+    uint32 now = CTimer::GetTimeInMilliseconds();
+    CVehicle *vehicle = VehicleAt(vehicleHandle);
+    bool sat = ped->m_nPedFlags.bInVehicle && ped->m_pMyVehicle != NULL;
+    CPad *pad = CPad::GetPad(slot);
+
+    // the vehicle it was in or getting into is gone from this game
+    if (remoteStage[slot] != STAGE_FOOT && VehicleAt(remoteVehicle[slot]) == NULL) {
+        if (!sat)
+            ped->GetPedIntelligence()->AddTaskDefault(new CTaskSimplePlayerOnFoot(), false);
+        SetStage(slot, STAGE_FOOT, -1, 0);
+    }
+
+    if ((state->flags & MP_STATE_VEHICLE) && vehicle != NULL) {
+        int seat = state->seat;
+        if (seat > vehicle->m_nMaxPassengers)
+            seat = vehicle->m_nMaxPassengers;  // a seat this model doesn't have here
+        bool there = sat && ped->m_pMyVehicle == vehicle && SeatOf(vehicle, ped) == seat;
+        if (!there) {
+            // still getting in by the game's task: let it finish
+            if (remoteStage[slot] == STAGE_ENTERING && remoteVehicle[slot] == vehicleHandle &&
+                now - remoteStageSince[slot] < kEnterMs) {
+                pad->OldState = pad->NewState;
+                pad->NewState.Clear();
+                return false;
+            }
+            WarpIn(ped, vehicle, seat);
+        }
+        if (remoteStage[slot] != STAGE_SEATED || remoteVehicle[slot] != vehicleHandle)
+            SetStage(slot, STAGE_SEATED, vehicleHandle, seat);
+        if (seat == 0) {
+            SetDrivingCommands(slot, vehicle, state);
+            // nobody in this game takes the wheel from it: the seat is the server's to give
+            vehicle->SetCarDoorLocks(CARLOCK_LOCKED);
+        } else {
+            pad->OldState = pad->NewState;
+            pad->NewState.Clear();
+        }
+        return false;
+    }
+
+    if ((state->flags & MP_STATE_ENTERING) && vehicle != NULL && !sat) {
+        if (remoteStage[slot] != STAGE_ENTERING || remoteVehicle[slot] != vehicleHandle) {
+            ped->GetPedIntelligence()->FlushImmediately(false);
+            ped->GetPedIntelligence()->AddTaskDefault(new CTaskSimplePlayerOnFoot(), false);
+            CTask *task = state->seat == 0
+                              ? (CTask *)new CTaskComplexEnterCarAsDriver(vehicle)
+                              : (CTask *)new CTaskComplexEnterCarAsPassenger(vehicle, state->seat - 1, false);
+            ped->GetPedIntelligence()->AddTaskPrimaryMaybeInGroup(task, false);
+            SetStage(slot, STAGE_ENTERING, vehicleHandle, state->seat);
+        }
+        pad->OldState = pad->NewState;
+        pad->NewState.Clear();
+        return false;
+    }
+
+    // on foot, in its own game
+    if (sat) {
+        CVehicle *leaving = ped->m_pMyVehicle;
+        if (remoteStage[slot] != STAGE_LEAVING) {
+            if (leaving->pDriver == ped)
+                leaving->SetCarDoorLocks(CARLOCK_UNLOCKED);
+            ped->GetPedIntelligence()->AddTaskPrimaryMaybeInGroup(new CTaskComplexLeaveCar(leaving, 0, 0, true, false),
+                                                                  false);
+            SetStage(slot, STAGE_LEAVING, CPools::GetVehiclePool().GetIndex(leaving), 0);
+        } else if (now - remoteStageSince[slot] > kLeaveMs) {
+            WarpOut(ped, leaving);
+            Place(ped, state);
+            SetStage(slot, STAGE_FOOT, -1, 0);
+            return true;
+        }
+        pad->OldState = pad->NewState;
+        pad->NewState.Clear();
+        return false;
+    }
+    if (remoteStage[slot] == STAGE_ENTERING) {
+        // it gave up getting in
+        ped->GetPedIntelligence()->FlushImmediately(false);
+        ped->GetPedIntelligence()->AddTaskDefault(new CTaskSimplePlayerOnFoot(), false);
+        SetStage(slot, STAGE_FOOT, -1, 0);
+    } else if (remoteStage[slot] == STAGE_LEAVING) {
+        // out of the seat: the rest of getting out (closing the door) plays before it's moved again
+        if (ped->GetPedIntelligence()->FindTaskActiveByType(CTaskTypes::TASK_COMPLEX_LEAVE_CAR) != NULL &&
+            now - remoteStageSince[slot] < kLeaveMs) {
+            pad->OldState = pad->NewState;
+            pad->NewState.Clear();
+            return false;
+        }
+        SetStage(slot, STAGE_FOOT, -1, 0);
+    } else if (remoteStage[slot] == STAGE_SEATED) {
+        SetStage(slot, STAGE_FOOT, -1, 0);
+    }
+    return true;
 }
 
 static void Place(CPlayerPed *ped, const MpPlayerState *state)
@@ -444,7 +681,9 @@ int MpGameRemoteCreate(const MpPlayerState *state)
     pad->OldState.Clear();
     lastDuckPress[slot] = 0;
     lastJumpPress[slot] = 0;
-    remoteVehicle[slot] = NULL;
+    remoteStage[slot] = STAGE_FOOT;
+    remoteVehicle[slot] = -1;
+    remoteSeat[slot] = 0;
 
     CPlayerPed::SetupPlayerPed(slot);
     CPlayerPed *ped = CWorld::Players[slot].pPed;
@@ -467,27 +706,13 @@ int MpGameRemoteCreate(const MpPlayerState *state)
     return slot;
 }
 
-int MpGameRemoteUpdate(int slot, const MpPlayerState *state)
+int MpGameRemoteUpdate(int slot, const MpPlayerState *state, int vehicleHandle)
 {
     CPlayerPed *ped = RemotePed(slot);
     if (ped == NULL)
         return 0;
-
-    // In a vehicle: the one its game says, made when it gets in and gone when it gets out.
-    CVehicle *vehicle = remoteVehicle[slot];
-    bool drives = (state->flags & MP_STATE_VEHICLE) != 0;
-    if (vehicle != NULL && (!drives || vehicle->GetModelIndex() != state->vehicle_model ||
-                            !ped->m_nPedFlags.bInVehicle || vehicle->pDriver != ped)) {
-        LeaveVehicle(slot, ped);
-        Place(ped, state);
-        vehicle = NULL;
-    }
-    if (drives && vehicle == NULL && EnterVehicle(slot, ped, state))
-        vehicle = remoteVehicle[slot];
-    if (vehicle != NULL) {
-        UpdateVehicle(slot, vehicle, state);
+    if (!UpdateSeat(slot, ped, state, vehicleHandle))
         return 1;
-    }
     SetCommands(slot, ped, state);
 
     // The commands move it as the game moves a player; this closes what gap is left to where its own game has it.
@@ -513,7 +738,15 @@ void MpGameRemoteRemove(int slot)
     CPlayerPed *ped = RemotePed(slot);
     if (ped == NULL)
         return;
-    LeaveVehicle(slot, ped);
+    if (ped->m_nPedFlags.bInVehicle && ped->m_pMyVehicle != NULL) {
+        if (ped->m_pMyVehicle->pDriver == ped)
+            ped->m_pMyVehicle->SetCarDoorLocks(CARLOCK_UNLOCKED);
+        WarpOut(ped, ped->m_pMyVehicle);
+    } else {
+        ped->GetPedIntelligence()->FlushImmediately(false);
+    }
+    remoteStage[slot] = STAGE_FOOT;
+    remoteVehicle[slot] = -1;
     CPlayerPed::RemovePlayerPed(slot);
     CWorld::Players[slot].PlayerPedData.m_bMpRemote = false;
     CPad::GetPad(slot)->NewState.Clear();
@@ -525,8 +758,9 @@ int MpGameRemoteGap(int slot, const MpPlayerState *state, float *gap)
     CPlayerPed *ped = RemotePed(slot);
     if (ped == NULL)
         return 0;
-    const CVector &place = remoteVehicle[slot] != NULL ? remoteVehicle[slot]->GetPosition() : ped->GetPosition();
-    *gap = (CVector(state->position[0], state->position[1], state->position[2]) - place).Magnitude2D();
+    if (remoteStage[slot] != STAGE_FOOT)
+        return 0;  // in a vehicle or between the two: the vehicle's gap is the measure
+    *gap = (CVector(state->position[0], state->position[1], state->position[2]) - ped->GetPosition()).Magnitude2D();
     return 1;
 }
 
@@ -637,6 +871,34 @@ int MpGameTestCommand(const char *line)
         }
         TheCamera.SetCameraDirectlyBehindForFollowPed_CamOnAString();
         return 1;
+    }
+    if (strncmp(line, "passenger", 9) == 0) {
+        // into the nearest vehicle's first free passenger seat, as the script's WARP_CHAR_INTO_CAR_AS_PASSENGER
+        CVehicle *nearest = NULL;
+        float nearestDistance = 30.0f;
+        for (int i = 0; i < CPools::GetVehiclePool().GetSize(); i++) {
+            CVehicle *vehicle = CPools::GetVehiclePool().GetSlot(i);
+            if (vehicle == NULL || vehicle == ped->m_pMyVehicle)
+                continue;
+            float distance = (vehicle->GetPosition() - ped->GetPosition()).Magnitude();
+            if (distance < nearestDistance) {
+                nearestDistance = distance;
+                nearest = vehicle;
+            }
+        }
+        if (nearest == NULL)
+            return 0;
+        for (int seat = 0; seat < nearest->m_nMaxPassengers; seat++) {
+            if (nearest->pPassengers[seat] == NULL) {
+                ped->GetPedIntelligence()->FlushImmediately(false);
+                CTaskSimpleCarSetPedInAsPassenger task(
+                    nearest, CCarEnterExit::ComputeTargetDoorToEnterAsPassenger(*nearest, seat), NULL);
+                task.SetIsWarpingPedIntoCar();
+                task.ProcessPed(ped);
+                return 1;
+            }
+        }
+        return 0;
     }
     if (sscanf(line, "car %d", &value) == 1) {
         // a vehicle in front of the player, as the vehicle cheats make one, and the player sat in it as the script's

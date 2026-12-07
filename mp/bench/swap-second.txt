@@ -1,0 +1,21 @@
+# The other half of swap-first.txt: stands by the car (ahead and to the right), sees its driver get out, then gets
+# in and drives it.
+0.2  warp 1603 -2488 14.0 3.14
+16.6 shot driver-sat
+17.2 shot driver-gets-out-1
+17.6 shot driver-gets-out-2
+18.0 shot driver-gets-out-3
+18.4 shot driver-gets-out-4
+18.8 shot driver-gets-out-5
+19.4 shot driver-gets-out-6
+22.0 shot car-left
+29.0 mark get in
+29.0 pad ButtonTriangle 255
+29.2 pad ButtonTriangle 0
+35.0 mark drive
+35.0 pad ButtonCross 255
+38.0 pad ButtonCross 0
+38.0 pad ButtonSquare 255
+40.0 pad ButtonSquare 0
+40.0 mark stop
+46.0 quit

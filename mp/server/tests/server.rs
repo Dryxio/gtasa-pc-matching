@@ -7,11 +7,13 @@ use std::sync::Arc;
 use std::thread::{sleep, spawn, JoinHandle};
 use std::time::{Duration, Instant};
 
-use sao_core::client::{Client, Status};
+use sao_core::client::{Client, RemoteVehicle, Status, VehicleEvent};
 use sao_core::conn::Connection;
 use sao_core::crypto::{derive_session_keys, Cipher, Direction, KeyPair};
 use sao_core::handshake;
-use sao_core::proto::{packet, reject, state_flags, Message, PlayerState, MAX_DATAGRAM};
+use sao_core::proto::{
+    packet, reject, state_flags, Message, PlayerState, VehicleState, MAX_DATAGRAM,
+};
 use sao_server::{Config, Server, Stats};
 
 struct Running {
@@ -238,70 +240,224 @@ fn a_teleport_is_refused_and_a_run_is_not() {
     );
 }
 
-/// A driver's vehicle reaches the others whole, and a vehicle no game has is refused.
-#[test]
-fn a_driven_vehicle_reaches_the_others() {
-    let server = Running::start(Config::default());
-    let (mut driver, mut watcher) = (server.client("driver"), server.client("watcher"));
-    watcher.set_state(at(12.0, 10.0));
-    let driving = PlayerState {
-        flags: state_flags::VEHICLE,
+fn vehicle_at(x: f32, y: f32) -> VehicleState {
+    VehicleState {
+        position: [x, y, 13.0],
         rotation: [0.0, 0.0, 0.6, 0.8],
-        turn_speed: [0.0, 0.0, 0.5],
-        vehicle_model: 411,
-        steer: -40,
-        gas: 255,
-        ..at(10.0, 10.0)
-    };
-    driver.set_state(driving);
-    let seen = |clients: &[&mut Client]| {
-        clients[1]
-            .remotes()
-            .find(|remote| remote.name == "driver")
-            .and_then(|remote| remote.sample)
-            .map(|(state, _)| state)
-    };
+        ..Default::default()
+    }
+}
+
+fn sat_in(vehicle_id: u32, seat: u8, x: f32, y: f32) -> PlayerState {
+    PlayerState {
+        flags: state_flags::VEHICLE,
+        vehicle_id,
+        seat,
+        ..at(x, y)
+    }
+}
+
+/// Pumps until the client has a vehicle event, and returns it.
+fn next_event(clients: &mut [&mut Client], of: usize) -> VehicleEvent {
+    let mut event = None;
+    let started = Instant::now();
+    while event.is_none() && started.elapsed() < Duration::from_secs(5) {
+        for client in clients.iter_mut() {
+            client.update();
+        }
+        event = clients[of].poll_event();
+        sleep(Duration::from_millis(10));
+    }
+    event.expect("a vehicle event")
+}
+
+/// Two players near each other, and a vehicle the first has registered: (server, driver, watcher, vehicle's id).
+fn with_a_vehicle(config: Config) -> (Running, Client, Client, u32) {
+    let server = Running::start(config);
+    let (mut driver, mut watcher) = (server.client("driver"), server.client("watcher"));
+    driver.set_state(at(10.0, 10.0));
+    watcher.set_state(at(12.0, 10.0));
     assert!(pump(
         &mut [&mut driver, &mut watcher],
         Duration::from_secs(5),
-        |clients| seen(clients) == Some(driving)
+        |clients| {
+            position_of(clients[1], "driver").is_some()
+                && position_of(clients[0], "watcher").is_some()
+        }
+    ));
+    driver.register_vehicle(77, 411, vehicle_at(11.0, 10.0));
+    let vehicle_id = loop {
+        if let VehicleEvent::Registered {
+            token: 77,
+            vehicle_id,
+        } = next_event(&mut [&mut driver, &mut watcher], 0)
+        {
+            break vehicle_id;
+        }
+    };
+    assert!(driver.owns_vehicle(vehicle_id));
+    (server, driver, watcher, vehicle_id)
+}
+
+fn seen_vehicle(client: &Client, vehicle_id: u32) -> Option<RemoteVehicle> {
+    client
+        .vehicles()
+        .find(|vehicle| vehicle.id == vehicle_id)
+        .copied()
+}
+
+/// A registered vehicle reaches the others from its owner, and goes to whoever sits at its wheel next.
+#[test]
+fn a_vehicle_is_the_worlds_and_changes_hands() {
+    let (server, mut driver, mut watcher, vehicle_id) = with_a_vehicle(Config::default());
+    let driver_id = driver.player_id().unwrap();
+
+    // the driver sits in it and drives it a little
+    driver.set_state(sat_in(vehicle_id, 0, 11.0, 10.0));
+    driver.set_vehicle(vehicle_id, vehicle_at(11.5, 10.0));
+    assert!(pump(
+        &mut [&mut driver, &mut watcher],
+        Duration::from_secs(5),
+        |clients| {
+            seen_vehicle(clients[1], vehicle_id).map_or(false, |vehicle| {
+                vehicle.model == 411
+                    && vehicle.owner == driver_id
+                    && vehicle.state == vehicle_at(11.5, 10.0)
+            }) && clients[1].remotes().any(|remote| {
+                remote.sample.map_or(false, |(state, _)| {
+                    state == sat_in(vehicle_id, 0, 11.0, 10.0)
+                })
+            })
+        }
+    ));
+    assert!(
+        seen_vehicle(&driver, vehicle_id).is_none(),
+        "a client isn't sent the vehicles it simulates"
+    );
+
+    // the watcher can't have the driver's seat, and can have the one beside it
+    watcher.set_state(sat_in(vehicle_id, 0, 11.5, 10.0));
+    assert_eq!(
+        next_event(&mut [&mut driver, &mut watcher], 1),
+        VehicleEvent::SeatRefused { vehicle_id }
+    );
+    watcher.set_state(sat_in(vehicle_id, 1, 11.5, 10.0));
+    assert!(pump(
+        &mut [&mut driver, &mut watcher],
+        Duration::from_secs(5),
+        |clients| {
+            clients[0]
+                .remotes()
+                .any(|remote| remote.sample.map_or(false, |(state, _)| state.seat == 1))
+        }
     ));
 
-    // a model that isn't a vehicle's, then an orientation that isn't one
-    driver.set_state(PlayerState {
-        vehicle_model: 7,
-        ..at(10.5, 10.0)
-    });
+    // the driver gets out; the watcher moves to the wheel, and its game simulates the vehicle from then on
+    driver.set_state(at(10.0, 10.0));
     pump(
         &mut [&mut driver, &mut watcher],
         Duration::from_millis(200),
         |_| false,
     );
-    driver.set_state(PlayerState {
-        flags: state_flags::VEHICLE,
-        vehicle_model: 7,
-        rotation: [0.0, 0.0, 0.0, 1.0],
-        ..at(10.5, 10.0)
-    });
-    pump(
-        &mut [&mut driver, &mut watcher],
-        Duration::from_millis(200),
-        |_| false,
-    );
-    driver.set_state(PlayerState {
-        rotation: [0.0; 4],
-        ..driving
-    });
-    pump(
-        &mut [&mut driver, &mut watcher],
-        Duration::from_millis(200),
-        |_| false,
-    );
-    let stats = server.stop();
     assert!(
-        stats.bad_commands >= 2,
-        "the vehicles no game has were counted"
+        driver.owns_vehicle(vehicle_id),
+        "an empty vehicle stays its last driver's while it's near"
     );
+    watcher.set_state(sat_in(vehicle_id, 0, 11.5, 10.0));
+    assert!(pump(
+        &mut [&mut driver, &mut watcher],
+        Duration::from_secs(5),
+        |clients| { clients[1].owns_vehicle(vehicle_id) && !clients[0].owns_vehicle(vehicle_id) }
+    ));
+    // what the old owner still says of it is no longer believed
+    driver.set_vehicle(vehicle_id, vehicle_at(15.0, 10.0));
+    watcher.set_vehicle(vehicle_id, vehicle_at(12.0, 10.0));
+    assert!(pump(
+        &mut [&mut driver, &mut watcher],
+        Duration::from_secs(5),
+        |clients| {
+            seen_vehicle(clients[0], vehicle_id)
+                .map_or(false, |vehicle| vehicle.state == vehicle_at(12.0, 10.0))
+        }
+    ));
+
+    let stats = server.stop();
+    assert_eq!(stats.vehicles_registered, 1);
+    assert!(stats.seats_refused >= 1);
+    assert_eq!(stats.violations(), 0, "nothing here is cheating");
+}
+
+/// A vehicle whose owner goes is the nearest player's.
+#[test]
+fn a_vehicle_outlives_its_owner() {
+    let (server, driver, mut watcher, vehicle_id) = with_a_vehicle(Config {
+        timeout: Duration::from_millis(300),
+        ..Config::default()
+    });
+    drop(driver);
+    assert!(pump(
+        &mut [&mut watcher],
+        Duration::from_secs(5),
+        |clients| clients[0].owns_vehicle(vehicle_id)
+    ));
+    server.stop();
+}
+
+/// Vehicles no game has, and vehicles that aren't the sender's.
+#[test]
+fn a_cheats_vehicles_are_refused() {
+    let (server, mut driver, mut cheat, vehicle_id) = with_a_vehicle(Config::default());
+    driver.set_vehicle(vehicle_id, vehicle_at(11.0, 10.0));
+    pump(
+        &mut [&mut driver, &mut cheat],
+        Duration::from_millis(200),
+        |_| false,
+    );
+
+    // a model that isn't a vehicle's, an orientation that isn't one, a vehicle across the map
+    cheat.register_vehicle(1, 7, vehicle_at(12.0, 10.0));
+    cheat.register_vehicle(
+        2,
+        411,
+        VehicleState {
+            rotation: [0.0; 4],
+            ..vehicle_at(12.0, 10.0)
+        },
+    );
+    cheat.register_vehicle(3, 411, vehicle_at(2000.0, 2000.0));
+    // a seat in a vehicle that doesn't exist, and one in a vehicle too far to reach
+    cheat.set_state(sat_in(9999, 0, 12.0, 10.0));
+    pump(
+        &mut [&mut driver, &mut cheat],
+        Duration::from_millis(300),
+        |_| false,
+    );
+    assert_eq!(
+        cheat.poll_event(),
+        Some(VehicleEvent::SeatRefused { vehicle_id: 9999 })
+    );
+    assert_eq!(
+        position_of(&driver, "watcher"),
+        Some([12.0, 10.0, 13.0]),
+        "a refused seat's sample isn't passed on"
+    );
+
+    // the owner teleports its vehicle
+    driver.set_vehicle(vehicle_id, vehicle_at(900.0, 900.0));
+    pump(
+        &mut [&mut driver, &mut cheat],
+        Duration::from_millis(300),
+        |_| false,
+    );
+    assert_eq!(
+        seen_vehicle(&cheat, vehicle_id).map(|vehicle| vehicle.state),
+        Some(vehicle_at(11.0, 10.0))
+    );
+
+    let stats = server.stop();
+    assert_eq!(stats.bad_vehicle, 3);
+    assert_eq!(stats.vehicles_registered, 1);
+    assert!(stats.too_fast > 0, "the vehicle's teleport was counted");
 }
 
 /// A raw socket that speaks the handshake by hand, to send what a real client never would.

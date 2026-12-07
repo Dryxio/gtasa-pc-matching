@@ -34,11 +34,14 @@ checked, sample by sample:
   games animate it, never where it is: each game draws it to the checked position. So a false command buys a
   wrong animation at most. They're still refused when no game could send them (an unknown flag, a stick pushed
   further than all the way).
-- **The vehicle driven:** it travels in its driver's state, so its place is checked as the player's is. Refused
-  when no game could send it: a model that isn't a vehicle's, an orientation that isn't one. Not checked yet:
-  that the player could be in that vehicle at all (anyone can claim to drive any vehicle model anywhere it stands),
-  and the speed against that vehicle's own. Both need the server to know the vehicles, which comes with the
-  entities.
+- **Vehicles:** a vehicle's place is believed from the game the server named its owner, and from no other;
+  it's checked as a player's is (numbers, the world's limits, the distance since the last sample) and its
+  orientation has to be one. A vehicle is registered only with a vehicle's model, near where the server believes
+  the player is, a few a second, and eight a player. A seat is given to the first that asks from near enough, and
+  a sample that claims a seat that isn't the player's is dropped and the player told to get out. Not checked yet:
+  that a player sat in a vehicle is where the vehicle is, the speed against that vehicle's own, and that a
+  registered vehicle exists in the player's game at all (a cheat can make vehicles appear for the others, eight
+  at most).
 - **Rate:** more messages than the protocol allows are dropped, per kind.
 - **State it depends on:** shooting needs the weapon, the ammunition, the reload time, being alive; entering needs
   being next to the door.

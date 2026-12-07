@@ -24,8 +24,9 @@ enum {
     MP_STATE_SPRINT = 1 << 0,
     MP_STATE_DUCK = 1 << 1,
     MP_STATE_JUMP = 1 << 2,
-    MP_STATE_VEHICLE = 1 << 3,    // driving a vehicle: the vehicle fields hold it
+    MP_STATE_VEHICLE = 1 << 3,    // sat in a vehicle: vehicle_id and seat say where
     MP_STATE_HANDBRAKE = 1 << 4,
+    MP_STATE_ENTERING = 1 << 5,   // on foot, getting into vehicle_id by seat's door
 };
 #define MP_MOVE_AMOUNT_FULL 128
 
@@ -39,11 +40,11 @@ typedef struct MpPlayerState {
     float move_heading;
     uint16_t flags;
     uint16_t move_amount;
-    // the vehicle the player drives, with MP_STATE_VEHICLE (position and velocity are then the vehicle's)
-    float rotation[4];    // a unit quaternion (x, y, z, w)
-    float turn_speed[3];  // radians a second about the world's axes
-    uint16_t vehicle_model;
-    int8_t steer;         // -128 (left) to 127
+    // the vehicle the player is in (MP_STATE_VEHICLE: position and velocity are then the vehicle's) or getting
+    // into (MP_STATE_ENTERING)
+    uint32_t vehicle_id;  // the server's id
+    uint8_t seat;         // 0 for the driver's
+    int8_t steer;         // the driver's commands: -128 (left) to 127
     uint8_t gas;          // 0 to 255
     uint8_t brake;
 } MpPlayerState;
@@ -55,6 +56,38 @@ typedef struct MpRemotePlayer {
     MpPlayerState state;
     char name[64];       // UTF-8, always ended by a 0
 } MpRemotePlayer;
+
+// proto.rs's VehicleState: where a vehicle is and how it moves, as the game that simulates it has it.
+typedef struct MpVehicleState {
+    float position[3];
+    float rotation[4];    // a unit quaternion (x, y, z, w)
+    float velocity[3];    // a second's
+    float turn_speed[3];  // radians a second about the world's axes
+} MpVehicleState;
+
+// A vehicle another game simulates, or nobody's.
+typedef struct MpRemoteVehicle {
+    uint32_t id;
+    uint32_t time_ms;  // the server's time of the sample
+    uint16_t model;
+    uint16_t owner;    // the player whose game simulates it, 0 for nobody's
+    MpVehicleState state;
+} MpRemoteVehicle;
+
+// What the server decided about vehicles.
+enum {
+    MP_VEHICLE_REGISTERED = 1,  // the vehicle registered as token is vehicle_id, and this game's to simulate
+    MP_VEHICLE_OWNED = 2,       // this game simulates it from now on
+    MP_VEHICLE_NOT_OWNED = 3,   // this game no longer simulates it
+    MP_VEHICLE_GONE = 4,        // it's no longer one of the world's
+    MP_SEAT_REFUSED = 5,        // the seat the player took or asked for isn't its: it gets out
+};
+
+typedef struct MpVehicleEvent {
+    int32_t kind;
+    uint32_t vehicle_id;
+    uint32_t token;  // with MP_VEHICLE_REGISTERED
+} MpVehicleEvent;
 
 // A client for the server at "host:port", or NULL if no socket could be opened. Nothing is sent until the first
 // update.
@@ -74,6 +107,19 @@ int64_t mp_core_client_server_time_ms(const MpCoreClient *client);
 void mp_core_client_set_state(MpCoreClient *client, const MpPlayerState *state);
 // Copies up to capacity remote players into out and returns how many there are in all.
 size_t mp_core_client_remotes(const MpCoreClient *client, MpRemotePlayer *out, size_t capacity);
+
+
+// Asks the server to make a vehicle of this game one of the world's; the answer is an MP_VEHICLE_REGISTERED event
+// with the same token.
+void mp_core_client_register_vehicle(MpCoreClient *client, uint32_t token, uint16_t model, const MpVehicleState *state);
+// Where a vehicle this game simulates is now, sent with the next datagram.
+void mp_core_client_set_vehicle(MpCoreClient *client, uint32_t vehicle_id, const MpVehicleState *state);
+// The game no longer has a vehicle it simulated.
+void mp_core_client_drop_vehicle(MpCoreClient *client, uint32_t vehicle_id);
+// Writes the next thing the server decided about vehicles to out and returns 1, or returns 0 when there is none.
+int32_t mp_core_client_poll_event(MpCoreClient *client, MpVehicleEvent *out);
+// Copies up to capacity of the vehicles other games simulate into out and returns how many there are in all.
+size_t mp_core_client_vehicles(const MpCoreClient *client, MpRemoteVehicle *out, size_t capacity);
 
 #ifdef __cplusplus
 }

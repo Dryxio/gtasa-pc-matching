@@ -1,7 +1,7 @@
 //! The client side of a connection, with no game attached: the game's module drives it through `ffi.rs`, and the
 //! test bots drive it directly. It never blocks: `update` is called once a frame.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::net::{ToSocketAddrs, UdpSocket};
 use std::time::{Duration, Instant};
@@ -9,7 +9,10 @@ use std::time::{Duration, Instant};
 use crate::conn::{Connection, OpenError};
 use crate::crypto::{derive_session_keys, Cipher, Direction, KeyPair, SessionKeys};
 use crate::handshake::{self, Cookie};
-use crate::proto::{clean_name, Message, PlayerState, MAX_DATAGRAM, TICK_RATE, TIMEOUT_MS};
+use crate::proto::{
+    clean_name, Message, PlayerState, VehicleState, MAX_DATAGRAM, MAX_VEHICLE_ENTRIES, TICK_RATE,
+    TIMEOUT_MS,
+};
 
 const HANDSHAKE_RESEND: Duration = Duration::from_millis(500);
 
@@ -33,6 +36,41 @@ pub struct Remote {
     /// its last sample and the server's time for it; `None` until one comes
     pub sample: Option<(PlayerState, u32)>,
 }
+
+/// A vehicle another game simulates (or nobody's), as the server last told this client.
+#[derive(Clone, Copy, Debug)]
+pub struct RemoteVehicle {
+    pub id: u32,
+    pub model: u16,
+    /// the player whose game simulates it, 0 for nobody's
+    pub owner: u16,
+    /// its last sample and the server's time for it
+    pub state: VehicleState,
+    pub time_ms: u32,
+}
+
+/// What the server decided about vehicles, for the game to act on: read with `Client::poll_event`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VehicleEvent {
+    /// the vehicle registered as `token` is `vehicle_id`, and this client's to simulate
+    Registered { token: u32, vehicle_id: u32 },
+    /// this client simulates the vehicle from now on (`mine`), or no longer does
+    Owner { vehicle_id: u32, mine: bool },
+    /// the vehicle is no longer one of the world's
+    Gone { vehicle_id: u32 },
+    /// the seat the player took or asked for isn't its
+    SeatRefused { vehicle_id: u32 },
+}
+
+/// A vehicle this client simulates: what the game last said of it, and what was last sent.
+#[derive(Default)]
+struct OwnedVehicle {
+    state: Option<VehicleState>,
+    sent: Option<(VehicleState, Instant)>,
+}
+
+/// a vehicle that hasn't changed is still sent this often, for those who come near it
+const RESTING_VEHICLE_INTERVAL: Duration = Duration::from_secs(1);
 
 enum Stage {
     Hello,
@@ -66,6 +104,11 @@ pub struct Client {
     own_state: Option<PlayerState>,
     player_id: Option<u16>,
     remotes: BTreeMap<u16, Remote>,
+    vehicles: BTreeMap<u32, RemoteVehicle>,
+    owned: BTreeMap<u32, OwnedVehicle>,
+    events: VecDeque<VehicleEvent>,
+    /// reliable messages asked for before the connection was up
+    waiting: Vec<Message>,
     pub stats: ClientStats,
 }
 
@@ -97,6 +140,10 @@ impl Client {
             own_state: None,
             player_id: None,
             remotes: BTreeMap::new(),
+            vehicles: BTreeMap::new(),
+            owned: BTreeMap::new(),
+            events: VecDeque::new(),
+            waiting: Vec::new(),
             stats: ClientStats::default(),
         })
     }
@@ -138,6 +185,58 @@ impl Client {
     /// The local player's state, sent with the next datagram.
     pub fn set_state(&mut self, state: PlayerState) {
         self.own_state = Some(state);
+    }
+
+    /// The vehicles other games simulate, as last heard.
+    pub fn vehicles(&self) -> impl Iterator<Item = &RemoteVehicle> {
+        self.vehicles.values()
+    }
+
+    pub fn vehicle_count(&self) -> usize {
+        self.vehicles.len()
+    }
+
+    /// Whether this client simulates the vehicle.
+    pub fn owns_vehicle(&self, vehicle_id: u32) -> bool {
+        self.owned.contains_key(&vehicle_id)
+    }
+
+    /// The next thing the server decided about vehicles, oldest first.
+    pub fn poll_event(&mut self) -> Option<VehicleEvent> {
+        self.events.pop_front()
+    }
+
+    fn send_reliable(&mut self, message: Message) {
+        match &mut self.stage {
+            Stage::Connected(connection) => connection.queue_reliable(&message),
+            Stage::Ended => {}
+            _ => self.waiting.push(message),
+        }
+    }
+
+    /// Asks the server to make a vehicle of this game one of the world's. The answer comes as
+    /// `VehicleEvent::Registered` with the same `token`.
+    pub fn register_vehicle(&mut self, token: u32, model: u16, state: VehicleState) {
+        self.send_reliable(Message::VehicleRegister {
+            token,
+            model,
+            state,
+        });
+    }
+
+    /// Where a vehicle this client simulates is now, sent with the next datagram. Ignored for a vehicle that
+    /// isn't this client's.
+    pub fn set_vehicle(&mut self, vehicle_id: u32, state: VehicleState) {
+        if let Some(owned) = self.owned.get_mut(&vehicle_id) {
+            owned.state = Some(state);
+        }
+    }
+
+    /// The game no longer has a vehicle this client simulated.
+    pub fn drop_vehicle(&mut self, vehicle_id: u32) {
+        if self.owned.remove(&vehicle_id).is_some() {
+            self.send_reliable(Message::VehicleGone { vehicle_id });
+        }
     }
 
     fn clock_ms(&self) -> u32 {
@@ -206,8 +305,11 @@ impl Client {
             Stage::Connect { keys, .. } => {
                 let cipher = Cipher::new(keys, Direction::ClientToServer);
                 if let Some(connection_id) = handshake::parse_accept(datagram, &cipher) {
-                    let connection =
+                    let mut connection =
                         Connection::new(connection_id, keys, Direction::ClientToServer, now);
+                    for message in self.waiting.drain(..) {
+                        connection.queue_reliable(&message);
+                    }
                     self.stage = Stage::Connected(connection);
                     self.status = Status::Connected;
                 } else if let Some(reason) = handshake::parse_reject(datagram) {
@@ -261,8 +363,58 @@ impl Client {
                     }
                 }
             }
+            Message::VehicleSnapshot(entries) => {
+                for entry in entries {
+                    // the reliable lane says whose a vehicle is: a sample that crossed a change of hands is
+                    // dropped
+                    if self.owned.contains_key(&entry.vehicle_id) {
+                        continue;
+                    }
+                    let newer = self.vehicles.get(&entry.vehicle_id).map_or(true, |known| {
+                        entry.time_ms.wrapping_sub(known.time_ms) < u32::MAX / 2
+                    });
+                    if newer {
+                        self.vehicles.insert(
+                            entry.vehicle_id,
+                            RemoteVehicle {
+                                id: entry.vehicle_id,
+                                model: entry.model,
+                                owner: entry.owner,
+                                state: entry.state,
+                                time_ms: entry.time_ms,
+                            },
+                        );
+                    }
+                }
+            }
+            Message::VehicleRegistered { token, vehicle_id } => {
+                self.owned.insert(vehicle_id, OwnedVehicle::default());
+                self.vehicles.remove(&vehicle_id);
+                self.events
+                    .push_back(VehicleEvent::Registered { token, vehicle_id });
+            }
+            Message::VehicleOwner { vehicle_id, owner } => {
+                let mine = Some(owner) == self.player_id;
+                if mine {
+                    self.owned.entry(vehicle_id).or_default();
+                    self.vehicles.remove(&vehicle_id);
+                } else {
+                    self.owned.remove(&vehicle_id);
+                }
+                self.events
+                    .push_back(VehicleEvent::Owner { vehicle_id, mine });
+            }
+            Message::VehicleGone { vehicle_id } => {
+                self.owned.remove(&vehicle_id);
+                self.vehicles.remove(&vehicle_id);
+                self.events.push_back(VehicleEvent::Gone { vehicle_id });
+            }
+            Message::SeatRefused { vehicle_id } => {
+                self.events
+                    .push_back(VehicleEvent::SeatRefused { vehicle_id });
+            }
             // a client doesn't receive these
-            Message::State(_) => {}
+            Message::State(_) | Message::Vehicles(_) | Message::VehicleRegister { .. } => {}
         }
     }
 
@@ -310,8 +462,39 @@ impl Client {
                 if due {
                     let clock = (self.epoch.elapsed().as_millis() as u32).wrapping_add(1);
                     let state = self.own_state;
+                    // the vehicles simulated here that moved, and now and then those that didn't; the ones
+                    // sent longest ago first when there are more than a message holds
+                    let mut due_vehicles: Vec<(Option<Instant>, u32, VehicleState)> = self
+                        .owned
+                        .iter()
+                        .filter_map(|(&vehicle_id, owned)| {
+                            let state = owned.state?;
+                            let due = owned.sent.map_or(true, |(sent, when)| {
+                                sent != state
+                                    || now.duration_since(when) >= RESTING_VEHICLE_INTERVAL
+                            });
+                            due.then_some((owned.sent.map(|(_, when)| when), vehicle_id, state))
+                        })
+                        .collect();
+                    due_vehicles.sort_by_key(|&(when, _, _)| when);
+                    due_vehicles.truncate(MAX_VEHICLE_ENTRIES);
+                    for &(_, vehicle_id, state) in &due_vehicles {
+                        if let Some(owned) = self.owned.get_mut(&vehicle_id) {
+                            owned.sent = Some((state, now));
+                        }
+                    }
                     let datagram = connection.build_datagram(now, clock, |_| {
-                        state.map(Message::State).into_iter().collect()
+                        let mut messages: Vec<Message> =
+                            state.map(Message::State).into_iter().collect();
+                        if !due_vehicles.is_empty() {
+                            messages.push(Message::Vehicles(
+                                due_vehicles
+                                    .iter()
+                                    .map(|&(_, vehicle_id, state)| (vehicle_id, state))
+                                    .collect(),
+                            ));
+                        }
+                        messages
                     });
                     self.last_data_send = Some(now);
                     self.send(&datagram);

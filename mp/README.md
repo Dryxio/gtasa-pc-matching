@@ -104,8 +104,9 @@ window that is covered), the pictures from the windowed one.
 A script (`$GTASA_MP_SCRIPT`, one `<seconds> <command>` a line) starts when the game is being played, the intro
 skipped, and holds the local pad's buttons and sticks as a player would (`pad LeftStickY -128`), or does what a
 test needs done at once: `warp`, `car <model>`, `shot <name>`, `mark <text>`, `report`, `quit`
-(mp/client/src/game_bridge.h). The scripts so far: `onfoot-walker.txt` with `watcher.txt`, `driving-driver.txt`
-with `driving-watcher.txt`.
+(mp/client/src/game_bridge.h). The scripts so far, in pairs: `onfoot-walker.txt` with `watcher.txt`,
+`driving-driver.txt` with `driving-watcher.txt`, `swap-first.txt` with `swap-second.txt`, `passenger-driver.txt`
+with `passenger-rider.txt`.
 
 ## Status
 
@@ -120,10 +121,15 @@ Phase 2, first step. What works:
   pad. Its state carries its commands (the heading steered to, how far the stick is pushed, sprinting, ducking,
   jumping), which are put on that pad, so the game moves and animates it as it does the local player; what gap is
   left to where its own game has it is closed a share each frame. All look like the local CJ.
-- **The vehicle a player drives** travels in its driver's state: where it is, how it's turned, how it moves and
-  turns, its model, and the driving commands (steering, accelerator, brake, handbrake). The other games make that
-  vehicle, sit the remote player in it as its driver and put the commands on its pad, so the game drives it as it
-  drives the local player's; the gap in place, orientation and speeds is closed a share each frame.
+- **Vehicles are things of the world**, each with an id of the server's and one game that simulates it (its
+  owner): the driver's, or the last driver's while that player stays near, then the nearest player's. A vehicle of
+  the game becomes the world's when a player gets into it. Its owner sends where it is; the other games make it,
+  draw it there, and keep it when nobody is in it. A change of owner is the server's decision, told to both games.
+- **Seats are the server's to give**, to the first that asks: a player's state says which vehicle and seat it's in
+  or getting into, and a seat that's taken is refused (the player is put out). The driver's commands (steering,
+  accelerator, brake, handbrake) go on the remote player's pad, so the game drives the vehicle as it drives the
+  local player's. Getting in and out are the game's own tasks on the remote player, so they're animated: the walk
+  to the door, the door, the seat.
 
 Measured on one Mac over the loopback, bots and server together (2026-12-06): 1000 bots, 9.8 ms mean tick of the
 33 ms a tick has, 18 kB/s sent to each. Not measured: a real network, delay and loss, several machines.
@@ -134,32 +140,42 @@ and where the walker's game had it 100 ms before was 4 to 5 cm on average and 14
 Seen in the watcher's screenshots: the run, the duck and the run back are the game's own animations. Two players
 standing in the same spot push each other 0.8 m apart, which that measure counts as a gap.
 
-Measured the same way with the bench (2026-12-07), one game driving an Infernus down the Los Santos runway by
-script (to 180 km/h, a swerve, braking, reversing, a handbrake turn), the other watching: 3 cm on average, 4 cm
-for 95% of the reports, on the ground. The worst, 2.6 m, is the moment the car is made in the watcher's game.
-Seen in the watcher's screenshot: the car going by with its driver in it. A Mesa measures the same; an NRG-500 and
-a Maverick run without a crash but aren't tuned (the bike's rider falls off in the script's swerve, and what the
-watcher shows then hasn't been looked at). The orientation's gap isn't measured yet, only the place's.
+Measured the same way with the bench (2026-12-07), headless:
+
+| Script | What happens | Gap of the vehicle, on the ground |
+|---|---|---|
+| `driving-*` | an Infernus to 180 km/h on the Los Santos runway, a swerve, braking, reversing, a handbrake turn | 1 cm mean, 4 cm for 95% of the reports, 1.1 m worst (the moment it's made) |
+| `swap-*` | a player gets out and walks away, the other gets in and drives off | 0 cm standing, 0 to 4 cm driven by its new owner |
+| `passenger-*` | a driver and a passenger, 140 m down the runway | 5 cm mean seen from the passenger's game |
+
+Seen in the screenshots of the windowed runs: the car going by with its driver; the driver's door opening and the
+driver getting out; the car staying where it was left; the other player running to it; driver and passenger sat
+in it, the passenger's camera following the car another game drives. The orientation's gap isn't measured yet,
+only the place's. Only cars were run this way: the bike and the helicopter of the step before weren't run again.
 
 Known gaps, next:
 
 - **Only what was tried is known to work**: run, sprint, duck, run back, and driving a car. The jump is 40 cm off
   on average; the climb, the fall and swimming haven't been looked at.
-- **Vehicles aren't entities of their own yet.** A vehicle exists in the other games only while a player drives
-  it: when its driver gets out it disappears there, and getting in and out are instant, with no animation. A
-  passenger is shown on foot, sliding. A remote player's vehicle can't be damaged or entered in this game, and its
-  damage, colour, lights, horn and doors aren't sent. Trains and trailers aren't shown. Loading a vehicle's model
-  the first time stops the game for a moment. All of it comes with the entities and their owners
-  (docs/architecture.md).
+- **What a vehicle is, beyond where it is, isn't sent**: damage, colour, lights, horn, doors, wheels, the engine.
+  A vehicle another game simulates can't be damaged here. Trains and trailers aren't the world's. Loading a
+  vehicle's model the first time stops the game for a moment.
+- **The local player can't choose to be a passenger**: the game has no key for it, so only a test script's
+  `passenger` sits it beside a driver (the seat, the ride and getting out then work). Taking a driver's seat by
+  force isn't handled: a vehicle with a remote driver is locked here.
+- **The game's own traffic and parked cars are each game's own** until a player gets into one: two players don't
+  see the same cars around them. That is the NPCs' step.
+- **A vehicle stays the world's** until the game that simulates it deletes it, or its player registers a ninth:
+  nothing else removes one yet, and a server restart loses them all.
+- **Two vehicles of different games that touch** each follow their own game: the collision is each side's own
+  guess. Not looked at.
 - **In the engine, a remote driver's vehicle is "the player's vehicle"** (`STATUS_PLAYER`), and that code hasn't
   been gone through either: the two-wheels counter, the stats, the radio and the drive-by read the local player.
-- **The engine's other uses of "the player"** haven't been gone through: 482 `IsPlayer()` tests and the code that
-  reads pad 0 or the camera for whichever player ped it's handed. The shadow manager was one (a crash when the
-  game shut down); there will be others. A remote player's ped can't be hurt in this game for now.
+- **A jump of the player's place** (a script's `warp`, the game's own after the intro) is refused by the server as
+  too fast until it has caught up at top speed, and a vehicle can't be registered until then: the bench's scripts
+  wait 14 s after their warp. Places the server itself decides come with spawning.
 - **Weapons, aiming, health, the player's own model and clothes** come with their synchronisation.
 - **The bots** walk a circle at one height, through walls and slopes: fine for load, not for judging movement.
-- The server refuses a legitimate jump of the player's place (the game's own, when the intro is skipped) as too
-  fast, until the allowance has grown enough: places the server itself decides come with spawning.
 - The client is only updated while a game is being played, so a long load would time it out; a new game or a
   loaded save while connected isn't handled; no grid yet (the server looks at every pair of players each tick);
   the server's key isn't pinned, so a client can't yet tell the server it reached is the one it meant.

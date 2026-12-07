@@ -3,8 +3,8 @@
 
 use std::ffi::{c_char, CStr};
 
-use crate::client::{Client, Status};
-use crate::proto::PlayerState;
+use crate::client::{Client, RemoteVehicle, Status, VehicleEvent};
+use crate::proto::{PlayerState, VehicleState};
 
 /// `MpStatus` in mp_core.h
 const STATUS_CONNECTING: i32 = 0;
@@ -156,4 +156,140 @@ pub unsafe extern "C" fn mp_core_client_remotes(
         }
     }
     client.remote_count()
+}
+
+/// `MpRemoteVehicle` in mp_core.h
+#[repr(C)]
+pub struct MpRemoteVehicle {
+    pub id: u32,
+    /// the server's time of the sample
+    pub time_ms: u32,
+    pub model: u16,
+    /// the player whose game simulates it, 0 for nobody's
+    pub owner: u16,
+    pub state: VehicleState,
+}
+
+/// `MpVehicleEvent`'s kinds in mp_core.h
+const EVENT_REGISTERED: i32 = 1;
+const EVENT_OWNED: i32 = 2;
+const EVENT_NOT_OWNED: i32 = 3;
+const EVENT_GONE: i32 = 4;
+const EVENT_SEAT_REFUSED: i32 = 5;
+
+/// `MpVehicleEvent` in mp_core.h
+#[repr(C)]
+pub struct MpVehicleEvent {
+    pub kind: i32,
+    pub vehicle_id: u32,
+    /// with EVENT_REGISTERED: the token the vehicle was registered with
+    pub token: u32,
+}
+
+/// # Safety
+/// As `mp_core_client_free`; `state` is null or points to a `VehicleState`.
+#[no_mangle]
+pub unsafe extern "C" fn mp_core_client_register_vehicle(
+    client: *mut Client,
+    token: u32,
+    model: u16,
+    state: *const VehicleState,
+) {
+    if let (Some(client), Some(state)) = (client.as_mut(), state.as_ref()) {
+        client.register_vehicle(token, model, *state);
+    }
+}
+
+/// # Safety
+/// As `mp_core_client_register_vehicle`.
+#[no_mangle]
+pub unsafe extern "C" fn mp_core_client_set_vehicle(
+    client: *mut Client,
+    vehicle_id: u32,
+    state: *const VehicleState,
+) {
+    if let (Some(client), Some(state)) = (client.as_mut(), state.as_ref()) {
+        client.set_vehicle(vehicle_id, *state);
+    }
+}
+
+/// # Safety
+/// As `mp_core_client_free`.
+#[no_mangle]
+pub unsafe extern "C" fn mp_core_client_drop_vehicle(client: *mut Client, vehicle_id: u32) {
+    if let Some(client) = client.as_mut() {
+        client.drop_vehicle(vehicle_id);
+    }
+}
+
+/// Writes the next thing the server decided about vehicles to `out` and returns 1, or returns 0 when there is
+/// none.
+///
+/// # Safety
+/// As `mp_core_client_free`; `out` is null or points to an `MpVehicleEvent`.
+#[no_mangle]
+pub unsafe extern "C" fn mp_core_client_poll_event(
+    client: *mut Client,
+    out: *mut MpVehicleEvent,
+) -> i32 {
+    let (Some(client), false) = (client.as_mut(), out.is_null()) else {
+        return 0;
+    };
+    let Some(event) = client.poll_event() else {
+        return 0;
+    };
+    let (kind, vehicle_id, token) = match event {
+        VehicleEvent::Registered { token, vehicle_id } => (EVENT_REGISTERED, vehicle_id, token),
+        VehicleEvent::Owner {
+            vehicle_id,
+            mine: true,
+        } => (EVENT_OWNED, vehicle_id, 0),
+        VehicleEvent::Owner {
+            vehicle_id,
+            mine: false,
+        } => (EVENT_NOT_OWNED, vehicle_id, 0),
+        VehicleEvent::Gone { vehicle_id } => (EVENT_GONE, vehicle_id, 0),
+        VehicleEvent::SeatRefused { vehicle_id } => (EVENT_SEAT_REFUSED, vehicle_id, 0),
+    };
+    out.write(MpVehicleEvent {
+        kind,
+        vehicle_id,
+        token,
+    });
+    1
+}
+
+/// Copies up to `capacity` of the vehicles other games simulate into `out` and returns how many there are in
+/// all.
+///
+/// # Safety
+/// As `mp_core_client_free`; `out` is null or points to `capacity` `MpRemoteVehicle`s.
+#[no_mangle]
+pub unsafe extern "C" fn mp_core_client_vehicles(
+    client: *const Client,
+    out: *mut MpRemoteVehicle,
+    capacity: usize,
+) -> usize {
+    let Some(client) = client.as_ref() else {
+        return 0;
+    };
+    if !out.is_null() {
+        for (index, vehicle) in client.vehicles().take(capacity).enumerate() {
+            let RemoteVehicle {
+                id,
+                model,
+                owner,
+                state,
+                time_ms,
+            } = *vehicle;
+            out.add(index).write(MpRemoteVehicle {
+                id,
+                time_ms,
+                model,
+                owner,
+                state,
+            });
+        }
+    }
+    client.vehicle_count()
 }

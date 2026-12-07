@@ -9,20 +9,41 @@ extern "C" {
 #endif
 
 // Fills state with the local player's, commands included, and returns 1, or returns 0 when there is no player ped
-// yet.
-int MpGameLocalPlayer(MpPlayerState *state);
+// yet. With the player sat in a vehicle or getting into one, state says so (flags, seat, the driving commands)
+// but for the vehicle's id, which the game doesn't know: *vehicle is the game's handle for it, and -1 otherwise.
+int MpGameLocalPlayer(MpPlayerState *state, int *vehicle);
+// The seat the local player took or is getting to isn't its: out of the vehicle at once.
+void MpGameLocalLeaveVehicle(void);
+
+// A vehicle is known by the game's handle for it, which stops naming it once the game has deleted it: each of
+// these returns 0 then.
+// Where it is and what it is.
+int MpGameVehicleRead(int vehicle, MpVehicleState *state, uint16_t *model);
+// Makes a vehicle another game simulates and returns its handle, or -1 if it can't be made (a model that isn't a
+// vehicle's, no room left): ask again later.
+int MpGameVehicleCreate(uint16_t model, const MpVehicleState *state);
+// Closes a share of the gap to state: for a vehicle another game simulates, every frame.
+int MpGameVehicleUpdate(int vehicle, const MpVehicleState *state);
+// Whether this game simulates it (1) or another does (0): nothing here damages another game's vehicle.
+void MpGameVehicleSetOwned(int vehicle, int owned);
+// How far it is, on the ground, from state's position.
+int MpGameVehicleGap(int vehicle, const MpVehicleState *state, float *gap);
+// Takes it out of the game, whoever is in it put out first.
+void MpGameVehicleRemove(int vehicle);
 
 // A remote player is shown as a player of the game, in a player slot of its own (Core/World.h): the game animates
 // and moves it from the commands in its state, and it's drawn to the state's position. Its handle is its slot.
-
 // Makes the remote player at state and returns its handle, or -1 if it can't be made (no slot or no room for a
 // ped left): ask again later.
 int MpGameRemoteCreate(const MpPlayerState *state);
-// Gives it this frame's commands and draws it towards state's position. Returns 0 if the game no longer has it.
-int MpGameRemoteUpdate(int handle, const MpPlayerState *state);
+// Gives it this frame's commands and draws it towards state's position. vehicle is this game's handle for the
+// vehicle state says it's in or getting into, or -1 when it's in none or this game doesn't have that vehicle: the
+// player is sat in it, gets into it or out of it as the game plays those. Returns 0 if the game no longer has
+// the player.
+int MpGameRemoteUpdate(int handle, const MpPlayerState *state, int vehicle);
 void MpGameRemoteRemove(int handle);
 // How far it is, on the ground, from state's position: what the correction has left to close. Returns 0 if the
-// game no longer has it.
+// game no longer has it, or while it's in a vehicle or getting in or out of one.
 int MpGameRemoteGap(int handle, const MpPlayerState *state, float *gap);
 
 // ---- test scripts ($GTASA_MP_SCRIPT, client.cpp) ----
@@ -40,6 +61,7 @@ void MpGameSkipCutscene(void);
 //   shot <name>                              the next frame drawn, to <run's folder>/<player>-<name>.ppm (nothing
 //                                            with no window)
 //   car <model>                              makes the vehicle in front of the player and sits the player in it
+//   passenger                                sits the player in the nearest vehicle's first free passenger seat
 //   quit                                     ends the game as its window's close button does
 int MpGameTestCommand(const char *line);
 

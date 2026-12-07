@@ -1,0 +1,24 @@
+# A car changes hands: this player gets a car on the runway, gets out of it and walks away; the other one
+# (swap-second.txt) gets into it and drives off. Getting out and in are the pad's triangle, as a player does.
+0.2  warp 1600 -2494 14.0 4.71
+# (the server catches up with the jump before the car can be registered: driving-driver.txt)
+14.0 car 411
+15.0 warp 1600 -2494 14.0 4.71
+17.0 mark get out
+17.0 pad ButtonTriangle 255
+17.2 pad ButtonTriangle 0
+20.0 mark walk away
+20.0 pad LeftStickY -128
+23.0 pad LeftStickY 0
+23.0 mark watch
+# beside the other player, the car ahead and to the left
+23.5 warp 1597 -2487 14.0 3.14
+29.2 shot other-gets-in-1
+29.8 shot other-gets-in-2
+30.4 shot other-gets-in-3
+31.0 shot other-gets-in-4
+31.6 shot other-gets-in-5
+32.2 shot other-gets-in-6
+33.5 shot other-sat
+36.0 shot other-drives
+46.0 quit

@@ -2,26 +2,28 @@
 # then a handbrake turn, and stops before it leaves.
 # In a car the pad's cross is the accelerator, square the brake and reverse, R1 the handbrake.
 0.2  warp 1600 -2494 14.0 4.71
-2.0  car 411
+# The server refuses a jump that far (it sends nobody anywhere yet) and catches up at its top speed: the car is
+# registered once it believes the player is here.
+14.0  car 411
 # the car, turned to face down the runway (east)
-3.0  warp 1600 -2494 14.0 4.71
-7.0  mark accelerate
-7.0  pad ButtonCross 255
-13.0 mark swerve
-13.0 pad LeftStickX -128
-13.4 pad LeftStickX 128
-14.2 pad LeftStickX -128
-14.6 pad LeftStickX 0
-15.0 mark brake
-15.0 pad ButtonCross 0
-15.0 pad ButtonSquare 255
-18.5 mark reverse
-20.5 pad ButtonSquare 0
-21.0 mark handbrake turn
-21.0 pad ButtonCross 255
-23.5 pad LeftStickX 128
-23.5 pad RightShoulder1 255
-24.7 pad LeftStickX 0
-24.7 pad ButtonCross 0
-25.0 mark stop
-28.0 quit
+15.0  warp 1600 -2494 14.0 4.71
+19.0  mark accelerate
+19.0  pad ButtonCross 255
+25.0 mark swerve
+25.0 pad LeftStickX -128
+25.4 pad LeftStickX 128
+26.2 pad LeftStickX -128
+26.6 pad LeftStickX 0
+27.0 mark brake
+27.0 pad ButtonCross 0
+27.0 pad ButtonSquare 255
+30.5 mark reverse
+32.5 pad ButtonSquare 0
+33.0 mark handbrake turn
+33.0 pad ButtonCross 255
+35.5 pad LeftStickX 128
+35.5 pad RightShoulder1 255
+36.7 pad LeftStickX 0
+36.7 pad ButtonCross 0
+37.0 mark stop
+40.0 quit
