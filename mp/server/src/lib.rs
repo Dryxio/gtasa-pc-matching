@@ -103,7 +103,8 @@ impl Default for Config {
             max_hits_per_second: 150,
             hit_slack: 20.0,
             melee_slack: 4.0,
-            max_projectiles_per_second: 4,
+            // each can be told twice: thrown, and gone off
+            max_projectiles_per_second: 8,
             projectile_distance: 15.0,
             blast_time: Duration::from_secs(15),
             spawn_distance: 8.0,
@@ -1232,6 +1233,36 @@ impl Server {
                         None
                     }
                 }
+                Message::Blast {
+                    weapon, position, ..
+                } => {
+                    player.projectiles_this_second += 1;
+                    let finite = position.iter().all(|v| v.is_finite());
+                    if player.projectiles_this_second > self.config.max_projectiles_per_second {
+                        Some(Violation::TooManyMessages)
+                    } else if !finite || !is_thrown(weapon) || !player.weapons.contains(&weapon) {
+                        Some(Violation::BadProjectile)
+                    } else {
+                        // where it went off is its game's to say, for a while after it threw, as far as the
+                        // weapon reaches; it may have died of it meanwhile
+                        let reach = self::weapon(weapon).map_or(0.0, |known| known.range)
+                            + self.config.hit_slack;
+                        let near = player.sample.map_or(false, |(state, _, _)| {
+                            distance(&state.position, &position) <= reach
+                        });
+                        let thrown_lately = player.blast_until.map_or(false, |until| now <= until);
+                        if near && thrown_lately && weapon != SATCHEL {
+                            thrown.push(Message::Blast {
+                                player_id: player.id,
+                                weapon,
+                                position,
+                            });
+                        } else {
+                            self.stats.projectiles_refused += 1;
+                        }
+                        None
+                    }
+                }
                 _ => Some(Violation::NotAClientMessage),
             };
             if let Some(violation) = violation {
@@ -1252,7 +1283,8 @@ impl Server {
         // what it threw is shown by the games near enough to see it
         let range = self.config.vehicle_range;
         for message in thrown {
-            let Message::Projectile { position, .. } = message else {
+            let (Message::Projectile { position, .. } | Message::Blast { position, .. }) = message
+            else {
                 continue;
             };
             for other in self.players.values_mut() {

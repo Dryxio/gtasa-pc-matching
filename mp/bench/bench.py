@@ -274,6 +274,8 @@ def main():
             ("fight commands", r"^mp: own fight command"),
             ("reloads", r"^mp: own reload"),
             ("reloads seen", r"^mp: player \d+ reloads"),
+            ("fired from a vehicle", r"^mp: own fire from a vehicle"),
+            ("seen firing from a vehicle", r"^mp: player \d+ fires from a vehicle"),
             ("times hurt by a player", r"^mp: health \d+, by player [1-9]"),
             ("deaths it was told of", r"^mp: player \d+ died"),
         ]

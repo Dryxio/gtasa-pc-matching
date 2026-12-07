@@ -4,7 +4,7 @@
 use crate::wire::{Reader, WireError, WireResult, Writer};
 
 /// Checked in the handshake: a client built from another version of this file is refused.
-pub const PROTOCOL_VERSION: u32 = 6;
+pub const PROTOCOL_VERSION: u32 = 7;
 /// The largest datagram either side sends, which fits any path's MTU.
 pub const MAX_DATAGRAM: usize = 1200;
 /// Server ticks, and the most a client sends its own state, a second.
@@ -45,12 +45,17 @@ pub mod state_flags {
     /// every bit that means something: a sample with another set is refused
     /// its gun is up: `aim` is the place it points at
     pub const AIMING: u16 = 1 << 7;
-    /// with AIMING: it's firing
+    /// with AIMING: it's firing. With VEHICLE: it's firing from its seat, to the side it looks to (a rider,
+    /// ahead too)
     pub const FIRING: u16 = 1 << 8;
     /// its gun is being reloaded
     pub const RELOADING: u16 = 1 << 9;
     /// it's fighting with its hands or what it holds in them: `fight` and `strike` say how
     pub const FIGHTING: u16 = 1 << 10;
+    /// with VEHICLE: it looks out of its left side, where it fires from there
+    pub const LOOK_LEFT: u16 = 1 << 11;
+    /// with VEHICLE: it looks out of its right side
+    pub const LOOK_RIGHT: u16 = 1 << 12;
     pub const ALL: u16 = SPRINT
         | DUCK
         | JUMP
@@ -61,7 +66,9 @@ pub mod state_flags {
         | AIMING
         | FIRING
         | RELOADING
-        | FIGHTING;
+        | FIGHTING
+        | LOOK_LEFT
+        | LOOK_RIGHT;
 }
 
 /// `PlayerState::move_amount` at a stick pushed all the way.
@@ -274,7 +281,11 @@ impl PlayerState {
             && self.move_amount <= MOVE_AMOUNT_FULL
             && self.flags & both != both
             && (self.flags & state_flags::LEAVING == 0 || self.flags & state_flags::VEHICLE != 0)
-            && (self.flags & state_flags::FIRING == 0 || self.is_aiming())
+            && (self.flags & state_flags::FIRING == 0
+                || self.is_aiming()
+                || self.flags & state_flags::VEHICLE != 0)
+            && (self.flags & (state_flags::LOOK_LEFT | state_flags::LOOK_RIGHT) == 0
+                || self.flags & state_flags::VEHICLE != 0)
             && self.weapon <= MAX_WEAPON
             && self.health <= FULL_HEALTH
             && self.armour <= FULL_ARMOUR
@@ -486,6 +497,14 @@ pub enum Message {
         position: [f32; 3],
         velocity: [f32; 3],
     },
+    /// What a player threw went off, there: its own game says where, and the others', which have the same thing
+    /// moving by their own physics, set theirs off at that place. Client to server (`player_id` 0), and on to
+    /// the games nearby.
+    Blast {
+        player_id: u16,
+        weapon: u8,
+        position: [f32; 3],
+    },
     /// server to client: a player died, by `killer`'s `weapon` (0 for nobody's)
     Death {
         player_id: u16,
@@ -513,6 +532,7 @@ const TYPE_SPAWN: u8 = 25;
 const TYPE_HEALTH: u8 = 26;
 const TYPE_DEATH: u8 = 27;
 const TYPE_PROJECTILE: u8 = 28;
+const TYPE_BLAST: u8 = 29;
 
 /// type and length
 pub const MESSAGE_HEADER_LENGTH: usize = 3;
@@ -545,6 +565,7 @@ impl Message {
             Message::Health { .. } => TYPE_HEALTH,
             Message::Death { .. } => TYPE_DEATH,
             Message::Projectile { .. } => TYPE_PROJECTILE,
+            Message::Blast { .. } => TYPE_BLAST,
         }
     }
 
@@ -663,6 +684,17 @@ impl Message {
                 writer.u16(*player_id);
                 writer.u8(*weapon);
                 for value in position.iter().chain(velocity.iter()) {
+                    writer.f32(*value);
+                }
+            }
+            Message::Blast {
+                player_id,
+                weapon,
+                position,
+            } => {
+                writer.u16(*player_id);
+                writer.u8(*weapon);
+                for value in position.iter() {
                     writer.f32(*value);
                 }
             }
@@ -787,6 +819,11 @@ impl Message {
                 weapon: reader.u8()?,
                 position: [reader.f32()?, reader.f32()?, reader.f32()?],
                 velocity: [reader.f32()?, reader.f32()?, reader.f32()?],
+            },
+            TYPE_BLAST => Message::Blast {
+                player_id: reader.u16()?,
+                weapon: reader.u8()?,
+                position: [reader.f32()?, reader.f32()?, reader.f32()?],
             },
             TYPE_DEATH => Message::Death {
                 player_id: reader.u16()?,
@@ -989,6 +1026,11 @@ mod tests {
             weapon: 16,
             position: [1.0, 2.0, 3.0],
             velocity: [10.0, 0.0, 5.0],
+        });
+        round_trip(Message::Blast {
+            player_id: 4,
+            weapon: 16,
+            position: [1.0, 2.0, 3.0],
         });
     }
 

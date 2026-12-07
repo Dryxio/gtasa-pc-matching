@@ -29,9 +29,11 @@ enum {
     MP_STATE_ENTERING = 1 << 5,   // on foot, getting into vehicle_id by seat's door
     MP_STATE_LEAVING = 1 << 6,    // with MP_STATE_VEHICLE: still in its seat, getting out of it
     MP_STATE_AIMING = 1 << 7,     // its gun is up: aim is the place it points at
-    MP_STATE_FIRING = 1 << 8,     // with MP_STATE_AIMING: it's firing
+    MP_STATE_FIRING = 1 << 8,     // with MP_STATE_AIMING: it's firing; with MP_STATE_VEHICLE: firing from its seat
     MP_STATE_RELOADING = 1 << 9,  // it's reloading its gun
     MP_STATE_FIGHTING = 1 << 10,  // fists or a blade are up: fight and strike say what they do
+    MP_STATE_LOOK_LEFT = 1 << 11,   // with MP_STATE_VEHICLE: it looks out of its left side, where it fires from there
+    MP_STATE_LOOK_RIGHT = 1 << 12,  // with MP_STATE_VEHICLE: out of its right side
 };
 #define MP_MOVE_AMOUNT_FULL 128
 
@@ -123,6 +125,7 @@ enum {
     // player_id threw or launched weapon's projectile, at position and moving at velocity; with the detonator as
     // weapon, its charges go off
     MP_PLAYER_PROJECTILE = 4,
+    MP_PLAYER_BLAST = 5,   // what player_id threw (weapon) went off at position, in its game
 };
 
 typedef struct MpPlayerEvent {
@@ -182,6 +185,8 @@ void mp_core_client_hit(MpCoreClient *client, uint16_t target, uint8_t weapon);
 // This game's player threw or launched this (a grenade, a rocket…): where it starts and how it moves, a second's.
 // With the detonator as weapon, its charges go off. The server passes it on to the games nearby.
 void mp_core_client_projectile(MpCoreClient *client, uint8_t weapon, const float *position, const float *velocity);
+// What this game's player threw went off there. The games nearby set off theirs at that place.
+void mp_core_client_blast(MpCoreClient *client, uint8_t weapon, const float *position);
 
 #ifdef __cplusplus
 }

@@ -264,6 +264,7 @@ const PLAYER_EVENT_SPAWN: i32 = 1;
 const PLAYER_EVENT_HEALTH: i32 = 2;
 const PLAYER_EVENT_DEATH: i32 = 3;
 const PLAYER_EVENT_PROJECTILE: i32 = 4;
+const PLAYER_EVENT_BLAST: i32 = 5;
 
 /// `MpPlayerEvent` in mp_core.h
 #[repr(C)]
@@ -356,6 +357,16 @@ pub unsafe extern "C" fn mp_core_client_poll_player_event(
             written.position = position;
             written.velocity = velocity;
         }
+        PlayerEvent::Blast {
+            player_id,
+            weapon,
+            position,
+        } => {
+            written.kind = PLAYER_EVENT_BLAST;
+            written.player_id = player_id;
+            written.weapon = weapon;
+            written.position = position;
+        }
         PlayerEvent::Health {
             health,
             armour,
@@ -417,6 +428,23 @@ pub unsafe extern "C" fn mp_core_client_projectile(
         [position[0], position[1], position[2]],
         [velocity[0], velocity[1], velocity[2]],
     );
+}
+
+/// What the client's player threw went off at `position`, in its game.
+///
+/// # Safety
+/// As `mp_core_client_free`; `position` is null or points to three floats.
+#[no_mangle]
+pub unsafe extern "C" fn mp_core_client_blast(
+    client: *mut Client,
+    weapon: u8,
+    position: *const f32,
+) {
+    let (Some(client), false) = (client.as_mut(), position.is_null()) else {
+        return;
+    };
+    let position = std::slice::from_raw_parts(position, 3);
+    client.blast(weapon, [position[0], position[1], position[2]]);
 }
 
 /// Copies up to `capacity` of the vehicles other games simulate into `out` and returns how many there are in

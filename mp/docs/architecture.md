@@ -254,4 +254,7 @@ reloading state, set on the remote player's weapon. What is thrown or launched i
 (`Projectile`: the weapon, where it starts, how it moves), sent once and reliably, and made in the other games by
 `CProjectileInfo::AddProjectile` itself; the one a remote player's own tasks would make here is refused, so there
 is one. Its blast is claimed by the thrower's game, as the weapon thrown, and throws the other players down in
-their games without hurting them there. Fire is not claimed: a burning player's own game lowers its health.
+their games without hurting them there. A grenade's bounces differ a little from game to game (0.5 to 2 m by
+the time it goes off), so the thrower's game says where it went off (`Blast`) and the others', which hold theirs
+until told, set it off there. A driver shooting from the wheel is the game's `CVehicle::DoDriveByShootings`,
+given the side and the fire its own game had instead of this game's camera's. Fire is not claimed: a burning player's own game lowers its health.

@@ -83,6 +83,12 @@ pub enum PlayerEvent {
         position: [f32; 3],
         velocity: [f32; 3],
     },
+    /// what another player threw went off there, in its game
+    Blast {
+        player_id: u16,
+        weapon: u8,
+        position: [f32; 3],
+    },
     /// this client's player's health is now this, by `by`'s `weapon` (0 for nobody's)
     Health {
         health: u8,
@@ -261,6 +267,15 @@ impl Client {
             weapon,
             position,
             velocity,
+        });
+    }
+
+    /// What the client's player threw went off there, in its game.
+    pub fn blast(&mut self, weapon: u8, position: [f32; 3]) {
+        self.send_reliable(Message::Blast {
+            player_id: 0,
+            weapon,
+            position,
         });
     }
 
@@ -507,6 +522,15 @@ impl Client {
                 weapon,
                 position,
                 velocity,
+            }),
+            Message::Blast {
+                player_id,
+                weapon,
+                position,
+            } => self.player_events.push_back(PlayerEvent::Blast {
+                player_id,
+                weapon,
+                position,
             }),
             Message::Death {
                 player_id,

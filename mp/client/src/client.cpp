@@ -77,6 +77,7 @@ struct RemoteView {
     int health = -1;  // as last said to stderr
     int armour = 0;
     bool reloading = false;
+    bool firesFromVehicle = false;
 };
 
 struct VehicleSample {
@@ -498,6 +499,12 @@ void TakePlayerEvents(int playerId)
                 MpGameRemoteProjectile(found->second.shown, event.weapon, event.position, event.velocity);
             break;
         }
+        case MP_PLAYER_BLAST: {
+            auto found = views.find(event.player_id);
+            if (found != views.end() && found->second.shown >= 0)
+                MpGameRemoteBlast(found->second.shown, event.weapon, event.position);
+            break;
+        }
         case MP_PLAYER_DEATH:
             fprintf(stderr, "mp: player %u died, by player %u's weapon %u\n", (unsigned)event.player_id,
                     (unsigned)event.by, (unsigned)event.weapon);
@@ -524,6 +531,8 @@ void TakePlayerEvents(int playerId)
         fprintf(stderr, "mp: thrown from (%.1f, %.1f, %.1f) at (%.1f, %.1f, %.1f) a second\n", position[0],
                 position[1], position[2], velocity[0], velocity[1], velocity[2]);
     }
+    while (MpGameTakeBlast(&weapon, position))
+        mp_core_client_blast(client, weapon, position);
 }
 
 // Takes in the vehicles' samples, and makes, moves and removes the ones other games simulate.
@@ -612,6 +621,13 @@ void UpdateRemotes(size_t count, bool haveOwn, const MpPlayerState &own)
                 view.reloading = remoteReloads;
                 if (remoteReloads)
                     fprintf(stderr, "mp: player %u reloads\n", (unsigned)remote.id);
+            }
+            uint16_t fromVehicle = MP_STATE_VEHICLE | MP_STATE_FIRING;
+            bool remoteFires = (remote.state.flags & fromVehicle) == fromVehicle;
+            if (remoteFires != view.firesFromVehicle) {
+                view.firesFromVehicle = remoteFires;
+                if (remoteFires)
+                    fprintf(stderr, "mp: player %u fires from a vehicle\n", (unsigned)remote.id);
             }
             if (remote.state.armour != view.armour) {
                 view.armour = remote.state.armour;
@@ -881,6 +897,14 @@ void MpClientFrame(void)
         saidReloading = reloading;
         if (reloading)
             fprintf(stderr, "mp: own reload\n");
+    }
+    static bool saidFiresFromVehicle = false;
+    uint16_t fromVehicle = MP_STATE_VEHICLE | MP_STATE_FIRING;
+    bool firesFromVehicle = haveOwn && (own.flags & fromVehicle) == fromVehicle;
+    if (status == MP_STATUS_CONNECTED && firesFromVehicle != saidFiresFromVehicle) {
+        saidFiresFromVehicle = firesFromVehicle;
+        if (firesFromVehicle)
+            fprintf(stderr, "mp: own fire from a vehicle\n");
     }
     int fight = haveOwn && (own.flags & MP_STATE_FIGHTING) ? 1 + own.strike : 0;
     if (status == MP_STATUS_CONNECTED && fight != saidFight) {

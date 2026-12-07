@@ -2746,6 +2746,10 @@ enum
     DB_FWD,
 };
 
+#if defined(GTA_MP)
+void MpGameDriveByHook(CPlayerPed *pPlayerPed, bool *pLookLeft, bool *pLookRight, bool *pFireWeapon);
+#endif
+
 void CVehicle::DoDriveByShootings()
 {
     bool bLookLeft = false;
@@ -2821,6 +2825,12 @@ void CVehicle::DoDriveByShootings()
         if (TheCamera.Cams[TheCamera.ActiveCam].LookingRight)
             bLookRight = true;
     }
+
+#if defined(GTA_MP)
+    // On a server the side a remote player's driver looks to and whether it fires are its own game's, not this
+    // game's camera's; the local player's are kept for the others (mp/client/src/game_bridge.cpp)
+    MpGameDriveByHook(pPlayerPed, &bLookLeft, &bLookRight, &bFireWeapon);
+#endif
 
     if (((bCanShootFwd && bFireWeapon) || (!bCanShootFwd && (bLookLeft || bLookRight))) && pWeapon->m_nAmmoTotal > 0)
     {

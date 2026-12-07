@@ -67,7 +67,9 @@ until the server has put it back and it says it is there (within 8 m of the plac
 What is thrown or launched is passed on to the games nearby when its player is alive, was given that weapon, has
 some left, and says it starts within 15 m of where the server has it, no faster than a rocket. A blast is believed
 only for a while after its player threw something (15 s; for satchel charges, after the detonator), and still
-counts if what it threw killed it meanwhile. A detonator with no charge laid does nothing.
+counts if what it threw killed it meanwhile. A detonator with no charge laid does nothing. Where a grenade went
+off is its thrower's game's to say (the others set theirs off there), within that window and the weapon's range
+of its player.
 
 Left to each player's own game, so trusted from the victim and credited to nobody: fire, gas and paint, falls,
 crashes, drowning. Not checked yet: where the target was when the shot was fired (the second of history), where

@@ -1132,6 +1132,26 @@ fn what_is_thrown_is_shown_to_the_others_and_hurts_only_then() {
     );
     a.hit(target, 16);
     assert_eq!(settle(&mut a, &mut b), (20, 0));
+    // where it went off is passed on too
+    a.blast(16, [9.0, 1.0, 13.0]);
+    let started = Instant::now();
+    let mut told = None;
+    while told.is_none() && started.elapsed() < Duration::from_millis(600) {
+        a.update();
+        b.update();
+        while let Some(event) = b.poll_player_event() {
+            if let PlayerEvent::Blast {
+                player_id,
+                weapon,
+                position,
+            } = event
+            {
+                told = Some((player_id, weapon, position));
+            }
+        }
+        sleep(Duration::from_millis(10));
+    }
+    assert_eq!(told, Some((thrower, 16, [9.0, 1.0, 13.0])));
     // it had one
     a.projectile(16, [0.0, 1.0, 14.0], [5.0, 0.0, 5.0]);
     assert_eq!(next_projectile(&mut [&mut a, &mut b], 1), None);

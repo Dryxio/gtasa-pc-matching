@@ -99,6 +99,7 @@ void CProjectileInfo::RemoveNotAdd(CEntity *pProjOwner, eWeaponType ProjType, CV
 
 #if defined(GTA_MP)
 bool MpGameProjectileHook(CEntity *pOwner, int nWeaponType, CMatrix *pMatrix, CVector *pMoveSpeed);
+bool MpGameFuseHook(CEntity *pOwner, int nWeaponType, const CVector &vecPosition, uint32 nTimeExpires);
 #endif
 
 bool CProjectileInfo::AddProjectile(CEntity *pEntProjOwner, eWeaponType ProjType, CVector vecInitialPosition,
@@ -625,8 +626,16 @@ void CProjectileInfo::Update()
                                 pProjInfo->m_fTimeExpires = 0;
                         }
                     }
+#if defined(GTA_MP)
+                    // On a server a grenade goes off where its thrower's game says: a remote player's waits to be
+                    // told (mp/client/src/game_bridge.cpp)
+                    else if (MpGameFuseHook(pProjInfo->m_pEntProjectileOwner, (int)pProjInfo->m_eProjectileType,
+                                            pProj->GetPosition(), pProjInfo->m_fTimeExpires))
+                        RemoveProjectile(pProjInfo, pProj);
+#else
                     else
                         RemoveProjectile(pProjInfo, pProj);
+#endif
                 }
                 else
                 {

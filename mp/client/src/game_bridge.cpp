@@ -125,6 +125,9 @@ struct Thrown {
 };
 static Thrown thrown[16];
 static int thrownCount;
+// where the local player's went off (the velocity isn't used)
+static Thrown blasts[16];
+static int blastCount;
 // the weapon it last threw or launched: what its blasts are told as
 static int lastThrown;
 // a remote player's, being made here as its own game said (MpGameRemoteProjectile)
@@ -329,6 +332,81 @@ bool MpGameProjectileHook(CEntity *owner, int weapon, CMatrix *matrix, CVector *
     return true;
 }
 
+// How long a remote player's grenade waits, past its time, to be told where it went off in its own game.
+static const uint32 kBlastWait = 1500;
+static bool blasting;
+
+// Called by CProjectileInfo::Update when a thrown thing's time is up. A grenade bounces, and no two games bounce
+// it quite alike: the thrower's game says where it went off (the local player's is kept for the server), and a
+// remote player's waits here to be told, for a while. Says whether it goes off now.
+bool MpGameFuseHook(CEntity *owner, int weapon, const CVector &position, uint32 expires)
+{
+    if (!online || blasting || weapon != WEAPONTYPE_GRENADE || owner == NULL || !owner->GetIsTypePed() ||
+        !((CPed *)owner)->IsPlayer())
+        return true;
+    if (((CPlayerPed *)owner)->IsRemote())
+        return CTimer::GetTimeInMilliseconds() > expires + kBlastWait;
+    if (owner == FindPlayerPed() && blastCount < (int)(sizeof(blasts) / sizeof(blasts[0]))) {
+        Thrown &entry = blasts[blastCount++];
+        entry.weapon = (uint8_t)weapon;
+        entry.position[0] = position.x;
+        entry.position[1] = position.y;
+        entry.position[2] = position.z;
+    }
+    return true;
+}
+
+static CPlayerPed *RemotePed(int slot);
+
+void MpGameRemoteBlast(int slot, uint8_t weapon, const float *position)
+{
+    CPlayerPed *ped = RemotePed(slot);
+    if (ped == NULL || weapon != WEAPONTYPE_GRENADE)
+        return;
+    // the one it threw first
+    int first = -1;
+    for (int i = 0; i < MAX_PROJECTILES; i++) {
+        CProjectileInfo *info = &gaProjectileInfo[i];
+        if (!info->m_bProjectileActive || CProjectileInfo::ms_apProjectile[i] == NULL ||
+            info->m_eProjectileType != WEAPONTYPE_GRENADE || info->m_pEntProjectileOwner != ped)
+            continue;
+        if (first < 0 || info->m_fTimeExpires < gaProjectileInfo[first].m_fTimeExpires)
+            first = i;
+    }
+    if (first < 0)
+        return;
+    CProjectile *projectile = CProjectileInfo::ms_apProjectile[first];
+    projectile->SetPosition(CVector(position[0], position[1], position[2]));
+    blasting = true;
+    CProjectileInfo::RemoveProjectile(&gaProjectileInfo[first], projectile);
+    blasting = false;
+}
+
+// The local player's shooting from the wheel, as CVehicle::DoDriveByShootings last had it, and the frame it did.
+static bool driveByLeft, driveByRight, driveByFire;
+static uint32 driveByFrame;
+// each remote player's, as its own game said (MP_STATE_LOOK_LEFT, MP_STATE_LOOK_RIGHT, MP_STATE_FIRING)
+static uint16_t remoteDriveBy[WORLD_MAX_PLAYERS];
+
+// Called by CVehicle::DoDriveByShootings with the side the driver looks to and whether it fires. The local
+// player's are kept for the other games; a remote player's are what its own game said, not this game's camera's.
+void MpGameDriveByHook(CPlayerPed *ped, bool *left, bool *right, bool *fire)
+{
+    if (!online || ped == NULL)
+        return;
+    if (ped->IsRemote()) {
+        uint16_t flags = remoteDriveBy[ped->GetPadNumber()];
+        *left = (flags & MP_STATE_LOOK_LEFT) != 0;
+        *right = (flags & MP_STATE_LOOK_RIGHT) != 0;
+        *fire = (flags & MP_STATE_FIRING) != 0;
+    } else if (ped == FindPlayerPed()) {
+        driveByLeft = *left;
+        driveByRight = *right;
+        driveByFire = *fire;
+        driveByFrame = CTimer::m_FrameCounter;
+    }
+}
+
 // Sets off the satchel charges this player laid, as CProjectileInfo::RemoveDetonatorProjectiles does everybody's.
 static void Detonate(CEntity *owner)
 {
@@ -466,6 +544,19 @@ void MpGameLocalHealth(uint8_t health, uint8_t armour, int weapon)
     } else if (ped->m_nHealth > (float)health) {
         ped->m_nHealth = health;
     }
+}
+
+int MpGameTakeBlast(uint8_t *weapon, float *position)
+{
+    if (blastCount == 0)
+        return 0;
+    *weapon = blasts[0].weapon;
+    for (int i = 0; i < 3; i++)
+        position[i] = blasts[0].position[i];
+    blastCount--;
+    for (int i = 0; i < blastCount; i++)
+        blasts[i] = blasts[i + 1];
+    return 1;
 }
 
 int MpGameTakeProjectile(uint8_t *weapon, float *position, float *velocity)
@@ -665,6 +756,15 @@ int MpGameLocalPlayer(MpPlayerState *state, int *vehicleHandle)
             }
         }
         state->flags |= MP_STATE_VEHICLE;
+        // shooting from the wheel: the side it looks to, and whether it fires
+        if (vehicle->pDriver == ped && CTimer::m_FrameCounter - driveByFrame <= 1) {
+            if (driveByLeft)
+                state->flags |= MP_STATE_LOOK_LEFT;
+            if (driveByRight)
+                state->flags |= MP_STATE_LOOK_RIGHT;
+            if (driveByFire && ped->GetWeapon()->m_nAmmoTotal > 0)
+                state->flags |= MP_STATE_FIRING;
+        }
         // getting out: said from the moment it starts, as the game only has the player out of the vehicle when
         // it's done, and the others play it as it happens
         if (ped->GetPedIntelligence()->FindTaskActiveByType(CTaskTypes::TASK_COMPLEX_LEAVE_CAR) != NULL) {
@@ -866,7 +966,9 @@ static void SetGun(int slot, CPlayerPed *ped, const MpPlayerState *state)
                          CWeaponInfo::GetWeaponInfo((eWeaponType)weapon, WEAPONSKILL_STD)->GetWeaponReloadTime();
     }
     remoteReloading[slot] = reloading;
-    reloading = reloading && held->GetWeaponState() == WEAPONSTATE_RELOADING;
+    // (a weapon reloaded with no animation, a rocket launcher, has none for its task to play)
+    reloading = reloading && held->GetWeaponState() == WEAPONSTATE_RELOADING &&
+                CWeaponInfo::GetWeaponInfo((eWeaponType)weapon, WEAPONSKILL_STD)->IsWeaponFlagSet(WEAPONINFO_RELOAD);
     if (reloading && gun != NULL)
         gun->ControlGun(ped, NULL, GCOMMAND_RELOAD);
     bool aiming = (state->flags & MP_STATE_AIMING) && weapon == state->weapon && IsAimed(weapon);
@@ -1353,7 +1455,11 @@ static bool UpdateSeat(int slot, CPlayerPed *ped, const MpPlayerState *state, in
         }
         if (remoteStage[slot] != STAGE_SEATED || remoteVehicle[slot] != vehicleHandle)
             SetStage(slot, STAGE_SEATED, vehicleHandle, seat);
+        remoteDriveBy[slot] = 0;
         if (seat == 0) {
+            // what it shoots with from the wheel, and whether it does
+            SetWeapon(ped, state);
+            remoteDriveBy[slot] = state->flags & (MP_STATE_LOOK_LEFT | MP_STATE_LOOK_RIGHT | MP_STATE_FIRING);
             SetDrivingCommands(slot, vehicle, state);
             // nobody in this game takes the wheel from it: the seat is the server's to give
             vehicle->SetCarDoorLocks(CARLOCK_LOCKED);

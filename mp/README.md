@@ -48,6 +48,8 @@ This folder is not part of the upstream project (Almamu/gtasa-pc-matching). It l
 | `src/Game/Weapons/Weapon.cpp` | the top of `CWeapon::GenerateDamageEvent` | `MpGameDamageHook()`: a bullet or a blow on a remote player, or a remote player's, does nothing here; the local player's is told to the server |
 | `src/Game/Task/TaskPlayer.cpp` | `ProcessPlayerWeapon`, before the fight's command is given | `MpGameFightHook()`: the command is kept for the other games; no kill by stealth on a player |
 | `src/Game/Weapons/ProjectileInfo.cpp` | `CProjectileInfo::AddProjectile`, before the projectile is made | `MpGameProjectileHook()`: the local player's is told to the server, a remote player's is made as its game said |
+| `src/Game/Weapons/ProjectileInfo.cpp` | `CProjectileInfo::Update`, where a thrown thing's time is up | `MpGameFuseHook()`: a remote player's grenade waits to be told where it went off in its own game; the local player's place is told to the server |
+| `src/Game/Weapons/Weapon.cpp` | `CVehicle::DoDriveByShootings`, once it knows the side looked to and whether it fires | `MpGameDriveByHook()`: a remote driver's are its own game's, not this game's camera's; the local player's are kept for the others |
 | `src/Game/Core/World.cpp` | `CWorld::UseDetonator` | `MpGameDetonatorHook()`: a detonator sets off its owner's charges only, and the others are told |
 | `src/Game/Core/World.cpp` | `CWorld::TriggerExplosionSectorList` | `MpGameExplosionHook()`, `MpGameExplosionSpares()`: the local player's blast on a remote player is told to the server; a remote player's throws the local player without hurting it here |
 | `src/Game/Control/gamelogic.cpp` | `CGameLogic::Update`, `GAMESTATE_DEATH` | `MpGameRespawnHook()`: on a server the dead player waits for the server's word and comes back where it says, with no hospital fee, no weapons taken and the clock left alone |
@@ -176,7 +178,10 @@ Phase 2, first step. What works:
   grenade, a molotov, a satchel charge, tear gas, a rocket) is told once, with where it starts and how it moves,
   and made the same in the games nearby; a detonator sets off its owner's charges only. A blow or a blast on
   another player is claimed to the server like a bullet. The server counts ammunition and how fast each weapon
-  can hit, and a blast only counts after something was thrown.
+  can hit, and a blast only counts after something was thrown. A grenade bounces, and no two games bounce it
+  quite alike: it goes off where its thrower's game says, in every game (a rocket lands within 15 cm by itself).
+- **Shooting from the wheel.** The side a driver looks to and whether it fires go with its state, and the game's
+  own drive-by plays them on the remote driver; its bullets are claimed like any other.
 
 Measured on one Mac over the loopback, bots and server together (2026-12-06): 1000 bots, 9.8 ms mean tick of the
 33 ms a tick has, 18 kB/s sent to each. Not measured: a real network, several machines, 1000 bots with delay and loss.
@@ -196,8 +201,9 @@ Measured the same way with the bench (2026-12-07), headless:
 | `passenger-*` | a driver and a passenger, 140 m down the runway | 5 cm mean seen from the passenger's game |
 | `fight-*` | 12 m apart: one aims, sidesteps and kills the other with an M4 (4 bullets), who comes back and kills it with a Desert Eagle (2) | 4 cm; each death and return told to both games, also at 120 ms, 30 ms, 5% |
 | `melee-*` | an arm's length apart: four punches (5 each), then a katana (35 each) until the other is dead | every blow claimed and counted, also at 120 ms, 30 ms, 3% |
-| `blast-*` | two grenades from 18 m, then a rocket and a sniper's shot through the scope from 12 m | each thing thrown seen by the other game; 80 a grenade, dead by the second, by the rocket, by the shot |
+| `blast-*` | two grenades from 18 m, then a rocket and a sniper's shot through the scope from 12 m | each thing thrown seen by the other game, each grenade going off at the same place in both; 80 a grenade, dead by the second, by the rocket, by the shot |
 | `satchel-*` | two satchel charges at the other's feet, set off from 25 m | the charges and the detonator seen by the other game; 80 taken |
+| `driveby-*` | a driver fires a submachine gun out of its left window at a player 6 m away | the other game sees it fire; 20 a bullet, dead in 5 |
 
 With a bad network (2026-12-07), a car another game drives to 180 km/h (`driving-*`), as the watcher's game
 showed it against where the driver's game had it at that moment:
@@ -252,7 +258,7 @@ Known gaps, next:
 - **A jump of the player's place** (a script's `warp`, the game's own after the intro) is refused by the server as
   too fast until it has caught up at top speed, and a vehicle can't be registered until then: the bench's scripts
   wait 14 s after their warp. Places the server itself decides come with spawning.
-- **Weapons, what's left.** Shooting from a vehicle isn't shown by the other games. Fire, gas and paint (the
+- **Weapons, what's left.** A passenger can't shoot (the game lets a driver, and no other seat). Fire, gas and paint (the
   flamethrower, a molotov's fire, tear gas, the spray can) are shown, and what they do to a player is that
   player's own game saying its health dropped, as for a fall: nobody is credited with the kill, and a cheat
   doesn't burn. A blast always takes the same (80 for a grenade), however near it was. A player thrown down or

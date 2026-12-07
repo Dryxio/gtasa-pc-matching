@@ -66,6 +66,11 @@ int MpGameTakeProjectile(uint8_t *weapon, float *position, float *velocity);
 // A remote player threw or launched this in its own game: it's made here, there and moving so. With the detonator
 // as weapon, the charges it laid here go off.
 void MpGameRemoteProjectile(int handle, uint8_t weapon, const float *position, const float *velocity);
+// The next place where something the local player threw went off in this game: the weapon, the place, and 1; or 0
+// when there is none left.
+int MpGameTakeBlast(uint8_t *weapon, float *position);
+// What a remote player threw went off there in its own game: the one made here goes off at that place.
+void MpGameRemoteBlast(int handle, uint8_t weapon, const float *position);
 // The server put the local player in the world: there (or, when placed is 0, where it is), with this health and
 // armour and these weapons and no others. If the player is dead it comes back there once the game has played its
 // death.

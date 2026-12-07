@@ -1,0 +1,15 @@
+# Shooting from the wheel (run it with driveby-target.txt and
+#   --spawn "1600,-2494,13.6,4.71;1600,-2488,13.6,3.14" --loadout "28:300"):
+# on the Los Santos airport's runway, gets a car, and from its seat fires a submachine gun out of the left window
+# at the other player, 6 m away on that side, until it is dead. In a car the pad's L2 looks left, circle fires.
+0.2  warp 1600 -2494 14.0 4.71
+14.0 car 411
+15.0 warp 1600 -2494 14.0 4.71
+17.0 weapon 28
+18.0 mark look left
+18.0 pad LeftShoulder2 255
+19.0 mark fire
+19.0 pad ButtonCircle 255
+27.0 pad ButtonCircle 0
+27.5 pad LeftShoulder2 0
+30.0 quit
