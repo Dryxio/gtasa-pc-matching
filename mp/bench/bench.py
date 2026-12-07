@@ -320,7 +320,7 @@ def main():
     if timed_out:
         print("bench: still running after %d s, stopped: %s" % (seconds, ", ".join(timed_out)))
         status = 1
-    shots = [ppm_to_png(os.path.join(run, name)) for name in sorted(os.listdir(run)) if name.endswith(".ppm")]
+    shots = [ppm_to_png(os.path.join(run, name)) for name in sorted(os.listdir(run)) if name.endswith(".ppm") and not re.search(r"-f\d+\.ppm$", name)]  # a film's frames stay as they are
     for shot in shots:
         if shot:
             print("bench: shot %s" % shot)

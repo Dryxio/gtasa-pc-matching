@@ -13,7 +13,8 @@
 // $GTASA_MP_SCRIPT names a test script, which plays the local player with no keyboard, window or person: lines of
 // "<seconds since the player could first be played> <command>", in order, '#' starting a comment. Until then the
 // module skips the cutscenes. The commands are game_bridge.h's (MpGameTestCommand), and two of the module's own:
-// "report" reports now, "mark <text>" writes the text to stderr. A script runs with or without a server.
+// "report" reports now, "mark <text>" writes the text to stderr, "film <rate>" writes that many frames a second to
+// the run's folder until "film 0" (the window build). A script runs with or without a server.
 #include "mp_client.h"
 
 #include <chrono>
@@ -120,6 +121,8 @@ uint32_t nextToken = 1;
 std::chrono::milliseconds reportInterval(5000);
 bool reportNow = false;
 bool trace = false;
+int filmRate = 0;  // a script's "film <frames a second>", 0 to stop
+long long filmed = 0;
 
 struct ScriptLine {
     double at;  // seconds since the player could first be played
@@ -648,8 +651,22 @@ void RunScript()
             reportNow = true;
         else if (command.compare(0, 5, "mark ") == 0)
             fprintf(stderr, "mp: mark %s\n", command.c_str() + 5);
+        else if (command.compare(0, 5, "film ") == 0)
+            filmRate = atoi(command.c_str() + 5);
         else if (!MpGameTestCommand(command.c_str()))
             fprintf(stderr, "mp: script: not done: %s\n", command.c_str());
+    }
+    // filming: a "shot" for each of the computer clock's <rate> moments a second, named by the moment, so that two
+    // games' films can be set side by side frame for frame
+    if (filmRate > 0) {
+        long long moment = std::chrono::duration_cast<std::chrono::milliseconds>(
+                               std::chrono::system_clock::now().time_since_epoch())
+                               .count() *
+                           filmRate / 1000;
+        if (moment != filmed) {
+            filmed = moment;
+            MpGameTestCommand(("shot f" + std::to_string(moment)).c_str());
+        }
     }
 }
 
