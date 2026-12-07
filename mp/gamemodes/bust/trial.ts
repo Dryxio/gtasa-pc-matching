@@ -22,6 +22,8 @@ interface Session {
   startedAt: number;
   splits: number[];
   best: Run | undefined;
+  /** the run to beat: another player's, just faster than this one's best, or the course's bronze time */
+  target: Target;
   timers: ReturnType<typeof setTimeout>[];
   /** ticks in a row it was seen on foot while racing: a game that got out all the same */
   onFoot: number;
@@ -38,6 +40,31 @@ if (process.env.BUST_DEV) {
     checkpoints: [[1560, -2494, 13.2], [1640, -2494, 13.2], [1740, -2494, 13.2]],
   });
 }
+
+/** The run a player is set against on a course. */
+interface Target { name: string; timeMs: number; rank: number | null; splits: number[]; hasGhost: boolean }
+/** who doesn't want the ghost shown (kept while the server runs) */
+const ghostOff = new Set<string>();
+const carNames: Record<number, string> = { 560: "Sultan", 562: "Elegy", 559: "Jester", 415: "Cheetah", 411: "Infernus" };
+
+/**
+ * The rival: the player just ahead of this one on the course (its own best when it is first), the slowest of the
+ * others when it has no time yet; with nobody, a clock to beat: the bronze medal's.
+ */
+function targetOf(course: Course, player: Player): Target {
+  const table = storage.top(course.id, course.version, 100000);
+  const own = table.findIndex((row) => row.player === player.name);
+  const index = own > 0 ? own - 1 : own === 0 ? 0 : table.length - 1;
+  const row = table[index];
+  if (!row) return { name: "BUST Rookie", timeMs: course.medals.bronze, rank: null, splits: [], hasGhost: false };
+  const run = storage.best(course.id, course.version, row.player);
+  return {
+    name: row.player, timeMs: row.timeMs, rank: index + 1, splits: run?.splits ?? [],
+    hasGhost: storage.ghost(course.id, course.version, row.player) !== undefined,
+  };
+}
+const rankOf = (course: Course, best: Run | undefined) =>
+  best ? storage.rank(course.id, course.version, best.timeMs) : null;
 
 const sessions = new Map<number, Session>();
 export const inTrial = (player: Player) => sessions.has(player.id);
@@ -99,6 +126,7 @@ async function start(player: Player, session: Session) {
   session.next = 0;
   session.splits = [];
   session.best = storage.best(course.id, course.version, player.name);
+  session.target = targetOf(course, player);
   player.unwatch();
   await player.setWorld(worldOf(player));
   // the course is the player's alone: nobody of the game's own walks or drives on it
@@ -113,7 +141,8 @@ async function start(player: Player, session: Session) {
   await player.record();
   // the car is let go at a moment of the server's clock, the same in the player's game whatever its ping
   session.startedAt = await player.release(course.countdownMs);
-  const ghost = storage.ghost(course.id, course.version, player.name);
+  // the rival's drive beside it, unless it doesn't want it
+  const ghost = ghostOff.has(player.name) ? undefined : storage.ghost(course.id, course.version, session.target.name);
   if (ghost) player.showGhost(GHOST, course.model, ghost, session.startedAt);
   else player.hideGhost(GHOST);
   session.state = "countdown";
@@ -121,7 +150,8 @@ async function start(player: Player, session: Session) {
   // its screen (hud.ts) counts down to that moment and runs the clock from it
   player.tell("trial:start", {
     name: course.name, total: course.checkpoints.length, startAt: session.startedAt,
-    best: session.best?.timeMs ?? null,
+    best: session.best ? { timeMs: session.best.timeMs, rank: rankOf(course, session.best) } : null,
+    target: { name: session.target.name, rank: session.target.rank, timeMs: session.target.timeMs },
   });
   session.timers.push(setTimeout(() => {
     session.state = "running";
@@ -132,7 +162,8 @@ function begin(player: Player, course: Course) {
   let session = sessions.get(player.id);
   if (!session) {
     session = {
-      course, attempt: 0, state: "starting", next: 0, startedAt: 0, splits: [], best: undefined, timers: [], onFoot: 0,
+      course, attempt: 0, state: "starting", next: 0, startedAt: 0, splits: [], best: undefined,
+      target: targetOf(course, player), timers: [], onFoot: 0,
       from: [...player.position] as Vec3,
     };
     sessions.set(player.id, session);
@@ -178,7 +209,11 @@ server.on("playerReached", (player, id, time) => {
   if (session.next < course.checkpoints.length) {
     player.watch(session.next, course.checkpoints[session.next], course.radius);
     showNext(player, session);
-    player.tell("trial:split", { index: session.next, elapsed, gap: before === undefined ? null : elapsed - before });
+    const rival = session.target.splits[id];
+    player.tell("trial:split", {
+      index: session.next, elapsed, gap: before === undefined ? null : elapsed - before,
+      rivalGap: rival === undefined ? null : elapsed - rival,
+    });
     return;
   }
   // the last one: the run is over, and kept
@@ -196,8 +231,10 @@ server.on("playerReached", (player, id, time) => {
   }
   const rank = storage.rank(course.id, course.version, Math.min(elapsed, previous?.timeMs ?? elapsed));
   const won = medal(course, elapsed);
+  const personalBest = !previous || elapsed < previous.timeMs;
   player.tell("trial:finish", {
-    elapsed, medal: won, rank, first: !previous, gap: previous ? elapsed - previous.timeMs : null,
+    elapsed, medal: won || "FINISHER", personalBest, rivalBeaten: elapsed < session.target.timeMs,
+    best: { timeMs: Math.min(elapsed, previous?.timeMs ?? elapsed), rank },
   });
   player.message(`Finished in ${clock(elapsed)}${won ? `  ${won}` : ""}`);
   if (!previous) player.message(`First time on this course. Rank ${rank}.`);
@@ -208,8 +245,8 @@ server.on("playerReached", (player, id, time) => {
 });
 
 server.on("start", () => {
-  server.addDisplayScript(new URL("./hud.ts", import.meta.url));
-  server.addDisplayScript(new URL("./menu.ts", import.meta.url));
+  server.addDisplayScript(new URL("./trial-hud.ts", import.meta.url));
+  server.addDisplayScript(new URL("./trial-menu.ts", import.meta.url));
 });
 
 // The game doesn't take the key that gets out of the car; one that got out all the same (a modified game, a car
@@ -238,20 +275,38 @@ server.on("playerSpawn", (player) => {
 
 // The courses' menu (menu.ts): each course with the player's best on it.
 function showMenu(player: Player) {
-  player.tell(
-    "menu:courses",
-    courses.map((course) => {
-      const best = storage.best(course.id, course.version, player.name)?.timeMs ?? null;
+  player.tell("menu:courses", {
+    ghost: !ghostOff.has(player.name),
+    courses: courses.map((course) => {
+      const best = storage.best(course.id, course.version, player.name);
+      const table = storage.top(course.id, course.version, 100000);
+      const target = targetOf(course, player);
       return {
         id: course.id,
         name: course.name,
+        vehicle: carNames[course.model] ?? `${course.model}`,
         checkpoints: course.checkpoints.length,
-        best,
-        medal: best === null ? "" : medal(course, best),
+        best: best ? { timeMs: best.timeMs, rank: rankOf(course, best) } : null,
+        competitors: table.length,
+        target: { name: target.name, timeMs: target.timeMs, hasGhost: target.hasGhost },
+        top: table.slice(0, 10).map((row) => ({ name: row.player, timeMs: row.timeMs })),
       };
     }),
-  );
+  });
 }
+// the menu's switch: the rival's ghost shown or not
+server.onSignal("trial:ghost", (player) => {
+  if (!ghostOff.delete(player.name)) ghostOff.add(player.name);
+  player.tell("menu:ghost", !ghostOff.has(player.name));
+});
+// F6 and F9 on the trial's screen: again, and out
+server.onSignal("trial:restart", (player) => {
+  const session = sessions.get(player.id);
+  if (session && player.alive) start(player, session);
+});
+server.onSignal("trial:exit", (player) => {
+  leave(player);
+});
 server.onSignal("menu:ask", (player) => {
   if (!refused(player)) showMenu(player);
 });

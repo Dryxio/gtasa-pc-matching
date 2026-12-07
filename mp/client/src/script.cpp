@@ -259,13 +259,17 @@ JSValue Hud(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv)
     return JS_UNDEFINED;
 }
 
-// sao.sound(name): one of the game's own sounds ("countdown", "go")
+// sao.sound(name): one of the game's own sounds ("countdown", "go", "checkpoint", "record")
 JSValue Sound(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv)
 {
     const char *name = argc > 0 ? JS_ToCString(ctx, argv[0]) : NULL;
     if (name == NULL)
         return JS_UNDEFINED;
-    int sound = strcmp(name, "countdown") == 0 ? 1 : strcmp(name, "go") == 0 ? 2 : 0;
+    static const char *const names[] = {"countdown", "go", "checkpoint", "record"};
+    int sound = 0;
+    for (int i = 0; i < 4; i++)
+        if (strcmp(name, names[i]) == 0)
+            sound = i + 1;
     if (sound != 0 && sounds.size() < 8)
         sounds.push_back(sound);
     JS_FreeCString(ctx, name);

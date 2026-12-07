@@ -24,7 +24,7 @@ void MpScriptSetClock(double serverMs);
 // The vehicle this game's player drives, for sao.player.vehicleHealth and vehicleModel: -1 for both on foot.
 void MpScriptSetVehicle(float health, int model);
 // What the scripts ask of the game, which the bridge does: 1 while they want the game's own counters hidden
-// (sao.hud(false)); the next of the game's sounds to play (1 a countdown's beep, 2 its GO; 0 when none); the game's
+// (sao.hud(false)); the next of the game's sounds to play (1 a countdown's beep, 2 its GO, 3 a checkpoint's, 4 a record's; 0 when none); the game's
 // next text to show in the game's own way and for how long (kind 0 its big text in the middle, 1 a subtitle, 2 its
 // help box; 1, or 0 when there is none); 1 while they want its radar hidden.
 int MpScriptHudOff(void);

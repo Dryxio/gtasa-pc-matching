@@ -27,8 +27,8 @@ interface Sao {
   image(name: string, x: number, y: number, width: number, height: number, colour?: SaoColour): boolean;
   /** the game's own counters (health, weapon, money, clock, the names of places and vehicles) shown or hidden; its radar stays */
   hud(on: boolean): void;
-  /** one of the game's own sounds: a countdown's beep, its GO */
-  sound(name: "countdown" | "go"): void;
+  /** one of the game's own sounds: a countdown's beep, its GO, a checkpoint passed, a record */
+  sound(name: "countdown" | "go" | "checkpoint" | "record"): void;
   /** the game's own big text in the middle of the screen, as a race's 3, 2, 1, GO, for that long (ASCII only) */
   bigText(text: string, ms?: number): void;
   /** the game's own line at the bottom of the screen, as a mission's, for that long (ASCII only; "" takes it away) */

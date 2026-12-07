@@ -3428,7 +3428,10 @@ void MpGameScriptEffects(void)
         hidden = hide;
     }
     for (int sound = MpScriptTakeSound(); sound != 0; sound = MpScriptTakeSound())
-        AudioEngine.ReportFrontendAudioEvent(sound == 1 ? AUDIO_EVENT_FRONTEND_RACE_321 : AUDIO_EVENT_FRONTEND_RACE_GO,
+        AudioEngine.ReportFrontendAudioEvent(sound == 1   ? AUDIO_EVENT_FRONTEND_RACE_321
+                                             : sound == 2 ? AUDIO_EVENT_FRONTEND_RACE_GO
+                                             : sound == 3 ? AUDIO_EVENT_FRONTEND_PART_MISSION_COMPLETE
+                                                          : AUDIO_EVENT_FRONTEND_BUY_CAR_MOD,
                                              0.0f, 1.0f);
     static bool noRadar;
     bool radarOff = MpScriptRadarOff() != 0;

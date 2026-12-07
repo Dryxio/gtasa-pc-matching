@@ -260,7 +260,17 @@ server.command("heal", (player) => { player.setHealth(100); return "healed"; }, 
   game's own race countdown and the result with the rematch. BUST's artwork (the logo, the Discord tile) isn't in
   the repository: the screen is drawn without it unless `mp/gamemodes/bust/assets/logo.png` and `discord-icon.png`
   are there. Known gaps: the letters' sizes against MTA's fonts are matched by eye; the game's fonts have no `#`
-  and no middle dot; the time trial's screens are still the earlier ones.
+  and no middle dot.
+- **BUST's time trial screens** (`mp/gamemodes/bust/trial-hud.ts`, `trial-menu.ts`): drawn as BUST's MTA server
+  draws them (its trial_race.lua and trial_menu.lua). The menu (F2 or `/trial`): the courses on the left; on the
+  right the player's best, the number of competitors, the rival, the ten best, the ghost on or off, the start. In
+  a run: the panel at the bottom right with the course, the rival, the clock, the checkpoint, the best and its
+  rank, the gap to the rival at each checkpoint, the game's own countdown and sounds, and the result (rival
+  beaten, new personal best or run complete, the medal), F6 for the next rival, F9 to leave. The rival is chosen
+  by the server as on BUST's: the player just ahead in the standings, the player's own best when first, the
+  slowest of the others for a player with no time, and "BUST Rookie" at the bronze time on an empty course; the
+  ghost shown is the rival's run. Known gaps: the rival can't be picked by hand; MTA's Tahoma is drawn in the
+  module's own font; seen in a small window only, driven by the bench.
 - **The game's own interface for a gamemode** (display scripts, `mp/sdk/src/display.d.ts`): `sao.text` writes in
   the game's fonts with `font` ("bankgothic", "pricedown", "subtitles", "gothic") and a black edge with `outline`,
   and `sao.measure` measures them; `sao.image` draws an image the gamemode gave (`server.addDisplayImage(name,
@@ -300,7 +310,7 @@ server.command("heal", (player) => { player.setHealth(100); return "healed"; }, 
   and says things to the gamemode (`sao.send(name, data)` → `server.onSignal(name, (player, data) => ...)`).
   What a script says is the player's word: the server passes on twenty a second of 1000 bytes of JSON, and the
   gamemode checks it as it checks a command. BUST's `/trial` with no course, or F2, opens the courses' menu
-  (`mp/gamemodes/bust/menu.ts`). The bench has `key <name>` and `click <x> <y>`. Known gaps: the pointer is the
+  (`mp/gamemodes/bust/trial-menu.ts`). The bench has `key <name>` and `click <x> <y>`. Known gaps: the pointer is the
   system's; no images, no field of text ready-made, no pad in a menu; a controller's sticks are emptied with the
   rest while a menu is open.
 - **The game's own people and traffic** (protocol 16): `player.setPopulation({ peds, vehicles })`, or
@@ -317,7 +327,7 @@ server.command("heal", (player) => { player.setHealth(100); return "healed"; }, 
   `sao.time()` (the server's clock), `sao.player` and `sao.screen`. **A sandbox**: no file, no network, no module,
   nothing of the game to change; 64 MB, and 8 ms a call, after which a script is cut and the game goes on. A
   gamemode that starts again has the games forget its scripts, so with `$SAO_GAMEMODE_WATCH=1` a screen is
-  redrawn as its file is saved. BUST's time trial is the first: `mp/gamemodes/bust/hud.ts` (the countdown, the
+  redrawn as its file is saved. BUST's time trial is the first: `mp/gamemodes/bust/trial-hud.ts` (the countdown, the
   clock, the gap to the best at each checkpoint, the result).
 
 ## Status
@@ -562,8 +572,7 @@ Known gaps, next:
   places it waits for them at are the server's to watch, each sample). It isn't told of vehicles at all. When it is
   started again, what it had in memory is lost (the players are told to it again; what it kept in a file is still
   there).
-- **Time trials, what's left.** No ghost of the best run, no menu (the commands are typed), no sound at the
-  countdown. A player is its name: there
+- **Time trials, what's left.** A player is its name: there
   are no accounts, so anybody with the name has its times. The player can get out of the car (the run then can't
   go on: a checkpoint counts only from a vehicle). A game that didn't hold its car at the start would be seen where
   it was held until the start, then anywhere the server's speed checks allow, which is further than a car gets
