@@ -1,0 +1,13 @@
+[package]
+name = "sao-directory"
+description = "The directory of games: what the launcher's catalogue reads and game servers announce themselves to (mp/README.md)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rand_core = { version = "0.6", features = ["getrandom"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tiny_http = "0.12"

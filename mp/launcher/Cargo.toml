@@ -1,0 +1,14 @@
+# The launcher is a workspace of its own: its window's dependencies are many, and nothing of the server, the core or
+# the game needs them (mp/README.md, The launcher and the directory).
+[workspace]
+resolver = "2"
+members = ["core", "app"]
+
+[workspace.package]
+version = "0.1.1"
+edition = "2021"
+license = "GPL-3.0-only"
+
+[profile.release]
+strip = true
+opt-level = "s"

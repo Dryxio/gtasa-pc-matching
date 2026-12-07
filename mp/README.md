@@ -15,6 +15,8 @@ This folder is not part of the upstream project (Almamu/gtasa-pc-matching). It l
 | `mp/core/` | the network core, used by the server and linked into the game: connection, lanes, encryption, messages | Rust |
 | `mp/server/` | the dedicated server | Rust |
 | `mp/bot/` | clients with no game, for load and hostile tests | Rust |
+| `mp/directory/` | the directory of games: what the launcher's catalogue reads and game servers announce themselves to | Rust |
+| `mp/launcher/` | the launcher: the catalogue of games, the game's install and updates, Play (`core/` does it and is tested, `app/` is its window) | Rust, and a page of HTML |
 | `mp/schema/` | the scripting API, described once for every scripting language: `api.json` | JSON |
 | `mp/sdk/` | what a gamemode imports: the players, the events, the calls, generated from the schema | TypeScript |
 | `mp/gamemodes/` | the gamemodes: `freeroam` (weapons, places, poses, the clock: what there is to try) and `bust` (BUST's time trials, ported from its MTA resource) | TypeScript |
@@ -209,6 +211,61 @@ These commands are the freeroam gamemode's (`mp/gamemodes/freeroam/main.ts`): ea
 that ask the server, which still decides. The server has the same ones built in for the bench, given to any player
 when `$SAO_COMMANDS` is set and no gamemode is attached.
 
+## The launcher and the directory
+
+A player doesn't pick a server: they pick a **game** in the launcher, a tile with a title, a picture and how many
+play it now, and press Play. What runs behind a game, one server or twenty, is the directory's to know.
+
+- **The directory** (`mp/directory`, `sao-directory [address] [folder]`) is a small web service that keeps the games
+  (a title of 3 to 32 characters, a line, a description, a genre of six, five tags, an author, a picture) in one
+  file and their **parties** in memory. A game is made with `POST /v1/games` and answered with its **key**, once:
+  the directory keeps only its hash, and that key is what changes the game, sets its picture, removes it and lets a
+  server say it runs it. A picture is a PNG or a JPEG, 16:9 to a hundredth, 640 to 1920 wide, 2 MB at most (1920 ×
+  1080 is what the launcher is drawn for); what isn't one is refused by its first bytes. Each address can make five
+  games a minute and write 240 times. `$SAO_DIRECTORY_REVIEW=1` keeps a new game out of the catalogue until the
+  administrator's key (`$SAO_DIRECTORY_ADMIN`) approves it; that key also hides and removes any game.
+- **A server announces itself** (`mp/server/src/announce.rs`): with `$SAO_DIRECTORY`, `$SAO_GAME` and
+  `$SAO_GAME_KEY` it says every ten seconds, from a thread of its own, its port, its players, its room and its
+  protocol; silent for thirty seconds, a party is forgotten. `$SAO_PUBLIC_HOST` is the name players reach it at
+  when it isn't the address it speaks from. A directory that is down never holds a tick.
+- **Play** is `POST /v1/games/<id>/join` with the game's protocol: the directory answers the address of the
+  fullest party that still has room and speaks that protocol, so players are put together rather than spread; or
+  why not (`closed`: nobody runs it, `full`, `update`: the parties are newer than the game, `behind`: they are
+  older).
+- **The launcher** (`mp/launcher`) is a Mac app of 10 MB. At its first start it asks where the player's own copy of
+  the game's data is (it finds the usual places by itself, and checks the folder is one) and for a name. It ships
+  no game data and no game: **the game is a release it downloads** to
+  `~/Library/Application Support/San Andreas Online/game/<version>`, 24 MB today, and keeps up to date by itself
+  when it starts. Its pages: the catalogue (the fullest game first, the genres, a search, what was played last),
+  a game's page, the favourites, **Create** (publish a game, set its picture, and the one line that starts a
+  server announcing it) and the settings. It speaks French on a French system and English otherwise.
+  `sao://jeu/<id>` opens a game's page from anywhere a link can be clicked.
+- **A release is signed.** `sao-release pack` archives the game's bundle and the launcher's, and writes a manifest
+  (each archive's version, size and SHA-256) signed with the project's release key (ed25519); the launcher is built
+  with the key's public half (`mp/launcher/release.pub`). A manifest whose signature doesn't hold is refused before
+  anything is downloaded, an archive that isn't byte for byte the one the manifest names is refused after, and a
+  release older than what is installed is never taken: who serves the files, or sits between, can't make a launcher
+  install anything. The launcher replaces itself the same way (its bundle is put beside, checked, then swapped,
+  and it opens again). The secret half is in no repository: who holds it decides what every launcher installs.
+- **Building and trying it**: `cargo build --release` in `mp` (the directory, the server) and in `mp/launcher`
+  (`sao-release`, `sao-launcher-cli`), `npx @tauri-apps/cli@2 build` in `mp/launcher/app` (the app, in
+  `mp/launcher/target/release/bundle/macos`). `python3 mp/bench/launcher.py serve` then runs a directory with
+  freeroam and BUST, a server of each and a release of the game as built here, on the addresses a launcher built
+  with no other default looks at; `$SAO_DEFAULT_DIRECTORY` and `$SAO_DEFAULT_RELEASES` at build time are a public
+  build's. `python3 mp/bench/launcher.py test <game data folder>` is the whole chain, checked: the game installed
+  from a release, both games listed, a player sent to each one's party, the real game started there and counted by
+  the catalogue, an update taken, a spoiled archive and a changed manifest refused, the launcher's bundle replaced.
+
+Known gaps: **nothing is hosted yet** (no public directory, no public release: a launcher built today looks at
+this machine); the app isn't signed with an Apple developer identity, so a Mac that downloaded it refuses to open
+it until told to (right-click, Open); Mac only (the archives are `ditto`'s). Changing games ends the game and
+starts it again on the other party: the catalogue isn't in the game yet. No accounts: a name is whatever the
+player typed and two players can have the same, so no friends and no "join my friend". The directory believes a
+party's address and count once its key holds: it doesn't try to reach it, and a launcher shows no ping. An update
+downloads the whole game again, not what changed. A picture is kept as sent, not made smaller for the tiles. A
+maker's keys are in a file of the launcher's folder: lost with it, the game can only be removed by the
+administrator.
+
 ## Gamemodes
 
 A gamemode is a TypeScript program the server runs beside itself:
@@ -358,6 +415,12 @@ server.command("heal", (player) => { player.setHealth(100); return "healed"; }, 
 
 Phase 2, first step. What works:
 
+- **The launcher and the directory** (mp/directory, mp/launcher, mp/server/src/announce.rs): a Mac app lists the
+  games of a directory with their pictures and players, installs the game from a signed release, keeps it and
+  itself up to date, and Play starts the real game in the fullest party. Run whole by `mp/bench/launcher.py test`:
+  the game installed (24 MB), two games listed, the real game joined freeroam and the catalogue counted 1 player,
+  an update taken, a spoiled archive and a changed manifest refused, the launcher's bundle replaced. No protocol
+  change. See [The launcher and the directory](#the-launcher-and-the-directory).
 - **Gamemodes** (mp/server/src/gamemode.rs, mp/sdk, mp/gamemodes): the server runs a TypeScript gamemode beside
   itself and the test commands are now one, `freeroam`. Run with two games: the poses' bench passes with the
   gamemode giving the jetpack and taking it off; the tick stayed at 0.1 ms.

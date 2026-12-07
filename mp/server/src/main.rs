@@ -6,10 +6,14 @@
 //! weapon numbers (none: no weapon). `$SAO_TIME` is the world's clock when the server starts, as `22:30` (none:
 //! noon); `$SAO_WEATHER` its weathers, as the game numbers them, each in turn for `$SAO_WEATHER_SECONDS` (none:
 //! sunny, 600). `$SAO_ARMOUR` is the armour they're put there with, 0 to 100 (none: 0). `$SAO_COMMANDS=1` lets
-//! any player give the test commands in the chat (`/help`): weapons, places, the clock.
+//! any player give the test commands in the chat (`/help`): weapons, places, the clock. `$SAO_DIRECTORY`,
+//! `$SAO_GAME` and `$SAO_GAME_KEY` list the server in a directory of games (src/announce.rs).
+
+mod announce;
 
 use std::process::ExitCode;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU32};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use sao_server::{Config, Server};
@@ -143,6 +147,7 @@ fn main() -> ExitCode {
         config.spawn_points.len(),
         config.loadout.len()
     );
+    let capacity = config.max_players as u32;
     let mut server = match Server::bind(&address, config) {
         Ok(server) => server,
         Err(error) => {
@@ -166,11 +171,27 @@ fn main() -> ExitCode {
         sao_core::proto::PROTOCOL_VERSION
     );
 
+    // the directory of games this server says it is there to, if any (src/announce.rs)
+    let players = Arc::new(AtomicU32::new(0));
+    let port = server.local_addr().map_or(0, |address| address.port());
+    match announce::Announce::from_environment(port, capacity) {
+        Ok(Some(announce)) => announce.start(players.clone()),
+        Ok(None) => {}
+        Err(error) => {
+            eprintln!("server: {error}");
+            return ExitCode::FAILURE;
+        }
+    }
+
     let stop = AtomicBool::new(false);
     let mut last_report = Instant::now();
     let mut before = server.stats.clone();
     loop {
         server.step();
+        players.store(
+            server.player_count() as u32,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         if stop.load(std::sync::atomic::Ordering::Relaxed) {
             break;
         }
