@@ -650,6 +650,20 @@ RwBool psSelectDevice()
             FrontEndMenuManager.m_PrefsResolution = FrontEndMenuManager.m_PrefsResolutionDisp = dialogMode;
             dialogModeToSave = true;
         }
+    } else if (getenv("GTASA_PORT_RESOLUTION") && strcmp(getenv("GTASA_PORT_RESOLUTION"), "max") == 0) {
+        // $GTASA_PORT_RESOLUTION=max: the largest mode the display has, whatever the menu's saved one
+        GcurSelVM = -1;
+        int most = 0;
+        for (RwInt32 i = 0; i < numModes; i++) {
+            RwEngineGetVideoModeInfo(&vm, i);
+            if (vm.depth == 32 && (vm.flags & rwVIDEOMODEEXCLUSIVE) && modes[i] && vm.width * vm.height > most) {
+                most = vm.width * vm.height;
+                GcurSelVM = i;
+            }
+        }
+        if (GcurSelVM < 0)
+            return FALSE;
+        FrontEndMenuManager.m_PrefsResolution = FrontEndMenuManager.m_PrefsResolutionDisp = GcurSelVM;
     } else if (FrontEndMenuManager.m_PrefsResolutionDisp > 0 && FrontEndMenuManager.m_PrefsResolutionDisp < numModes &&
         modes[FrontEndMenuManager.m_PrefsResolutionDisp]) {
         FrontEndMenuManager.m_PrefsResolution = FrontEndMenuManager.m_PrefsResolutionDisp;

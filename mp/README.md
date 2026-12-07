@@ -43,6 +43,7 @@ This folder is not part of the upstream project (Almamu/gtasa-pc-matching). It l
 | `port/linux/platform/osw_linux.cpp` | `main`, after `PortRendererStarted()` | `MpClientStart()` |
 | `port/linux/platform/osw_linux.cpp` | `main`, at `case GS_PLAYING_GAME` | `MpClientFrame()` |
 | `port/linux/platform/osw_linux.cpp` | `main`, before `CGame::Shutdown()` | `MpClientStop()` |
+| `port/linux/platform/osw_linux.cpp` | `psSelectDevice` | `$GTASA_PORT_RESOLUTION=max`: the display's largest mode, for playing a build by hand |
 | `src/Game/Core/Pad.cpp` | `CPad::UpdatePads`, after the pads' update | `MpGamePadHook()`: a test script's hold on the local pad |
 | `port/linux/platform/window_sdl2.cpp`, `platform.h` | beside `PortTakeScreenshotRequest` | `PortRequestScreenshot()`: a test script's `shot` |
 | `port/linux/platform/window_sdl2.cpp` | the events' loop, at `SDL_KEYDOWN` and a new `SDL_TEXTINPUT` | `MpClientKeyDown()`, `MpClientKeyUp()`, `MpClientTyped()`, `MpClientTyping()`: the chat takes the key that opens it and, while a line is typed, every key; `Tab` held shows the scores |
