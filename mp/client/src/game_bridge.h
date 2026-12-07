@@ -42,6 +42,10 @@ int MpGameRemoteCreate(const MpPlayerState *state);
 // the player.
 int MpGameRemoteUpdate(int handle, const MpPlayerState *state, int vehicle);
 void MpGameRemoteRemove(int handle);
+// The name shown over a remote player, and the id its colour comes from.
+void MpGameRemoteName(int handle, unsigned id, const char *name);
+// Draws the interface (ui.h) over the frame: called by the game where it draws its own (Core/main.cpp).
+void MpGameDrawUi(void);
 // How far it is, on the ground, from state's position: what the correction has left to close. Returns 0 if the
 // game no longer has it, or while it's in a vehicle or getting in or out of one.
 int MpGameRemoteGap(int handle, const MpPlayerState *state, float *gap);

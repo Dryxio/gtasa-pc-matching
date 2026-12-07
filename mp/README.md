@@ -45,6 +45,8 @@ This folder is not part of the upstream project (Almamu/gtasa-pc-matching). It l
 | `port/linux/platform/osw_linux.cpp` | `main`, before `CGame::Shutdown()` | `MpClientStop()` |
 | `src/Game/Core/Pad.cpp` | `CPad::UpdatePads`, after the pads' update | `MpGamePadHook()`: a test script's hold on the local pad |
 | `port/linux/platform/window_sdl2.cpp`, `platform.h` | beside `PortTakeScreenshotRequest` | `PortRequestScreenshot()`: a test script's `shot` |
+| `port/linux/platform/window_sdl2.cpp` | the events' loop, at `SDL_KEYDOWN` and a new `SDL_TEXTINPUT` | `MpClientKeyDown()`, `MpClientTyped()`, `MpClientTyping()`: the chat takes the key that opens it and, while a line is typed, every key |
+| `src/Game/Core/main.cpp` | the end of `Render2dStuff` | `MpGameDrawUi()`: the chat, the kill feed and the players' names, drawn over the game's own display |
 | `src/Game/Weapons/Weapon.cpp` | the top of `CWeapon::GenerateDamageEvent` | `MpGameDamageHook()`: a bullet or a blow on a remote player, or a remote player's, does nothing here; the local player's is told to the server, with the piece of the body it hit; a remote player's gas or spray on the local player is told as its doing |
 | `src/Game/Vehicles/Vehicle.cpp` | the top of `CVehicle::InflictDamage` | `MpGameVehicleDamageHook()`: a vehicle is damaged by the game that simulates it; the local player's bullet on another game's is told to the server, and a remote player's shown bullet does nothing to this game's |
 | `src/Game/Weapons/Weapon.cpp` | `CWeapon::FireInstantHit` and `CWeapon::DoBulletImpact`, where a bullet bursts a tyre | the same hook, with the wheel |
@@ -206,7 +208,16 @@ Phase 2, first step. What works:
   believed if that player holds such a weapon nearby), or whoever last hit the vehicle it sat in (10 s).
 - **The chat's pipe.** A line a player says goes to the server, which cleans it (no control characters, 120
   characters, emoji kept), drops what comes too fast (5 lines in 5 s) and passes it on to everybody with who said
-  it. Nothing shows it in the game yet (it's written to the log); a test script says a line with `say <text>`.
+  it; a test script says a line with `say <text>`.
+- **The interface over the game** (`mp/client/src/ui.cpp`, `text.cpp`): the chat (top left; `T` opens it, Enter
+  sends, Escape closes, Cmd/Ctrl+V pastes; it goes away 10 s after its last line), the kill feed (top right, under
+  the game's own display), a line when a player joins or leaves, and the players' names over their heads (to
+  40 m, not through walls). Dark panels, white text, colour only for names. The text is drawn from Inter and the
+  emoji from Noto Color Emoji (flags, skin tones and joined emoji included), read at run time from
+  `mp/client/assets` (or `$GTASA_MP_ASSETS`); in English, or in French when `$GTASA_MP_LANG` or the system's
+  language starts with `fr`. The game's own display and radar are left as they are. Seen in three windowed games
+  (2026-12-07), the keys given by a test script (`chatkey open|enter|escape|backspace`, `type <text>`): a real
+  keyboard goes through the window's events (`window_sdl2.cpp`), which no run has pressed yet.
 
 Measured on one Mac over the loopback, bots and server together (2026-12-06): 1000 bots, 9.8 ms mean tick of the
 33 ms a tick has, 18 kB/s sent to each. Not measured: a real network, several machines, 1000 bots with delay and loss.
@@ -312,3 +323,11 @@ Known gaps, next:
 - The client is only updated while a game is being played, so a long load would time it out; a new game or a
   loaded save while connected isn't handled; no grid yet (the server looks at every pair of players each tick);
   the server's key isn't pinned, so a client can't yet tell the server it reached is the one it meant.
+
+## Other people's work in mp/
+
+| What | Where | Licence |
+|---|---|---|
+| Inter (Regular, SemiBold), the interface's letters | `mp/client/assets/Inter-*.ttf` | SIL Open Font License 1.1 (`Inter-LICENSE.txt`) |
+| Noto Color Emoji, the interface's emoji | `mp/client/assets/NotoColorEmoji.ttf` | SIL Open Font License 1.1 (`NotoColorEmoji-LICENSE.txt`) |
+| stb_truetype.h 1.26+, which reads the letters' outlines | `mp/client/thirdparty/stb_truetype.h` | MIT or public domain (in the file) |

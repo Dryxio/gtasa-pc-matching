@@ -709,6 +709,10 @@ void RenderEffects()
 
 // the scaled sizes go through SCALE_HUD_X and SCALE_HUD_Y: written out as `h / 2 + 170.0f * (h / 448.0f)`, cl does each sum's fiadd
 // after the first argument's push, and the macro's brackets round the product put it where the original has it
+#if defined(GTA_MP)
+extern "C" void MpGameDrawUi(void);  // mp/client/src/game_bridge.cpp
+#endif
+
 void Render2dStuff()
 {
     RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)FALSE);
@@ -783,6 +787,9 @@ void Render2dStuff()
     CDarkel::DrawMessages();
     CGarages::PrintMessages();
     RenderFontBuffer();
+#if defined(GTA_MP)
+    MpGameDrawUi();  // mp/client: the chat, the kill feed, the players' names
+#endif
 }
 
 void drawMenu()

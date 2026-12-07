@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "game_bridge.h"
+#include "ui.h"
 #include "mp_core.h"
 
 namespace {
@@ -116,6 +117,9 @@ void SayDamage(uint32_t id, VehicleView &view, const MpVehicleState &state)
 MpCoreClient *client = nullptr;
 int lastStatus = -1;
 int lastPlayerId = -1;
+// the players' names by id, this game's included: a player that left keeps its name for the kill feed
+std::unordered_map<uint16_t, std::string> names;
+Clock::time_point knownSince;  // when this game got its id: the players listed just after were there before
 size_t lastRemoteCount = 0;
 size_t lastShownCount = 0;
 // The gap between each shown player and where its own game had it, over the frames since the last report: the
@@ -523,6 +527,8 @@ void TakePlayerEvents(int playerId)
                     (unsigned)event.by, (unsigned)event.weapon);
             if ((int)event.player_id == playerId)
                 MpGameLocalHealth(0, 0, event.weapon);
+            MpUiKill(event.by, event.by != 0 ? names[event.by].c_str() : "", event.weapon, event.player_id,
+                     names[event.player_id].c_str());
             break;
         }
     }
@@ -563,9 +569,14 @@ void TakePlayerEvents(int playerId)
     char line[512], name[64];
     while (MpGameTakeSaid(line, sizeof(line)))
         mp_core_client_chat(client, line);
+    while (MpUiTakeSent(line, sizeof(line)))
+        mp_core_client_chat(client, line);
     uint16_t speaker = 0;
     while (mp_core_client_poll_chat(client, &speaker, name, sizeof(name), line, sizeof(line)))
+    {
         fprintf(stderr, "mp: chat %u %s: %s\n", (unsigned)speaker, name, line);
+        MpUiChatLine(speaker, name, line);
+    }
     while (MpGameTakeHurt(&handle, &weapon)) {
         for (auto &entry : views) {
             if (entry.second.shown == handle) {
@@ -651,6 +662,11 @@ void UpdateRemotes(size_t count, bool haveOwn, const MpPlayerState &own)
         entry.second.listed = false;
     for (size_t i = 0; i < count && i < remotes.size(); i++) {
         const MpRemotePlayer &remote = remotes[i];
+        if (views.find(remote.id) == views.end()) {
+            names[remote.id] = remote.name;
+            if (lastPlayerId >= 0 && Clock::now() - knownSince > std::chrono::seconds(2))
+                MpUiPresence(remote.name, 1);
+        }
         RemoteView &view = views[remote.id];
         view.listed = true;
         if (remote.has_state && (view.samples.empty() || After(remote.time_ms, view.samples.back().time))) {
@@ -682,6 +698,7 @@ void UpdateRemotes(size_t count, bool haveOwn, const MpPlayerState &own)
     }
     for (auto entry = views.begin(); entry != views.end();) {
         if (!entry->second.listed) {  // the player left the server
+            MpUiPresence(names[entry->first].c_str(), 0);
             HideRemote(entry->second);
             entry = views.erase(entry);
         } else {
@@ -736,6 +753,8 @@ void UpdateRemotes(size_t count, bool haveOwn, const MpPlayerState &own)
         } else if (distance < kStreamInDistance && shown < kMaxShown) {
             view.shown = MpGameRemoteCreate(&state);
             shown += view.shown >= 0;
+            if (view.shown >= 0)
+                MpGameRemoteName(view.shown, entry.first, names[entry.first].c_str());
         }
     }
 }
@@ -845,6 +864,25 @@ void MpClientStart(void)
     }
     fprintf(stderr, "mp: connecting to %s\n", server);
     lastReport = Clock::now();
+    // the interface's fonts: beside the sources, or where $GTASA_MP_ASSETS says
+    const char *assets = getenv("GTASA_MP_ASSETS");
+    if (!MpUiStart(assets != nullptr ? assets : MP_ASSETS_DIR))
+        fprintf(stderr, "mp: no fonts in %s: no chat on the screen\n", assets != nullptr ? assets : MP_ASSETS_DIR);
+}
+
+int MpClientKeyDown(int key)
+{
+    return client != nullptr ? MpUiKeyDown(key) : 0;
+}
+
+void MpClientTyped(const char *text)
+{
+    MpUiTyped(text);
+}
+
+int MpClientTyping(void)
+{
+    return MpUiTyping();
 }
 
 // $GTASA_MP_TRACE: every frame, where this game has what it simulates ("has") and where it shows what the other
@@ -962,6 +1000,11 @@ void MpClientFrame(void)
     if (playerId != lastPlayerId) {
         lastPlayerId = playerId;
         fprintf(stderr, "mp: this is player %d\n", playerId);
+        if (playerId >= 0) {
+            const char *name = getenv("GTASA_MP_NAME");
+            names[(uint16_t)playerId] = name != nullptr ? name : "Player";
+            knownSince = Clock::now();
+        }
     }
 
     // the vehicles before the players, which are sat in them

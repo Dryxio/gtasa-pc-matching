@@ -33,6 +33,10 @@
 
 #include "skeleton/skeleton.h"
 
+#if defined(GTA_MP)
+#include "mp_client.h"  // the chat's keys
+#endif
+
 namespace {
 
 SDL_Window *window;
@@ -986,8 +990,42 @@ bool PortWindowPollEvent(PortEvent *event)
                 return true;
             }
             break;
+#if defined(GTA_MP)
+        case SDL_TEXTINPUT:
+            MpClientTyped(sdl.text.text);  // mp/client: the line being typed in the chat
+            break;
+#endif
         case SDL_KEYDOWN:
         case SDL_KEYUP:
+#if defined(GTA_MP)
+            // mp/client: the chat takes the key that opens it and, while a line is typed, every key: the keyboard
+            // then writes text (SDL_TEXTINPUT). Releases go on to the game, for the keys held when it opened.
+            if (sdl.type == SDL_KEYDOWN) {
+                SDL_Keycode sym = sdl.key.keysym.sym;
+                bool command = (sdl.key.keysym.mod & (KMOD_GUI | KMOD_CTRL)) != 0;
+                int key = sym == SDLK_t && !sdl.key.repeat && !command ? MP_KEY_OPEN
+                          : sym == SDLK_RETURN || sym == SDLK_KP_ENTER ? MP_KEY_ENTER
+                          : sym == SDLK_ESCAPE ? MP_KEY_ESCAPE
+                          : sym == SDLK_BACKSPACE ? MP_KEY_BACKSPACE
+                          : MP_KEY_OTHER;
+                bool taken = MpClientKeyDown(key) != 0;
+                if (taken && sym == SDLK_v && command) {
+                    if (char *pasted = SDL_GetClipboardText()) {
+                        MpClientTyped(pasted);
+                        SDL_free(pasted);
+                    }
+                }
+                bool typing = MpClientTyping() != 0;
+                if (typing != (SDL_IsTextInputActive() == SDL_TRUE)) {
+                    if (typing)
+                        SDL_StartTextInput();
+                    else
+                        SDL_StopTextInput();
+                }
+                if (taken)
+                    break;
+            }
+#endif
             if (sdl.key.repeat)
                 break;
             event->type = PORT_EVENT_KEY;

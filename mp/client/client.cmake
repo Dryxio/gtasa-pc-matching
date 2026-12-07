@@ -14,14 +14,19 @@ add_custom_target(gtasa_mp_core
   COMMENT "mp/core (cargo)"
   VERBATIM)
 
-add_library(gtasa_mp_client STATIC ${ROOT}/mp/client/src/client.cpp)
+add_library(gtasa_mp_client STATIC ${ROOT}/mp/client/src/client.cpp ${ROOT}/mp/client/src/ui.cpp
+  ${ROOT}/mp/client/src/text.cpp)
+# the interface's fonts (mp/client/assets), read where the sources are unless $GTASA_MP_ASSETS says otherwise
+target_compile_definitions(gtasa_mp_client PRIVATE MP_ASSETS_DIR="${ROOT}/mp/client/assets")
+# stb_truetype.h (mp/client/thirdparty) is somebody else's: built without this module's warnings
+set_source_files_properties(${ROOT}/mp/client/src/text.cpp PROPERTIES COMPILE_OPTIONS "-w")
 target_include_directories(gtasa_mp_client PUBLIC ${ROOT}/mp/client/include ${ROOT}/mp/core/include)
 set_target_properties(gtasa_mp_client PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 target_compile_options(gtasa_mp_client PRIVATE -Wall -Wextra)
 
 add_library(gtasa_mp_bridge OBJECT ${ROOT}/mp/client/src/game_bridge.cpp)
 target_link_libraries(gtasa_mp_bridge PRIVATE gtasa_port_flags)
-target_include_directories(gtasa_mp_bridge PRIVATE ${ROOT}/mp/core/include ${ROOT}/src/Game ${ROOT}/src/RenderWare)
+target_include_directories(gtasa_mp_bridge PRIVATE ${ROOT}/mp/core/include ${ROOT}/mp/client/include ${ROOT}/src/Game ${ROOT}/src/RenderWare)
 # a test script's "shot" needs the window layer's screenshots (platform/window_sdl2.cpp)
 if(SDL2_FOUND)
   target_compile_definitions(gtasa_mp_bridge PRIVATE MP_SCREENSHOTS)

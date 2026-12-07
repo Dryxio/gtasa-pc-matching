@@ -13,6 +13,15 @@ void MpClientFrame(void);
 // once, before the game shuts down
 void MpClientStop(void);
 
+// The keyboard, for the chat (the window layer calls these, platform/window_sdl2.cpp).
+enum { MP_KEY_OTHER = 0, MP_KEY_OPEN, MP_KEY_ENTER, MP_KEY_ESCAPE, MP_KEY_BACKSPACE };
+// A key went down. 1 if the chat took it: the game doesn't get it then.
+int MpClientKeyDown(int key);
+// What the keyboard wrote (UTF-8) while a line is being typed.
+void MpClientTyped(const char *text);
+// Whether a line is being typed: the keyboard then writes text, and the game gets no key.
+int MpClientTyping(void);
+
 #ifdef __cplusplus
 }
 #endif

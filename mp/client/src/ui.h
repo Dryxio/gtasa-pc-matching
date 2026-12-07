@@ -1,0 +1,52 @@
+// The interface drawn over the game: the chat, the kill feed, the names over the players. It knows nothing of the
+// game: it's told what happened, and each frame it gives the rectangles to draw (ui.cpp), which the bridge draws
+// with the game's renderer. Plain C declarations: the bridge is built as the game's units are.
+#pragma once
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// One rectangle to draw, in the screen's pixels: plain when page is -1, else textured from that page of the text's
+// (MpUiPage), and tinted.
+typedef struct MpUiQuad {
+    float x0, y0, x1, y1;
+    float u0, v0, u1, v1;
+    int page;
+    unsigned char red, green, blue, alpha;
+} MpUiQuad;
+
+// the keys the chat takes (MpUiKeyDown) are mp_client.h's MP_KEY_*
+
+// Reads the fonts from the folder. 0 if they aren't there: nothing is drawn then.
+int MpUiStart(const char *folder);
+// A line said in the chat by the player of that id, and a line of the server's own (a player joined).
+void MpUiChatLine(unsigned id, const char *name, const char *text);
+void MpUiSystemLine(const char *text);
+// A player came (1) or left (0): a line of the server's own, in the player's language.
+void MpUiPresence(const char *name, int joined);
+// A player died, by that player's weapon (killer 0, with an empty name, for nobody's).
+void MpUiKill(unsigned killer, const char *killerName, int weapon, unsigned victim, const char *victimName);
+// The names over the players, each frame: forgotten, then given one by one with where the player's head is on the
+// screen and how far the player is.
+void MpUiClearTags(void);
+void MpUiTag(unsigned id, const char *name, float x, float y, float distance);
+// A key went down. 1 if the chat took it and the game doesn't get it.
+int MpUiKeyDown(int key);
+// What the keyboard wrote (UTF-8), for the line being typed.
+void MpUiTyped(const char *text);
+// Whether a line is being typed: the keyboard then writes text.
+int MpUiTyping(void);
+// The next line the player sent, and 1; or 0 when there is none.
+int MpUiTakeSent(char *text, int size);
+// The frame's rectangles for a screen of that size, in the order to draw them; they stay until the next call.
+const MpUiQuad *MpUiBuild(int width, int height, int *count);
+// The text's pages: how many, a page's pixels (RGBA, MpUiPageSize a side), and whether it changed since last asked.
+int MpUiPages(void);
+int MpUiPageSize(void);
+const unsigned char *MpUiPage(int page);
+int MpUiPageChanged(int page);
+
+#ifdef __cplusplus
+}
+#endif

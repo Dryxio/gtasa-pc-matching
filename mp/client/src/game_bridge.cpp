@@ -1,6 +1,8 @@
 // The client module's reads of the game and what it does to it (game_bridge.h). Compiled with the game's own
 // options, as it includes the game's headers; everything else of the module is plain C++17 that never sees them.
 #include "game_bridge.h"
+#include "mp_client.h"
+#include "ui.h"
 
 #include "Animation/CutsceneMgr.h"
 #include "Control/cheat.h"
@@ -22,6 +24,9 @@
 #include "Peds/PedIntelligence.h"
 #include "Peds/PlayerPed.h"
 #include "Peds/copped.h"
+#include "Renderer/Sprite.h"
+#include "RwStuff/handy.h"
+#include "Renderer/sprite2d.h"
 #include "Renderer/Streaming.h"
 #include "Task/TaskAttack.h"
 #include "Task/TaskBasic.h"
@@ -479,6 +484,9 @@ bool MpGameFuseHook(CEntity *owner, int weapon, const CVector &position, uint32 
 }
 
 static CPlayerPed *RemotePed(int slot);
+// the names shown over the remote players, and the ids their colours come from
+static char remoteNames[WORLD_MAX_PLAYERS][64];
+static unsigned remoteIds[WORLD_MAX_PLAYERS];
 
 void MpGameRemoteBlast(int slot, uint8_t weapon, const float *position)
 {
@@ -1928,6 +1936,7 @@ void MpGameRemoteRemove(int slot)
     } else {
         ped->GetPedIntelligence()->FlushImmediately(false);
     }
+    remoteNames[slot][0] = '\0';
     remoteStage[slot] = STAGE_FOOT;
     remoteVehicle[slot] = -1;
     remoteDead[slot] = false;
@@ -1958,6 +1967,137 @@ int MpGameRemotePlace(int slot, float *position)
     position[1] = place.y;
     position[2] = place.z;
     return 1;
+}
+
+// ---- the interface (ui.cpp): drawn over the game's own, with the game's renderer ----
+
+
+void MpGameRemoteName(int slot, unsigned id, const char *name)
+{
+    if (RemotePed(slot) == NULL)
+        return;
+    remoteIds[slot] = id;
+    snprintf(remoteNames[slot], sizeof(remoteNames[slot]), "%s", name);
+}
+
+#define MP_UI_MAX_PAGES 16
+#define MP_UI_BATCH 512
+static RwRaster *uiPages[MP_UI_MAX_PAGES];
+static RwIm2DVertex uiVertices[MP_UI_BATCH * 4];
+static RwImVertexIndex uiIndices[MP_UI_BATCH * 6];
+static int uiBatched;
+static int uiBatchPage = -1;
+
+// The page of the text's as a texture of the game's, filled again when the text added shapes to it.
+static RwRaster *UiPage(int page)
+{
+    if (page < 0 || page >= MP_UI_MAX_PAGES || page >= MpUiPages())
+        return NULL;
+    int size = MpUiPageSize();
+    bool fresh = uiPages[page] == NULL;
+    if (fresh)
+        uiPages[page] = RwRasterCreate(size, size, 32, rwRASTERTYPETEXTURE | rwRASTERFORMAT8888);
+    if (uiPages[page] == NULL)
+        return NULL;
+    if (MpUiPageChanged(page) || fresh) {
+        const unsigned char *from = MpUiPage(page);
+        RwUInt8 *to = RwRasterLock(uiPages[page], 0, rwRASTERLOCKWRITE | rwRASTERLOCKNOFETCH);
+        if (to != NULL && from != NULL) {
+            int stride = RwRasterGetStride(uiPages[page]);
+            for (int y = 0; y < size; y++) {
+                const unsigned char *in = from + (size_t)y * size * 4;
+                RwUInt8 *out = to + (size_t)y * stride;
+                for (int x = 0; x < size; x++, in += 4, out += 4) {  // red, green, blue to the raster's blue, green, red
+                    out[0] = in[2];
+                    out[1] = in[1];
+                    out[2] = in[0];
+                    out[3] = in[3];
+                }
+            }
+        }
+        if (to != NULL)
+            RwRasterUnlock(uiPages[page]);
+    }
+    return uiPages[page];
+}
+
+static void UiFlush()
+{
+    if (uiBatched > 0) {
+        RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void *)(uiBatchPage < 0 ? NULL : UiPage(uiBatchPage)));
+        RwIm2DRenderIndexedPrimitive_BUGFIX(rwPRIMTYPETRILIST, uiVertices, uiBatched * 4, uiIndices, uiBatched * 6);
+    }
+    uiBatched = 0;
+}
+
+void MpGameDrawUi()
+{
+    // the names over the players this game shows, where their heads are on the screen now
+    MpUiClearTags();
+    CPlayerPed *own = CWorld::Players[0].pPed;
+    const CVector &eye = TheCamera.GetPosition();
+    for (int slot = MP_FIRST_REMOTE_PLAYER; slot < WORLD_MAX_PLAYERS; slot++) {
+        CPlayerPed *ped = CWorld::Players[slot].pPed;
+        if (ped == NULL || remoteNames[slot][0] == '\0' || own == NULL)
+            continue;
+        RwV3d head, screen;
+        ped->GetBonePosition(head, BONETAG_HEAD, false);
+        head.z += 0.28f;
+        float dx = head.x - eye.x, dy = head.y - eye.y, dz = head.z - eye.z;
+        float distance = CMaths::Sqrt(dx * dx + dy * dy + dz * dz);
+        float scaleX, scaleY;
+        if (distance > 40.0f || !CSprite::CalcScreenCoors(head, &screen, &scaleX, &scaleY, true, true))
+            continue;
+        // not through walls
+        if (!CWorld::GetIsLineOfSightClear(eye, CVector(head.x, head.y, head.z), true, false, false, false, false,
+                                           true, false))
+            continue;
+        MpUiTag(remoteIds[slot], remoteNames[slot], screen.x, screen.y, distance);
+    }
+
+    int count = 0;
+    const MpUiQuad *quads = MpUiBuild(RsGlobal.screenWidth, RsGlobal.screenHeight, &count);
+    if (count == 0)
+        return;
+    for (int page = 0; page < MpUiPages(); page++)  // before the first draw, which may be of a page filled since
+        UiPage(page);
+    RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)FALSE);
+    RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)FALSE);
+    RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)TRUE);
+    RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDSRCALPHA);
+    RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDINVSRCALPHA);
+    RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void *)rwFILTERLINEAR);
+    RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS, (void *)rwTEXTUREADDRESSCLAMP);
+    RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void *)FALSE);
+    float z = CSprite2d::NearScreenZ, w = CSprite2d::RecipNearClip;
+    for (int i = 0; i < count; i++) {
+        const MpUiQuad &quad = quads[i];
+        if (uiBatched == MP_UI_BATCH || (uiBatched > 0 && quad.page != uiBatchPage))
+            UiFlush();
+        uiBatchPage = quad.page;
+        RwIm2DVertex *vertex = &uiVertices[uiBatched * 4];
+        const float xs[4] = {quad.x0, quad.x1, quad.x1, quad.x0}, ys[4] = {quad.y0, quad.y0, quad.y1, quad.y1};
+        const float us[4] = {quad.u0, quad.u1, quad.u1, quad.u0}, vs[4] = {quad.v0, quad.v0, quad.v1, quad.v1};
+        for (int corner = 0; corner < 4; corner++) {
+            RwIm2DVertexSetScreenX(&vertex[corner], xs[corner]);
+            RwIm2DVertexSetScreenY(&vertex[corner], ys[corner]);
+            RwIm2DVertexSetScreenZ(&vertex[corner], z);
+            RwIm2DVertexSetRecipCameraZ(&vertex[corner], w);
+            RwIm2DVertexSetU(&vertex[corner], us[corner], w);
+            RwIm2DVertexSetV(&vertex[corner], vs[corner], w);
+            RwIm2DVertexSetIntRGBA(&vertex[corner], quad.red, quad.green, quad.blue, quad.alpha);
+        }
+        RwImVertexIndex *index = &uiIndices[uiBatched * 6], first = (RwImVertexIndex)(uiBatched * 4);
+        index[0] = first;
+        index[1] = first + 1;
+        index[2] = first + 2;
+        index[3] = first;
+        index[4] = first + 2;
+        index[5] = first + 3;
+        uiBatched++;
+    }
+    UiFlush();
+    RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void *)NULL);
 }
 
 // ---- test scripts ($GTASA_MP_SCRIPT, client.cpp): what a script does to the game ----
@@ -2084,6 +2224,19 @@ int MpGameTestCommand(const char *line)
     if (strncmp(line, "say ", 4) == 0) {
         // a line in the chat, as typed
         MpGameSay(line + 4);
+        return 1;
+    }
+    if (strncmp(line, "chatkey ", 8) == 0) {
+        // a key of the chat's, as pressed: open, enter, escape, backspace
+        const char *name = line + 8;
+        MpUiKeyDown(strcmp(name, "open") == 0 ? MP_KEY_OPEN : strcmp(name, "enter") == 0 ? MP_KEY_ENTER
+                    : strcmp(name, "escape") == 0 ? MP_KEY_ESCAPE : strcmp(name, "backspace") == 0 ? MP_KEY_BACKSPACE
+                    : MP_KEY_OTHER);
+        return 1;
+    }
+    if (strncmp(line, "type ", 5) == 0) {
+        // what the keyboard writes in the line being typed
+        MpUiTyped(line + 5);
         return 1;
     }
     if (sscanf(line, "hud %d", &value) == 1) {
