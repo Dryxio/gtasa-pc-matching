@@ -4037,6 +4037,10 @@ Bool8 CRunningScript::Process()
     return FALSE;
 }
 
+#if defined(GTA_MP)
+bool MpGameWorldIsServers();
+#endif
+
 void CTheScripts::Process()
 {
     CRunningScript *pCurrent, *pNextOne;
@@ -4046,6 +4050,13 @@ void CTheScripts::Process()
 
     if (CReplay::Mode == REPLAY_MODE_PLAYBACK)
         return;
+
+#if defined(GTA_MP)
+    // Under a server the world is the server's: the story's script (its missions, markers, pickups, money) doesn't
+    // run, and the player is made here instead of by it (mp/client/src/game_bridge.cpp)
+    if (MpGameWorldIsServers())
+        return;
+#endif
 
     CommandsExecuted = 0;
     ScriptsUpdated = 0;

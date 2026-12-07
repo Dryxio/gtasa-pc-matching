@@ -33,6 +33,8 @@ pub enum Status {
 pub struct Remote {
     pub id: u16,
     pub name: String,
+    /// what it looks like: a ped's model
+    pub skin: u16,
     /// its last sample and the server's time for it; `None` until one comes
     pub sample: Option<(PlayerState, u32)>,
 }
@@ -155,6 +157,10 @@ pub struct Client {
     own_state: Option<PlayerState>,
     player_id: Option<u16>,
     remotes: BTreeMap<u16, Remote>,
+    /// what this client's player looks like, as the server has it
+    own_skin: u16,
+    /// the scores as last sent: how many players are on, and the rows
+    scores: (u16, Vec<crate::proto::ScoreRow>),
     vehicles: BTreeMap<u32, RemoteVehicle>,
     owned: BTreeMap<u32, OwnedVehicle>,
     events: VecDeque<VehicleEvent>,
@@ -193,6 +199,8 @@ impl Client {
             own_state: None,
             player_id: None,
             remotes: BTreeMap::new(),
+            own_skin: 0,
+            scores: (0, Vec::new()),
             vehicles: BTreeMap::new(),
             owned: BTreeMap::new(),
             events: VecDeque::new(),
@@ -300,6 +308,26 @@ impl Client {
         if !text.is_empty() {
             self.send_reliable(Message::Chat { player_id: 0, text });
         }
+    }
+
+    /// Asks the server for this client's player to look like that (a ped's model).
+    pub fn set_skin(&mut self, skin: u16) {
+        self.send_reliable(Message::Skin { player_id: 0, skin });
+    }
+
+    /// What this client's player looks like, as the server has it.
+    pub fn own_skin(&self) -> u16 {
+        self.own_skin
+    }
+
+    /// Asks the server for the scores, which `scores` then has.
+    pub fn ask_scores(&mut self) {
+        self.send_reliable(Message::ScoresAsk);
+    }
+
+    /// The scores as the server last sent them: how many players are on, and the first of them.
+    pub fn scores(&self) -> (u16, &[crate::proto::ScoreRow]) {
+        (self.scores.0, &self.scores.1)
     }
 
     /// The next line of chat the server passed on: who said it (this client's own id for its own) and the line.
@@ -466,12 +494,25 @@ impl Client {
     fn handle(&mut self, message: Message) {
         match message {
             Message::Welcome { player_id, .. } => self.player_id = Some(player_id),
-            Message::Joined { player_id, name } => {
+            Message::Skin { player_id, skin } => {
+                if self.player_id == Some(player_id) {
+                    self.own_skin = skin;
+                } else if let Some(remote) = self.remotes.get_mut(&player_id) {
+                    remote.skin = skin;
+                }
+            }
+            Message::Scores { total, rows } => self.scores = (total, rows),
+            Message::Joined {
+                player_id,
+                name,
+                skin,
+            } => {
                 self.remotes.insert(
                     player_id,
                     Remote {
                         id: player_id,
                         name,
+                        skin,
                         sample: None,
                     },
                 );
@@ -619,7 +660,8 @@ impl Client {
                 }
             }
             // a client doesn't receive these
-            Message::State(_)
+            Message::ScoresAsk
+            | Message::State(_)
             | Message::Vehicles(_)
             | Message::VehicleRegister { .. }
             | Message::Hurt { .. }

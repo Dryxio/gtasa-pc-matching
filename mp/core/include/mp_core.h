@@ -73,7 +73,14 @@ typedef struct MpRemotePlayer {
     uint32_t time_ms;    // the server's time of the sample
     MpPlayerState state;
     char name[64];       // UTF-8, always ended by a 0
+    uint16_t skin;       // what it looks like: a ped's model, as the game numbers them
 } MpRemotePlayer;
+
+// A player's line of the scores.
+typedef struct MpScore {
+    uint16_t id, kills, deaths, ping_ms;
+    char name[64];
+} MpScore;
 
 // proto.rs's VehicleState: where a vehicle is and how it moves, as the game that simulates it has it.
 typedef struct MpVehicleState {
@@ -198,6 +205,13 @@ void mp_core_client_hurt(MpCoreClient *client, uint16_t by, uint8_t weapon);
 void mp_core_client_chat(MpCoreClient *client, const char *text);
 // The next line of chat: who said it, its name and the line (UTF-8, ended by a 0, cut to the buffers' sizes), and
 // 1; or 0 when there is none left.
+// What the client's player looks like (a ped's model): asked of the server, and as the server has it.
+void mp_core_client_set_skin(MpCoreClient *client, uint16_t skin);
+uint16_t mp_core_client_own_skin(const MpCoreClient *client);
+// The scores: asked of the server, and as it last sent them (the first players by kills, the client's own among
+// them, and how many players are on). Returns the rows written.
+void mp_core_client_ask_scores(MpCoreClient *client);
+size_t mp_core_client_scores(const MpCoreClient *client, MpScore *rows, size_t capacity, uint16_t *total);
 int32_t mp_core_client_poll_chat(MpCoreClient *client, uint16_t *player_id, char *name, size_t name_size, char *text,
                                  size_t text_size);
 // This game's player threw or launched this (a grenade, a rocket…): where it starts and how it moves, a second's.

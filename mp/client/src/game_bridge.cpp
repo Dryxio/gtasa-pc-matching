@@ -5,6 +5,7 @@
 #include "ui.h"
 
 #include "Animation/CutsceneMgr.h"
+#include "Clothes/clothes.h"
 #include "Control/cheat.h"
 #include "Core/Camera.h"
 #include "Core/General.h"
@@ -680,6 +681,41 @@ static void GiveLoadout(CPlayerPed *ped)
     ped->m_nHealth = serverHealth;
     ped->m_nArmour = serverArmour;
     loadoutPending = false;
+}
+
+// Called by the game where it would run the story's script (CTheScripts::Process): true when this game was given a
+// server, and the script doesn't run then. What the script's first lines did that a game can't do without is done
+// here: the player is made, at a place it stands on until the server puts it somewhere.
+bool MpGameWorldIsServers()
+{
+    static int served = -1;
+    if (served < 0) {
+        const char *server = getenv("GTASA_MP_SERVER");
+        served = server != NULL && server[0] != '\0' && getenv("GTASA_MP_STORY") == NULL;
+    }
+    if (!served)
+        return false;
+    if (CWorld::Players[0].pPed == NULL) {
+        if (!CStreaming::HasModelLoaded(0)) {
+            CStreaming::RequestSpecialModel(0, "player", STRFLAG_DONTDELETE | STRFLAG_FORCE_LOAD | STRFLAG_PRIORITY_LOAD);
+            CStreaming::LoadAllRequestedModels(true);
+        }
+        CVector place(2495.3f, -1687.0f, 13.5f);  // Grove Street
+        CTimer::Stop();
+        CStreaming::LoadScene(place);
+        CTimer::Update();
+        CPlayerPed::SetupPlayerPed(0);
+        CPlayerPed *ped = CWorld::Players[0].pPed;
+        ped->SetCharCreatedBy(MISSION_CHAR);
+        CPlayerPed::DeactivatePlayerPed(0);
+        place.z += ped->GetDistanceFromCentreOfMassToBaseOfModel();
+        ped->SetPosition(place.x, place.y, place.z);
+        CPlayerPed::ReactivatePlayerPed(0);
+        ped->GetPedIntelligence()->AddTaskDefault(new CTaskSimplePlayerOnFoot(), false);
+        ped->SetHeading(0.0f);
+        TheCamera.Fade(1.0f, CCamera::FADE_IN);
+    }
+    return true;
 }
 
 void MpGameSetOnline(int connected)
@@ -1969,6 +2005,47 @@ int MpGameRemotePlace(int slot, float *position)
     return 1;
 }
 
+// What a player looks like: a ped's model, 0 for the story's own player with its clothes. The model is loaded
+// there and then if the game doesn't have it, which stops it for a moment the first time.
+static void SetSkin(CPlayerPed *ped, uint16_t model)
+{
+    if (ped == NULL || ped->m_nModelIndex == model)
+        return;
+    if (!CStreaming::HasModelLoaded(model)) {
+        if (model == 0)
+            CStreaming::RequestSpecialModel(0, "player", STRFLAG_DONTDELETE | STRFLAG_FORCE_LOAD | STRFLAG_PRIORITY_LOAD);
+        else
+            CStreaming::RequestModel(model, STRFLAG_MISSION_REQUIRED | STRFLAG_FORCE_LOAD | STRFLAG_PRIORITY_LOAD);
+        CStreaming::LoadAllRequestedModels(true);
+    }
+    if (!CStreaming::HasModelLoaded(model))
+        return;
+    // as the script's SET_PLAYER_MODEL, with what it holds taken off the old body and put in the new one's hand
+    int gun = CWeaponInfo::GetWeaponInfo(ped->GetWeapon()->GetWeaponType(), WEAPONSKILL_STD)->GetModelId();
+    ped->RemoveWeaponModel(-1);
+    int group = ped->m_motionAnimGroup;
+    ped->DeleteRwObject();
+    ped->m_nModelIndex = -1;
+    ped->SetModelIndex(model);
+    ped->m_motionAnimGroup = (AssocGroupId)group;
+    if (model == 0)
+        CClothes::RebuildPlayer(ped, false);
+    else
+        CStreaming::SetMissionDoesntRequireModel(model);  // the ped holds it from now
+    if (gun > 0)
+        ped->AddWeaponModel(gun);
+}
+
+void MpGameLocalSkin(uint16_t model)
+{
+    SetSkin(FindPlayerPed(), model);
+}
+
+void MpGameRemoteSkin(int slot, uint16_t model)
+{
+    SetSkin(RemotePed(slot), model);
+}
+
 // ---- the interface (ui.cpp): drawn over the game's own, with the game's renderer ----
 
 
@@ -2038,7 +2115,8 @@ void MpGameDrawUi()
     const CVector &eye = TheCamera.GetPosition();
     for (int slot = MP_FIRST_REMOTE_PLAYER; slot < WORLD_MAX_PLAYERS; slot++) {
         CPlayerPed *ped = CWorld::Players[slot].pPed;
-        if (ped == NULL || remoteNames[slot][0] == '\0' || own == NULL)
+        // none over a screen that is fading or black
+        if (ped == NULL || remoteNames[slot][0] == '\0' || own == NULL || TheCamera.GetScreenFadeStatus() != 0)
             continue;
         RwV3d head, screen;
         ped->GetBonePosition(head, BONETAG_HEAD, false);
@@ -2048,9 +2126,13 @@ void MpGameDrawUi()
         float scaleX, scaleY;
         if (distance > 40.0f || !CSprite::CalcScreenCoors(head, &screen, &scaleX, &scaleY, true, true))
             continue;
-        // not through walls
-        if (!CWorld::GetIsLineOfSightClear(eye, CVector(head.x, head.y, head.z), true, false, false, false, false,
-                                           true, false))
+        // not through walls: seen from the camera or, as the camera can sit against a wall, from the player's head
+        CVector there(head.x, head.y, head.z);
+        RwV3d ownHead;
+        own->GetBonePosition(ownHead, BONETAG_HEAD, false);
+        if (!CWorld::GetIsLineOfSightClear(eye, there, true, false, false, false, false, true, false) &&
+            !CWorld::GetIsLineOfSightClear(CVector(ownHead.x, ownHead.y, ownHead.z), there, true, false, false, false,
+                                           false, true, false))
             continue;
         MpUiTag(remoteIds[slot], remoteNames[slot], screen.x, screen.y, distance);
     }
@@ -2229,6 +2311,13 @@ int MpGameTestCommand(const char *line)
     if (strncmp(line, "chatkey ", 8) == 0) {
         // a key of the chat's, as pressed: open, enter, escape, backspace
         const char *name = line + 8;
+        if (strcmp(name, "scores") == 0 || strcmp(name, "noscores") == 0) {  // the scores' key, held and let go
+            if (name[0] == 's')
+                MpClientKeyDown(MP_KEY_SCORES);
+            else
+                MpClientKeyUp(MP_KEY_SCORES);
+            return 1;
+        }
         MpUiKeyDown(strcmp(name, "open") == 0 ? MP_KEY_OPEN : strcmp(name, "enter") == 0 ? MP_KEY_ENTER
                     : strcmp(name, "escape") == 0 ? MP_KEY_ESCAPE : strcmp(name, "backspace") == 0 ? MP_KEY_BACKSPACE
                     : MP_KEY_OTHER);

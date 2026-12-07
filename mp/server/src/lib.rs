@@ -340,6 +340,12 @@ impl Stats {
 struct Player {
     id: u16,
     name: String,
+    /// what it looks like: a ped's model
+    skin: u16,
+    last_skin: Option<Instant>,
+    kills: u16,
+    deaths: u16,
+    last_scores: Option<Instant>,
     address: SocketAddr,
     public_key: [u8; 32],
     connection: Connection,
@@ -892,10 +898,12 @@ impl Server {
             connection.queue_reliable(&Message::Joined {
                 player_id: other.id,
                 name: other.name.clone(),
+                skin: other.skin,
             });
             other.connection.queue_reliable(&Message::Joined {
                 player_id: id,
                 name: name.clone(),
+                skin: 0,
             });
         }
         if self.verbose {
@@ -909,6 +917,11 @@ impl Server {
             Player {
                 id,
                 name,
+                skin: 0,
+                last_skin: None,
+                kills: 0,
+                deaths: 0,
+                last_scores: None,
                 address: from,
                 public_key: connect.client_public,
                 connection,
@@ -999,6 +1012,8 @@ impl Server {
         let mut vehicle_hits: Vec<(u16, u32, u8, u8, [f32; 3])> = Vec::new();
         let mut hurts: Vec<(u16, u16, u8)> = Vec::new();
         let mut said: Vec<String> = Vec::new();
+        let mut new_skin: Option<u16> = None;
+        let mut asked_scores = false;
         let mut thrown: Vec<Message> = Vec::new();
         let mut died = false;
         // when the client sent this, on the server's clock: its samples are of then, not of when they arrive, so
@@ -1248,6 +1263,29 @@ impl Server {
                     }
                     None
                 }
+                Message::Skin { skin, .. } => {
+                    // one the game has, and not changed more than once a second
+                    let often = player.last_skin.map_or(false, |when| {
+                        now.duration_since(when) < Duration::from_secs(1)
+                    });
+                    if sao_core::proto::is_ped_model(skin) && !often {
+                        player.last_skin = Some(now);
+                        player.skin = skin;
+                        new_skin = Some(skin);
+                    }
+                    None
+                }
+                Message::ScoresAsk => {
+                    // answered twice a second at most
+                    let often = player.last_scores.map_or(false, |when| {
+                        now.duration_since(when) < Duration::from_millis(450)
+                    });
+                    if !often {
+                        player.last_scores = Some(now);
+                        asked_scores = true;
+                    }
+                    None
+                }
                 Message::Hurt { by, weapon } => {
                     player.hits_this_second += 1;
                     if player.hits_this_second > self.config.max_hits_per_second {
@@ -1430,6 +1468,19 @@ impl Server {
                     text,
                 },
             ));
+        }
+        if let Some(skin) = new_skin {
+            self.outbox.push((
+                EVERYBODY,
+                Message::Skin {
+                    player_id: thrower,
+                    skin,
+                },
+            ));
+        }
+        if asked_scores {
+            let scores = self.scores(thrower);
+            self.outbox.push((thrower, scores));
         }
         for (victim, by, weapon) in hurts {
             self.hurt(victim, by, weapon, now);
@@ -1657,6 +1708,29 @@ impl Server {
         }
     }
 
+    /// The scores as `asker` is sent them: the first players by kills (then by fewer deaths), and its own line.
+    fn scores(&self, asker: u16) -> Message {
+        use sao_core::proto::{ScoreRow, MAX_SCORE_ROWS};
+        let mut rows: Vec<ScoreRow> = self
+            .players
+            .values()
+            .map(|player| ScoreRow {
+                player_id: player.id,
+                kills: player.kills,
+                deaths: player.deaths,
+                ping_ms: player.connection.round_trip_ms.unwrap_or(0.0).min(65535.0) as u16,
+            })
+            .collect();
+        rows.sort_by_key(|row| (std::cmp::Reverse(row.kills), row.deaths, row.player_id));
+        let total = rows.len().min(u16::MAX as usize) as u16;
+        let own = rows.iter().position(|row| row.player_id == asker);
+        if let Some(own) = own.filter(|&own| own >= MAX_SCORE_ROWS) {
+            rows.swap(MAX_SCORE_ROWS - 1, own);
+        }
+        rows.truncate(MAX_SCORE_ROWS);
+        Message::Scores { total, rows }
+    }
+
     /// The player is dead from now, and put back in the world after the delay. Everybody is told.
     fn kill(&mut self, player_id: u16, killer: u16, weapon: u8, now: Instant) {
         let delay = self.config.respawn_delay;
@@ -1669,6 +1743,12 @@ impl Server {
         player.alive = false;
         player.health = 0;
         player.respawn_at = Some(now + delay);
+        player.deaths = player.deaths.saturating_add(1);
+        if killer != 0 && killer != player_id {
+            if let Some(killer) = self.player_by_id(killer) {
+                killer.kills = killer.kills.saturating_add(1);
+            }
+        }
         self.stats.deaths += 1;
         if self.verbose {
             println!("server: player {player_id} died, by player {killer}'s weapon {weapon}");

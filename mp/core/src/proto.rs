@@ -4,7 +4,7 @@
 use crate::wire::{Reader, WireError, WireResult, Writer};
 
 /// Checked in the handshake: a client built from another version of this file is refused.
-pub const PROTOCOL_VERSION: u32 = 9;
+pub const PROTOCOL_VERSION: u32 = 10;
 /// The largest datagram either side sends, which fits any path's MTU.
 pub const MAX_DATAGRAM: usize = 1200;
 /// Server ticks, and the most a client sends its own state, a second.
@@ -431,6 +431,40 @@ impl SnapshotEntry {
 
 /// Everything that travels inside an encrypted datagram. On the wire a message is its type, its length and its
 /// body; a reliable one has its number before the body.
+/// A player's line of the scores.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScoreRow {
+    pub player_id: u16,
+    pub kills: u16,
+    pub deaths: u16,
+    /// the round trip to its game, in milliseconds
+    pub ping_ms: u16,
+}
+
+/// the most rows in one `Scores`
+pub const MAX_SCORE_ROWS: usize = 50;
+
+/// Whether the game has a ped of that model (data/peds.ide): what a player can look like.
+pub fn is_ped_model(model: u16) -> bool {
+    const RANGES: [(u16, u16); 12] = [
+        (0, 0),
+        (7, 7),
+        (9, 41),
+        (43, 64),
+        (66, 73),
+        (75, 85),
+        (87, 118),
+        (120, 148),
+        (150, 207),
+        (209, 264),
+        (274, 288),
+        (290, 299),
+    ];
+    RANGES
+        .iter()
+        .any(|&(first, last)| model >= first && model <= last)
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Message {
     // the Stream lane: newest wins, never sent again
@@ -447,7 +481,12 @@ pub enum Message {
     /// server to client, first: who the client is
     Welcome { player_id: u16, tick_rate: u8 },
     /// server to client: a player is on the server
-    Joined { player_id: u16, name: String },
+    Joined {
+        player_id: u16,
+        name: String,
+        /// what it looks like: a ped's model, as the game numbers them (0 is the story's own player)
+        skin: u16,
+    },
     /// server to client: a player has gone
     Left { player_id: u16 },
     /// client to server: a vehicle of the client's game that the server doesn't know, to be made one of the
@@ -486,6 +525,13 @@ pub enum Message {
     Hurt { by: u16, weapon: u8 },
     /// A line of chat. Client → server with `player_id` 0; server → everybody with who said it, cleaned.
     Chat { player_id: u16, text: String },
+    /// What a player looks like (`Joined::skin`). Client → server with `player_id` 0: the client asks for it;
+    /// server → everybody: `player_id` has it from now.
+    Skin { player_id: u16, skin: u16 },
+    /// client to server: the client wants the scores
+    ScoresAsk,
+    /// server to client: how many players are on, and the first of them by kills, the client's own among them
+    Scores { total: u16, rows: Vec<ScoreRow> },
     /// server to client: the client's player is put there, whole or as hurt as `health` says, with those weapons
     /// (the game's number and the ammunition) and no others. When it joins, and after it died. `placed` is false
     /// when the server has no place of its own for it: the position is the player's own, as the server last knew
@@ -555,6 +601,9 @@ const TYPE_BLAST: u8 = 29;
 const TYPE_VEHICLE_HIT: u8 = 30;
 const TYPE_HURT: u8 = 31;
 const TYPE_CHAT: u8 = 32;
+const TYPE_SKIN: u8 = 33;
+const TYPE_SCORES_ASK: u8 = 34;
+const TYPE_SCORES: u8 = 35;
 
 /// `Message::Hit::part` for the head.
 pub const PART_HEAD: u8 = 9;
@@ -594,6 +643,9 @@ impl Message {
             Message::VehicleHit { .. } => TYPE_VEHICLE_HIT,
             Message::Hurt { .. } => TYPE_HURT,
             Message::Chat { .. } => TYPE_CHAT,
+            Message::Skin { .. } => TYPE_SKIN,
+            Message::ScoresAsk => TYPE_SCORES_ASK,
+            Message::Scores { .. } => TYPE_SCORES,
         }
     }
 
@@ -622,9 +674,14 @@ impl Message {
                 writer.u16(*player_id);
                 writer.u8(*tick_rate);
             }
-            Message::Joined { player_id, name } => {
+            Message::Joined {
+                player_id,
+                name,
+                skin,
+            } => {
                 writer.u16(*player_id);
                 writer.short_string(name);
+                writer.u16(*skin);
             }
             Message::Left { player_id } => writer.u16(*player_id),
             Message::Vehicles(vehicles) => {
@@ -699,6 +756,21 @@ impl Message {
             Message::Chat { player_id, text } => {
                 writer.u16(*player_id);
                 writer.short_string(text);
+            }
+            Message::Skin { player_id, skin } => {
+                writer.u16(*player_id);
+                writer.u16(*skin);
+            }
+            Message::ScoresAsk => {}
+            Message::Scores { total, rows } => {
+                writer.u16(*total);
+                writer.u8(rows.len().min(MAX_SCORE_ROWS) as u8);
+                for row in rows.iter().take(MAX_SCORE_ROWS) {
+                    writer.u16(row.player_id);
+                    writer.u16(row.kills);
+                    writer.u16(row.deaths);
+                    writer.u16(row.ping_ms);
+                }
             }
             Message::Spawn {
                 placed,
@@ -793,6 +865,7 @@ impl Message {
             TYPE_JOINED => Message::Joined {
                 player_id: reader.u16()?,
                 name: reader.short_string()?,
+                skin: reader.u16()?,
             },
             TYPE_LEFT => Message::Left {
                 player_id: reader.u16()?,
@@ -859,6 +932,28 @@ impl Message {
                 player_id: reader.u16()?,
                 text: reader.short_string()?,
             },
+            TYPE_SKIN => Message::Skin {
+                player_id: reader.u16()?,
+                skin: reader.u16()?,
+            },
+            TYPE_SCORES_ASK => Message::ScoresAsk,
+            TYPE_SCORES => {
+                let total = reader.u16()?;
+                let count = reader.u8()? as usize;
+                if count > MAX_SCORE_ROWS {
+                    return Err(WireError::Invalid);
+                }
+                let mut rows = Vec::with_capacity(count);
+                for _ in 0..count {
+                    rows.push(ScoreRow {
+                        player_id: reader.u16()?,
+                        kills: reader.u16()?,
+                        deaths: reader.u16()?,
+                        ping_ms: reader.u16()?,
+                    });
+                }
+                Message::Scores { total, rows }
+            }
             TYPE_SPAWN => {
                 let placed = match reader.u8()? {
                     0 => false,
@@ -1064,6 +1159,7 @@ mod tests {
         round_trip(Message::Joined {
             player_id: 7,
             name: "Sweet".into(),
+            skin: 0,
         });
         round_trip(Message::Left { player_id: 7 });
         let fighting = PlayerState {
@@ -1103,6 +1199,22 @@ mod tests {
             place: [1.0, 2.0, 3.0],
         });
         round_trip(Message::Hurt { by: 3, weapon: 37 });
+        round_trip(Message::Skin {
+            player_id: 3,
+            skin: 105,
+        });
+        round_trip(Message::ScoresAsk);
+        round_trip(Message::Scores {
+            total: 1000,
+            rows: vec![ScoreRow {
+                player_id: 3,
+                kills: 12,
+                deaths: 4,
+                ping_ms: 38,
+            }],
+        });
+        assert!(is_ped_model(0) && is_ped_model(105) && is_ped_model(299));
+        assert!(!is_ped_model(8) && !is_ped_model(300) && !is_ped_model(400));
         round_trip(Message::Chat {
             player_id: 3,
             text: "gg la team 🎉".to_string(),

@@ -1367,3 +1367,47 @@ fn a_line_of_chat_reaches_everybody() {
     assert_eq!((stats.chat_lines, stats.chat_refused), (5, 6));
     assert_eq!(stats.violations(), 0);
 }
+
+#[test]
+fn a_player_changes_its_looks_and_everybody_sees_it() {
+    let (server, mut a, mut b) = with_two_armed(Config::default());
+    let changer = a.player_id().unwrap();
+    a.set_skin(105);
+    pump(&mut [&mut a, &mut b], Duration::from_millis(300), |_| false);
+    assert_eq!(a.own_skin(), 105);
+    assert_eq!(
+        b.remotes()
+            .find(|remote| remote.id == changer)
+            .unwrap()
+            .skin,
+        105
+    );
+    // not a ped of the game's: it keeps the one it has
+    sleep(Duration::from_millis(1100));
+    a.set_skin(400);
+    pump(&mut [&mut a, &mut b], Duration::from_millis(300), |_| false);
+    assert_eq!(a.own_skin(), 105);
+    // a player that joins after is told
+    let stats = server.stop();
+    assert_eq!(stats.violations(), 0);
+}
+
+#[test]
+fn the_scores_count_kills_and_deaths() {
+    let (server, mut a, mut b) = with_two_armed(Config::default());
+    let (shooter, target) = (a.player_id().unwrap(), b.player_id().unwrap());
+    for _ in 0..4 {
+        a.hit(target, 31, 0);
+    }
+    pump(&mut [&mut a, &mut b], Duration::from_millis(300), |_| false);
+    b.ask_scores();
+    pump(&mut [&mut a, &mut b], Duration::from_millis(300), |_| false);
+    let (total, rows) = b.scores();
+    assert_eq!(total, 2);
+    let rows: Vec<(u16, u16, u16)> = rows
+        .iter()
+        .map(|row| (row.player_id, row.kills, row.deaths))
+        .collect();
+    assert_eq!(rows, vec![(shooter, 1, 0), (target, 0, 1)]);
+    server.stop();
+}

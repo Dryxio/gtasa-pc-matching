@@ -44,6 +44,9 @@ int MpGameRemoteUpdate(int handle, const MpPlayerState *state, int vehicle);
 void MpGameRemoteRemove(int handle);
 // The name shown over a remote player, and the id its colour comes from.
 void MpGameRemoteName(int handle, unsigned id, const char *name);
+// What the local player and a remote one look like: a ped's model, as the game numbers them.
+void MpGameLocalSkin(uint16_t model);
+void MpGameRemoteSkin(int handle, uint16_t model);
 // Draws the interface (ui.h) over the frame: called by the game where it draws its own (Core/main.cpp).
 void MpGameDrawUi(void);
 // How far it is, on the ground, from state's position: what the correction has left to close. Returns 0 if the

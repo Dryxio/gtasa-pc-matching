@@ -45,8 +45,9 @@ This folder is not part of the upstream project (Almamu/gtasa-pc-matching). It l
 | `port/linux/platform/osw_linux.cpp` | `main`, before `CGame::Shutdown()` | `MpClientStop()` |
 | `src/Game/Core/Pad.cpp` | `CPad::UpdatePads`, after the pads' update | `MpGamePadHook()`: a test script's hold on the local pad |
 | `port/linux/platform/window_sdl2.cpp`, `platform.h` | beside `PortTakeScreenshotRequest` | `PortRequestScreenshot()`: a test script's `shot` |
-| `port/linux/platform/window_sdl2.cpp` | the events' loop, at `SDL_KEYDOWN` and a new `SDL_TEXTINPUT` | `MpClientKeyDown()`, `MpClientTyped()`, `MpClientTyping()`: the chat takes the key that opens it and, while a line is typed, every key |
-| `src/Game/Core/main.cpp` | the end of `Render2dStuff` | `MpGameDrawUi()`: the chat, the kill feed and the players' names, drawn over the game's own display |
+| `port/linux/platform/window_sdl2.cpp` | the events' loop, at `SDL_KEYDOWN` and a new `SDL_TEXTINPUT` | `MpClientKeyDown()`, `MpClientKeyUp()`, `MpClientTyped()`, `MpClientTyping()`: the chat takes the key that opens it and, while a line is typed, every key; `Tab` held shows the scores |
+| `src/Game/Control/script.cpp` | the top of `CTheScripts::Process` | `MpGameWorldIsServers()`: given a server, the story's script doesn't run and the player is made by the module |
+| `src/Game/Core/main.cpp` | the end of `Render2dStuffAfterFade` | `MpGameDrawUi()`: the chat, the kill feed and the players' names, drawn over the game's own display |
 | `src/Game/Weapons/Weapon.cpp` | the top of `CWeapon::GenerateDamageEvent` | `MpGameDamageHook()`: a bullet or a blow on a remote player, or a remote player's, does nothing here; the local player's is told to the server, with the piece of the body it hit; a remote player's gas or spray on the local player is told as its doing |
 | `src/Game/Vehicles/Vehicle.cpp` | the top of `CVehicle::InflictDamage` | `MpGameVehicleDamageHook()`: a vehicle is damaged by the game that simulates it; the local player's bullet on another game's is told to the server, and a remote player's shown bullet does nothing to this game's |
 | `src/Game/Weapons/Weapon.cpp` | `CWeapon::FireInstantHit` and `CWeapon::DoBulletImpact`, where a bullet bursts a tyre | the same hook, with the wheel |
@@ -209,6 +210,15 @@ Phase 2, first step. What works:
 - **The chat's pipe.** A line a player says goes to the server, which cleans it (no control characters, 120
   characters, emoji kept), drops what comes too fast (5 lines in 5 s) and passes it on to everybody with who said
   it; a test script says a line with `say <text>`.
+- **A game with no story.** Given a server, the game doesn't run the story's script (no missions, markers,
+  pickups, money or opening): it makes the player itself, at Grove Street until the server puts it somewhere, and
+  the dead come back where the server says.
+- **What a player looks like.** `/skin <n>` in the chat (or `$GTASA_MP_SKIN`) asks the server for one of the
+  game's ped models; the server checks it is one and tells everybody, those who join later too. Seen in three
+  windowed games: each in its model, kept through a death.
+- **The scores.** While `Tab` is held the game asks the server each second for the scores: how many players are
+  on and the first 50 by kills, the asker's own line among them, with deaths and ping. The server counts kills and
+  deaths. Seen in a windowed game; the counting is the server's test.
 - **The interface over the game** (`mp/client/src/ui.cpp`, `text.cpp`): the chat (top left; `T` opens it, Enter
   sends, Escape closes, Cmd/Ctrl+V pastes; it goes away 10 s after its last line), the kill feed (top right, under
   the game's own display), a line when a player joins or leaves, and the players' names over their heads (to
@@ -216,7 +226,7 @@ Phase 2, first step. What works:
   emoji from Noto Color Emoji (flags, skin tones and joined emoji included), read at run time from
   `mp/client/assets` (or `$GTASA_MP_ASSETS`); in English, or in French when `$GTASA_MP_LANG` or the system's
   language starts with `fr`. The game's own display and radar are left as they are. Seen in three windowed games
-  (2026-12-07), the keys given by a test script (`chatkey open|enter|escape|backspace`, `type <text>`): a real
+  (2026-12-07), the keys given by a test script (`chatkey open|enter|escape|backspace|scores|noscores`, `type <text>`): a real
   keyboard goes through the window's events (`window_sdl2.cpp`), which no run has pressed yet.
 
 Measured on one Mac over the loopback, bots and server together (2026-12-06): 1000 bots, 9.8 ms mean tick of the
@@ -316,9 +326,13 @@ Known gaps, next:
   and throws, not from shots that missed. The server has no map, so a hit through a wall counts, and the piece
   of the body hit is the claim's. What a weapon takes is a table in the server's code (mp/server/src/lib.rs,
   `weapon`): a gamemode will set it, and the limbs can then differ as the head does.
-- **The story's script still runs under a server**: its help boxes are hidden and its wanted level kept at 0,
-  but its missions, markers and money are there. It goes when gamemodes come.
-- **The player's own model and clothes** come with their synchronisation.
+- **The world without the story** is bare: no pickups, no parked cars of the script's, no interiors' rules, the
+  clock starts at noon in every game and each game has its own weather. `$GTASA_MP_STORY` runs the story's script
+  as before. A new game or a loaded save while connected isn't handled.
+- **What a player looks like** is one of the game's peds (276 models) or the story's player in its first clothes:
+  no clothes, haircut or tattoos of the story's player yet. A model is loaded when first seen, which stops the
+  game for a moment. Every model walks as the story's player does. The server doesn't keep a player's looks from
+  one visit to the next.
 - **The bots** walk a circle at one height, through walls and slopes: fine for load, not for judging movement.
 - The client is only updated while a game is being played, so a long load would time it out; a new game or a
   loaded save while connected isn't handled; no grid yet (the server looks at every pair of players each tick);

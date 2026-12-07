@@ -72,6 +72,8 @@ struct Sample {
 struct RemoteView {
     std::deque<Sample> samples;  // oldest first
     int shown = -1;  // its handle in the game, or -1
+    int skin = 0;       // what it looks like, as the server says
+    int skinShown = 0;  // and as the game shows it
     bool listed = false;
     // how far the game had it, the last frame, from where its own game had it at the instant shown; -1 before
     float gap = -1.0f;
@@ -569,8 +571,16 @@ void TakePlayerEvents(int playerId)
     char line[512], name[64];
     while (MpGameTakeSaid(line, sizeof(line)))
         mp_core_client_chat(client, line);
-    while (MpUiTakeSent(line, sizeof(line)))
-        mp_core_client_chat(client, line);
+    while (MpUiTakeSent(line, sizeof(line))) {
+        // a line that starts with a slash is a command, not said
+        int skin = 0;
+        if (sscanf(line, "/skin %d", &skin) == 1 && skin >= 0 && skin < 65536)
+            mp_core_client_set_skin(client, (uint16_t)skin);
+        else if (line[0] == '/')
+            MpUiSystemLine("/skin <0-299>");
+        else
+            mp_core_client_chat(client, line);
+    }
     uint16_t speaker = 0;
     while (mp_core_client_poll_chat(client, &speaker, name, sizeof(name), line, sizeof(line)))
     {
@@ -669,6 +679,7 @@ void UpdateRemotes(size_t count, bool haveOwn, const MpPlayerState &own)
         }
         RemoteView &view = views[remote.id];
         view.listed = true;
+        view.skin = remote.skin;
         if (remote.has_state && (view.samples.empty() || After(remote.time_ms, view.samples.back().time))) {
             if (remote.state.health != view.health) {
                 view.health = remote.state.health;
@@ -755,6 +766,7 @@ void UpdateRemotes(size_t count, bool haveOwn, const MpPlayerState &own)
             shown += view.shown >= 0;
             if (view.shown >= 0)
                 MpGameRemoteName(view.shown, entry.first, names[entry.first].c_str());
+            view.skinShown = 0;  // made as the story's player
         }
     }
 }
@@ -873,6 +885,11 @@ void MpClientStart(void)
 int MpClientKeyDown(int key)
 {
     return client != nullptr ? MpUiKeyDown(key) : 0;
+}
+
+void MpClientKeyUp(int key)
+{
+    MpUiKeyUp(key);
 }
 
 void MpClientTyped(const char *text)
@@ -1004,6 +1021,8 @@ void MpClientFrame(void)
             const char *name = getenv("GTASA_MP_NAME");
             names[(uint16_t)playerId] = name != nullptr ? name : "Player";
             knownSince = Clock::now();
+            if (const char *skin = getenv("GTASA_MP_SKIN"))
+                mp_core_client_set_skin(client, (uint16_t)atoi(skin));
         }
     }
 
@@ -1016,6 +1035,44 @@ void MpClientFrame(void)
         lastRemoteCount = count;
         lastShownCount = shown;
         fprintf(stderr, "mp: %zu other player%s, %zu shown\n", count, count == 1 ? "" : "s", shown);
+    }
+
+    // what the players look like, as the server says
+    static int ownSkin = 0;
+    int skin = mp_core_client_own_skin(client);
+    if (haveOwn && skin != ownSkin) {
+        ownSkin = skin;
+        MpGameLocalSkin((uint16_t)skin);
+        fprintf(stderr, "mp: looks like model %d\n", skin);
+    }
+    for (auto &entry : views) {
+        RemoteView &view = entry.second;
+        if (view.shown >= 0 && view.skin != view.skinShown) {
+            view.skinShown = view.skin;
+            MpGameRemoteSkin(view.shown, (uint16_t)view.skin);
+            fprintf(stderr, "mp: player %u looks like model %d\n", (unsigned)entry.first, view.skin);
+        }
+    }
+    // the scores, asked for each second while they're shown
+    if (MpUiScoresShown() && playerId >= 0) {
+        static Clock::time_point asked;
+        static std::vector<MpScore> rows(64);
+        static std::vector<MpUiScore> lines(64);
+        if (Clock::now() - asked >= std::chrono::seconds(1)) {
+            asked = Clock::now();
+            mp_core_client_ask_scores(client);
+        }
+        uint16_t total = 0;
+        size_t written = mp_core_client_scores(client, rows.data(), rows.size(), &total);
+        for (size_t i = 0; i < written; i++)
+            lines[i] = {rows[i].id, rows[i].name, rows[i].kills, rows[i].deaths, rows[i].ping_ms};
+        MpUiSetScores(lines.data(), (int)written, total, (unsigned)playerId);
+        static uint16_t said = 0xffff;
+        if (written > 0 && total != said) {
+            said = total;
+            fprintf(stderr, "mp: scores: %u on, first %s with %u kills\n", (unsigned)total, rows[0].name,
+                    (unsigned)rows[0].kills);
+        }
     }
 
     if (trace && status == MP_STATUS_CONNECTED && haveOwn && playerId >= 0)

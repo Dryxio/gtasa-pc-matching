@@ -24,6 +24,18 @@ pub struct MpRemotePlayer {
     pub state: PlayerState,
     /// UTF-8, always ended by a 0
     pub name: [c_char; 64],
+    /// what it looks like: a ped's model
+    pub skin: u16,
+}
+
+/// `MpScore` in mp_core.h
+#[repr(C)]
+pub struct MpScore {
+    pub id: u16,
+    pub kills: u16,
+    pub deaths: u16,
+    pub ping_ms: u16,
+    pub name: [c_char; 64],
 }
 
 /// # Safety
@@ -152,6 +164,7 @@ pub unsafe extern "C" fn mp_core_client_remotes(
                 time_ms,
                 state,
                 name,
+                skin: remote.skin,
             });
         }
     }
@@ -503,6 +516,79 @@ pub unsafe extern "C" fn mp_core_client_poll_chat(
     copy_text(&said_by, name, name_size);
     copy_text(&line, text, text_size);
     1
+}
+
+/// Asks the server for this client's player to look like that (a ped's model).
+///
+/// # Safety
+/// As `mp_core_client_free`.
+#[no_mangle]
+pub unsafe extern "C" fn mp_core_client_set_skin(client: *mut Client, skin: u16) {
+    if let Some(client) = client.as_mut() {
+        client.set_skin(skin);
+    }
+}
+
+/// What this client's player looks like, as the server has it.
+///
+/// # Safety
+/// As `mp_core_client_free`.
+#[no_mangle]
+pub unsafe extern "C" fn mp_core_client_own_skin(client: *const Client) -> u16 {
+    client.as_ref().map_or(0, |client| client.own_skin())
+}
+
+/// Asks the server for the scores, which `mp_core_client_scores` then gives.
+///
+/// # Safety
+/// As `mp_core_client_free`.
+#[no_mangle]
+pub unsafe extern "C" fn mp_core_client_ask_scores(client: *mut Client) {
+    if let Some(client) = client.as_mut() {
+        client.ask_scores();
+    }
+}
+
+/// Writes the scores as the server last sent them, up to `capacity` rows, and how many players are on; returns
+/// the rows written.
+///
+/// # Safety
+/// As `mp_core_client_free`; `out` points to `capacity` rows and `total` to a number, or they are null.
+#[no_mangle]
+pub unsafe extern "C" fn mp_core_client_scores(
+    client: *const Client,
+    out: *mut MpScore,
+    capacity: usize,
+    total: *mut u16,
+) -> usize {
+    let Some(client) = client.as_ref() else {
+        return 0;
+    };
+    let (players, rows) = client.scores();
+    if !total.is_null() {
+        *total = players;
+    }
+    if out.is_null() {
+        return 0;
+    }
+    let mut written = 0;
+    for row in rows.iter().take(capacity) {
+        let mut name = [0 as c_char; 64];
+        copy_text(
+            client.name_of(row.player_id).unwrap_or("?"),
+            name.as_mut_ptr(),
+            name.len(),
+        );
+        out.add(written).write(MpScore {
+            id: row.player_id,
+            kills: row.kills,
+            deaths: row.deaths,
+            ping_ms: row.ping_ms,
+            name,
+        });
+        written += 1;
+    }
+    written
 }
 
 /// Copies `value` to a C buffer, cut at a character's boundary so that it fits with its ending 0.

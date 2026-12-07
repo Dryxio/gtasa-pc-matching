@@ -64,6 +64,15 @@ bool typing;
 bool skipOpeningKey;  // the key that opened the chat also writes its letter: left out
 std::string typed;
 std::deque<std::string> sent;
+struct Score {
+    unsigned id;
+    std::string name;
+    int kills, deaths, ping;
+};
+std::vector<Score> scores;
+int scoresTotal;
+unsigned scoresOwn;
+bool scoresShown;
 std::vector<MpUiQuad> quads;
 float fade = 1.0f;  // what is being drawn is this solid
 
@@ -317,6 +326,62 @@ void DrawTags(float s)
     fade = 1.0f;
 }
 
+// The text with its right edge at x.
+void WriteRight(int font, int pixels, const std::string &text, float x, float y, Colour colour, float alpha)
+{
+    Write(font, pixels, text, x - Width(font, pixels, text), y, 0.0f, colour, alpha);
+}
+
+void DrawScores(float s, float screenWidth, float screenHeight)
+{
+    int pixels = (int)roundf(16.0f * s), small = (int)roundf(12.5f * s), title = (int)roundf(20.0f * s);
+    if (pixels < 11)
+        pixels = 11;
+    if (small < 9)
+        small = 9;
+    if (title < 13)
+        title = 13;
+    size_t shown = scores.size() < 20 ? scores.size() : 20;
+    float width = roundf(560.0f * s), pad = roundf(22.0f * s), rowHeight = roundf(30.0f * s);
+    float head = roundf(86.0f * s);
+    float height = head + rowHeight * shown + roundf(14.0f * s);
+    float left = roundf((screenWidth - width) * 0.5f), top = roundf((screenHeight - height) * 0.42f);
+    Rounded(left, top, left + width, top + height, (int)roundf(16.0f * s), kPanel, 0.82f);
+
+    char count[64];
+    snprintf(count, sizeof(count), french ? "%d en ligne" : "%d online", scoresTotal);
+    Write(MP_TEXT_SEMIBOLD, title, french ? "Joueurs" : "Players", left + pad, top + roundf(16.0f * s), 0.0f, kWhite, 1.0f);
+    WriteRight(MP_TEXT_REGULAR, pixels, count, left + width - pad, top + roundf(20.0f * s), kWhite, 0.55f);
+
+    // the columns: the name, then the numbers, their right edges there
+    float kills = left + width - pad - roundf(190.0f * s), deaths = left + width - pad - roundf(95.0f * s);
+    float ping = left + width - pad;
+    float labels = top + roundf(56.0f * s);
+    Write(MP_TEXT_REGULAR, small, french ? "JOUEUR" : "PLAYER", left + pad, labels, 0.0f, kWhite, 0.45f);
+    WriteRight(MP_TEXT_REGULAR, small, "KILLS", kills, labels, kWhite, 0.45f);
+    WriteRight(MP_TEXT_REGULAR, small, french ? "MORTS" : "DEATHS", deaths, labels, kWhite, 0.45f);
+    WriteRight(MP_TEXT_REGULAR, small, "PING", ping, labels, kWhite, 0.45f);
+    Plain(left + pad, top + head - roundf(6.0f * s), left + width - pad, top + head - roundf(6.0f * s) + 1.0f, kWhite, 0.14f);
+
+    float y = top + head, dot = roundf(4.0f * s), text = (rowHeight - MpTextLineHeight(pixels)) * 0.5f;
+    for (size_t i = 0; i < shown; i++, y += rowHeight) {
+        const Score &score = scores[i];
+        if (score.id == scoresOwn)
+            Rounded(left + pad * 0.5f, y, left + width - pad * 0.5f, y + rowHeight, (int)roundf(8.0f * s), kWhite, 0.08f);
+        float middle = y + rowHeight * 0.5f;
+        Rounded(left + pad, middle - dot, left + pad + dot * 2.0f, middle + dot, (int)dot, ColourOf(score.id), 1.0f);
+        Write(MP_TEXT_SEMIBOLD, pixels, score.name, left + pad + dot * 2.0f + roundf(10.0f * s), y + text,
+              kills - roundf(70.0f * s) - (left + pad + dot * 2.0f + roundf(10.0f * s)), kWhite, 1.0f);
+        char number[16];
+        snprintf(number, sizeof(number), "%d", score.kills);
+        WriteRight(MP_TEXT_REGULAR, pixels, number, kills, y + text, kWhite, 0.92f);
+        snprintf(number, sizeof(number), "%d", score.deaths);
+        WriteRight(MP_TEXT_REGULAR, pixels, number, deaths, y + text, kWhite, 0.92f);
+        snprintf(number, sizeof(number), "%d ms", score.ping);
+        WriteRight(MP_TEXT_REGULAR, pixels, number, ping, y + text, kWhite, 0.55f);
+    }
+}
+
 const char *WeaponName(int weapon)
 {
     switch (weapon) {
@@ -433,6 +498,8 @@ int MpUiKeyDown(int key)
     if (!started)
         return 0;
     if (!typing) {
+        if (key == MP_KEY_SCORES)
+            scoresShown = true;
         if (key != MP_KEY_OPEN)
             return 0;
         typing = true;
@@ -464,6 +531,28 @@ int MpUiKeyDown(int key)
         }
     }
     return 1;
+}
+
+void MpUiKeyUp(int key)
+{
+    if (key == MP_KEY_SCORES)
+        scoresShown = false;
+}
+
+void MpUiSetScores(const MpUiScore *rows, int count, int total, unsigned own)
+{
+    scores.clear();
+    for (int i = 0; i < count; i++) {
+        Score score = {rows[i].id, rows[i].name, rows[i].kills, rows[i].deaths, rows[i].ping};
+        scores.push_back(score);
+    }
+    scoresTotal = total;
+    scoresOwn = own;
+}
+
+int MpUiScoresShown(void)
+{
+    return scoresShown ? 1 : 0;
 }
 
 void MpUiTyped(const char *text)
@@ -505,6 +594,8 @@ const MpUiQuad *MpUiBuild(int width, int height, int *count)
         DrawTags(s);
         DrawKills(s, (float)width);
         DrawChat(s);
+        if (scoresShown)
+            DrawScores(s, (float)width, (float)height);
     }
     *count = (int)quads.size();
     return quads.empty() ? NULL : &quads[0];

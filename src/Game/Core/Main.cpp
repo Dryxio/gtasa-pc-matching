@@ -787,9 +787,6 @@ void Render2dStuff()
     CDarkel::DrawMessages();
     CGarages::PrintMessages();
     RenderFontBuffer();
-#if defined(GTA_MP)
-    MpGameDrawUi();  // mp/client: the chat, the kill feed, the players' names
-#endif
 }
 
 void drawMenu()
@@ -805,6 +802,11 @@ void Render2dStuffAfterFade()
     CMessages::Display(false);
     RenderFontBuffer();
     CCredits::Render();
+#if defined(GTA_MP)
+    // mp/client: the chat, the kill feed, the players' names and the scores, over the fade too (a dead player
+    // still reads the chat)
+    MpGameDrawUi();
+#endif
 }
 
 // libGTASA's DWARF declares MultiPlayerMapDatFiles (4739, no location), as Android's text does. With no parameters

@@ -31,6 +31,16 @@ void MpUiKill(unsigned killer, const char *killerName, int weapon, unsigned vict
 // screen and how far the player is.
 void MpUiClearTags(void);
 void MpUiTag(unsigned id, const char *name, float x, float y, float distance);
+// The scores, shown while their key is held (MpUiKeyDown, MpUiKeyUp): the rows as the server last sent them, how
+// many players are on, and which row is this game's player's.
+typedef struct MpUiScore {
+    unsigned id;
+    const char *name;
+    int kills, deaths, ping;
+} MpUiScore;
+void MpUiSetScores(const MpUiScore *rows, int count, int total, unsigned own);
+int MpUiScoresShown(void);
+void MpUiKeyUp(int key);
 // A key went down. 1 if the chat took it and the game doesn't get it.
 int MpUiKeyDown(int key);
 // What the keyboard wrote (UTF-8), for the line being typed.
