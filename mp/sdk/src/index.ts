@@ -163,6 +163,13 @@ export class Player {
   tell(name: string, data?: unknown) {
     return call("tell", { player: this.id, name, data });
   }
+  /**
+   * Whether its game makes its own people on foot and its own traffic and parked cars (both, unless said): the
+   * ones it has go. `player.setPopulation({ peds: false, vehicles: false })` leaves it an empty town.
+   */
+  setPopulation(population: { peds?: boolean; vehicles?: boolean }) {
+    return call("setPopulation", { player: this.id, ...population });
+  }
   /** Metres to another player or to a place. */
   distanceTo(other: Player | Vec3): number {
     const [x, y, z] = other instanceof Player ? other.position : other;
@@ -231,6 +238,13 @@ class Server {
   /** A line in everybody's chat, in the server's voice. */
   broadcast(text: string) {
     return call("message", { text });
+  }
+  /**
+   * Whether the games make their own people on foot and their own traffic and parked cars (both, unless said),
+   * for everybody and for those who join later.
+   */
+  setPopulation(population: { peds?: boolean; vehicles?: boolean }) {
+    return call("setPopulation", population);
   }
   /** The world's time of day, for everybody. */
   setClock(hour: number, minute = 0) {

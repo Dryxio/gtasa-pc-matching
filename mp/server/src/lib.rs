@@ -521,6 +521,8 @@ pub struct Server {
     gamemode: Option<gamemode::Host>,
     /// the gamemode's display scripts, by name: what every player's game is sent, those who join later too
     scripts: Vec<(String, Vec<u8>)>,
+    /// whether the players' games make their own people, and their own traffic: what one that joins is told
+    population: (bool, bool),
     pub stats: Stats,
     /// print joins, leaves and violations
     pub verbose: bool,
@@ -826,6 +828,7 @@ impl Server {
             next_far: now,
             gamemode: None,
             scripts: Vec::new(),
+            population: (true, true),
             stats: Stats::default(),
             verbose: false,
         })

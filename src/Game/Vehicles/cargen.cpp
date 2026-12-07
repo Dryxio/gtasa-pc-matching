@@ -613,8 +613,17 @@ Bool8 CCarGenerator::CheckIfWithinRangeOfAnyPlayers()
     return false;
 }
 
+#if defined(GTA_MP)
+bool MpGameNoParkedCars(void);
+#endif
+
 void CTheCarGenerators::Process()
 {
+#if defined(GTA_MP)
+    // A server that wants no traffic wants no parked cars either (mp/client/src/game_bridge.cpp)
+    if (MpGameNoParkedCars())
+        return;
+#endif
     if (FindPlayerTrain() || CCutsceneMgr::IsCutsceneProcessing() || CReplay::Mode == REPLAY_MODE_PLAYBACK)
         return;
 

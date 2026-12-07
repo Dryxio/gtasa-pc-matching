@@ -584,6 +584,18 @@ void TakePlayerEvents(int playerId)
                 fprintf(stderr, "mp: let go at %lld\n", (long long)letGoAt);
             }
             break;
+        case MP_PLAYER_POPULATION:
+            fprintf(stderr, "mp: population: peds %u, vehicles %u\n", (unsigned)event.placed, (unsigned)event.part);
+            {
+                // the vehicles the server knows, or is being told of, aren't the game's own to take away
+                std::vector<int> keep;
+                for (const auto &known : vehicleIdByHandle)
+                    keep.push_back(known.first);
+                for (const auto &asked : tokenByHandle)
+                    keep.push_back(asked.first);
+                MpGamePopulation(event.placed, event.part, keep.data(), (int)keep.size());
+            }
+            break;
         case MP_PLAYER_MARK:
             fprintf(stderr, "mp: mark %u, kind %u, at (%.1f, %.1f, %.1f)\n", (unsigned)event.part,
                     (unsigned)event.weapon, event.position[0], event.position[1], event.position[2]);
@@ -1131,6 +1143,7 @@ void MpClientFrame(void)
         }
     }
     MpGameHoldFrame();
+    MpGamePopulationFrame();
     // the gamemode's display scripts: what the server sent of them, and what they may read
     {
         static char data[300 * 1024];

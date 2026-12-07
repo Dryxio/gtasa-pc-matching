@@ -4,7 +4,7 @@
 use crate::wire::{Reader, WireError, WireResult, Writer};
 
 /// Checked in the handshake: a client built from another version of this file is refused.
-pub const PROTOCOL_VERSION: u32 = 15;
+pub const PROTOCOL_VERSION: u32 = 16;
 /// The largest datagram either side sends, which fits any path's MTU.
 pub const MAX_DATAGRAM: usize = 1200;
 /// Server ticks, and the most a client sends its own state, a second.
@@ -760,6 +760,9 @@ pub enum Message {
     },
     /// server to client: something the gamemode tells its display scripts, by name, with what it says (JSON).
     Tell { name: String, data: Vec<u8> },
+    /// server to client: whether the client's game makes its own people on foot (`peds`) and its own traffic and
+    /// parked cars (`vehicles`). Those it has go when it no longer makes them.
+    Population { peds: bool, vehicles: bool },
     /// client to server: the client wants the scores
     ScoresAsk,
     /// server to client: how many players are on, and the first of them by kills, the client's own among them
@@ -848,6 +851,7 @@ const TYPE_HOLD: u8 = 42;
 const TYPE_MARK: u8 = 43;
 const TYPE_SCRIPT: u8 = 44;
 const TYPE_TELL: u8 = 45;
+const TYPE_POPULATION: u8 = 46;
 
 /// The most bytes of a script in one `Message::Script`, and of what a `Message::Tell` says.
 pub const MAX_SCRIPT_PART: usize = 1000;
@@ -917,6 +921,7 @@ impl Message {
             Message::Mark { .. } => TYPE_MARK,
             Message::Script { .. } => TYPE_SCRIPT,
             Message::Tell { .. } => TYPE_TELL,
+            Message::Population { .. } => TYPE_POPULATION,
             Message::Scores { .. } => TYPE_SCORES,
         }
     }
@@ -1085,6 +1090,9 @@ impl Message {
             Message::Hold { on, at } => {
                 writer.u8(*on as u8);
                 writer.u32(*at);
+            }
+            Message::Population { peds, vehicles } => {
+                writer.u8(*peds as u8 | (*vehicles as u8) << 1);
             }
             Message::Mark {
                 id,
@@ -1366,6 +1374,13 @@ impl Message {
                 on: reader.u8()? != 0,
                 at: reader.u32()?,
             },
+            TYPE_POPULATION => {
+                let bits = reader.u8()?;
+                Message::Population {
+                    peds: bits & 1 != 0,
+                    vehicles: bits & 2 != 0,
+                }
+            }
             TYPE_MARK => {
                 let id = reader.u8()?;
                 let kind = reader.u8()?;
@@ -1717,6 +1732,10 @@ mod tests {
         round_trip(Message::Hold {
             on: true,
             at: 123456,
+        });
+        round_trip(Message::Population {
+            peds: false,
+            vehicles: true,
         });
         round_trip(Message::Mark {
             id: 2,

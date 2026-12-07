@@ -196,6 +196,8 @@ enum {
     // a mark of the world's for this game alone: part is its number, weapon its kind (MP_MARK_*), position where,
     // velocity where it points to, heading how wide it is
     MP_PLAYER_MARK = 10,
+    // whether this game makes its own people on foot (placed) and its own traffic and parked cars (part)
+    MP_PLAYER_POPULATION = 11,
 };
 
 enum {

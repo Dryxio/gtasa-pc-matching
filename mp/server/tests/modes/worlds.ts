@@ -21,6 +21,10 @@ server.command("mount", async (player, [model]) => {
   await player.mount(Number(model));
   return `model ${model}`;
 });
+server.command("empty", async (player) => {
+  await player.setPopulation({ peds: false });
+  return "empty";
+});
 server.on("playerReached", (player, id, time) => {
   player.message(`reached ${id} ${time > 0 && Number.isFinite(time)}`);
 });

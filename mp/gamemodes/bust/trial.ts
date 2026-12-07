@@ -93,6 +93,8 @@ async function start(player: Player, session: Session) {
   session.best = storage.best(course.id, course.version, player.name);
   player.unwatch();
   await player.setWorld(worldOf(player));
+  // the course is the player's alone: nobody of the game's own walks or drives on it
+  await player.setPopulation({ peds: false, vehicles: false });
   await player.mount(course.model, course.start, course.heading);
   await player.hold();
   await showNext(player, session);
@@ -140,6 +142,7 @@ export async function leave(player: Player, putBack = true) {
   await player.release();
   await player.dismount();
   await player.setWorld(0);
+  await player.setPopulation({ peds: true, vehicles: true });
   if (putBack && player.alive) await player.place(session.from);
   return true;
 }

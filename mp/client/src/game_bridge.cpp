@@ -7,6 +7,7 @@
 #include "Animation/CutsceneMgr.h"
 #include "Animation/RpAnimBlend.h"
 #include "Clothes/clothes.h"
+#include "Control/carctrl.h"
 #include "Control/cheat.h"
 #include "Core/Camera.h"
 #include "Core/clock.h"
@@ -32,6 +33,7 @@
 #include "Peds/PedGroup.h"
 #include "Peds/PedIntelligence.h"
 #include "Peds/PlayerPed.h"
+#include "Peds/population.h"
 #include "Peds/copped.h"
 #include "Renderer/Sprite.h"
 #include "RwStuff/handy.h"
@@ -3623,6 +3625,73 @@ void MpGameHoldFrame(void)
     held->SetPosition(heldMatrix.GetTranslate());
     held->SetMoveSpeed(CVector(0.0f, 0.0f, 0.0f));
     held->SetTurnSpeed(CVector(0.0f, 0.0f, 0.0f));
+}
+
+// Whether the game makes its own people and its own traffic: the server's word (the story's scripts, which set the
+// same two numbers, don't run under a server).
+static bool makesPeds = true;
+static bool makesVehicles = true;
+
+// The game's car generators (Vehicles/cargen.cpp) make no parked car while the server wants none.
+bool MpGameNoParkedCars(void)
+{
+    return !makesVehicles;
+}
+
+void MpGamePopulationFrame(void)
+{
+    // every frame: the game puts them back to 1 when it starts a session again
+    CPopulation::PedDensityMultiplier = makesPeds ? 1.0f : 0.0f;
+    CCarCtrl::CarDensityMultiplier = makesVehicles ? 1.0f : 0.0f;
+}
+
+void MpGamePopulation(int peds, int vehicles, const int *keep, int count)
+{
+    makesPeds = peds != 0;
+    makesVehicles = vehicles != 0;
+    MpGamePopulationFrame();
+    CPlayerPed *player = FindPlayerPed();
+    int vehiclesGone = 0;
+    int pedsBefore = CPools::GetPedPool().GetNoOfUsedSpaces();
+    if (!makesVehicles) {
+        // as CWorld::ClearCarsFromArea, over the whole map: the game's own traffic and parked cars, with who is in
+        // them. Not the one the local player is in, nor those the server knows (the players' are the mission's)
+        CVehiclePool &pool = CPools::GetVehiclePool();
+        for (int i = 0; i < pool.GetSize(); i++) {
+            CVehicle *vehicle = pool.GetSlot(i);
+            if (vehicle == NULL || !vehicle->CanBeDeleted())
+                continue;
+            if (player != NULL && (player->m_pMyVehicle == vehicle || vehicle->pDriver == player))
+                continue;
+            int handle = pool.GetIndex(vehicle);
+            bool kept = false;
+            for (int k = 0; k < count && !kept; k++)
+                kept = keep[k] == handle;
+            if (kept)
+                continue;
+            if (vehicle->pDriver != NULL) {
+                CPed *driver = vehicle->pDriver;
+                CPopulation::RemovePed(driver);
+                TIDYREF(vehicle->pDriver, (CEntity **)&vehicle->pDriver);
+                vehicle->pDriver = NULL;
+            }
+            for (int seat = 0; seat < vehicle->m_nMaxPassengers; seat++) {
+                CPed *passenger = vehicle->pPassengers[seat];
+                if (passenger != NULL) {
+                    vehicle->RemovePassenger(passenger);
+                    CPopulation::RemovePed(passenger);
+                }
+            }
+            CCarCtrl::RemoveFromInterestingVehicleList(vehicle);
+            CWorld::Remove(vehicle);
+            delete vehicle;
+            vehiclesGone++;
+        }
+    }
+    if (!makesPeds)
+        CPopulation::RemoveAllRandomPeds();  // those on foot; a driver goes with its car, or keeps driving it
+    fprintf(stderr, "mp: population: %d vehicles and %d people of the game's own went\n", vehiclesGone,
+            pedsBefore - CPools::GetPedPool().GetNoOfUsedSpaces());
 }
 
 // The server's marks: the game's checkpoint and the blip on the map, by the server's number.

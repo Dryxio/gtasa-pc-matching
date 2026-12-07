@@ -57,6 +57,7 @@ This folder is not part of the upstream project (Almamu/gtasa-pc-matching). It l
 | `src/Game/Vehicles/Vehicle.cpp` | the top of `CVehicle::InflictDamage` | `MpGameVehicleDamageHook()`: a vehicle is damaged by the game that simulates it; the local player's bullet on another game's is told to the server, and a remote player's shown bullet does nothing to this game's |
 | `src/Game/Weapons/Weapon.cpp` | `CWeapon::FireInstantHit` and `CWeapon::DoBulletImpact`, where a bullet bursts a tyre | the same hook, with the wheel |
 | `src/Game/Weapons/Explosion.cpp` | the top of `CExplosion::AddExplosion` | `MpGameExplosionAdded()`: where the local player's grenade, charge, rocket or molotov went off is told to the server |
+| `src/Game/Vehicles/cargen.cpp` | the top of `CTheCarGenerators::Process` | `MpGameNoParkedCars()`: no parked car is made while the server wants no vehicles of the game's own (`setPopulation`) |
 | `src/Game/Task/TaskBasic.cpp` | `CTaskComplexOnFire::ComputeFireDamage` | `MpGameFireHook()`: the local player burns in its own game, and the server is told whose fire it is |
 | `src/Game/Task/TaskAttack.cpp` | `CTaskSimpleGangDriveBy::ProcessPed` | a player leaning out of a window can be shot (`bTestForShotInVehicle`), as the game's other peds are; the game leaves its player out |
 | `src/Game/Task/TaskPlayer.cpp` | `ProcessPlayerWeapon`, before the fight's command is given | `MpGameFightHook()`: the command is kept for the other games; no kill by stealth on a player |
@@ -229,6 +230,12 @@ server.command("heal", (player) => { player.setHealth(100); return "healed"; }, 
   medal and the rank.
 - **A gamemode's code runs on the server's machine with its owner's rights**: it is the owner's own program, as the
   server is. What it sends to the players' games is another matter: see below.
+- **The game's own people and traffic** (protocol 16): `player.setPopulation({ peds, vehicles })`, or
+  `server.setPopulation(...)` for everybody and those who join later, says whether a game makes its own people on
+  foot, and its own traffic and parked cars. The ones it has go at once; the players and the vehicles the server
+  knows stay. BUST's time trial empties the town for the player on a course. Known gaps: the game's own people
+  and cars are each game's alone (not shared between players, as before); a client that ignores the message only
+  keeps obstacles for itself; emergency services, trains and planes of the game's own are not looked at yet.
 - **Display scripts** (protocol 15): a gamemode draws its own screen. `server.addDisplayScript(file)` gives every
   player's game a script (JavaScript, or TypeScript with its types taken out), which the game runs with QuickJS
   (`mp/client/src/script.cpp`); `player.tell(name, data)` tells it things. The script has the language and one

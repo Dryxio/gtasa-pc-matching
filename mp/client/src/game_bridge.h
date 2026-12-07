@@ -92,6 +92,11 @@ int MpGameMountHandle(void);
 // there, once a frame.
 void MpGameLocalHold(int on);
 void MpGameHoldFrame(void);
+// Whether the game makes its own people on foot, and its own traffic and parked cars. The ones it has go when it
+// no longer makes them; the players and the server's vehicles (keep: their handles, count of them) stay.
+// MpGamePopulationFrame keeps it so, once a frame.
+void MpGamePopulation(int peds, int vehicles, const int *keep, int count);
+void MpGamePopulationFrame(void);
 // A mark of the world's, by the server's number for it: kind is MP_MARK_* (NONE takes it away), toward where its
 // arrow points, size how wide it is. On the map too.
 void MpGameMark(int id, int kind, const float *position, const float *toward, float size);

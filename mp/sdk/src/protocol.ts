@@ -181,6 +181,12 @@ export interface Calls {
     name: string;
     source: string;
   };
+  /** Whether a player's game (everybody's, and that of those who join later, with no player) makes its own people on foot (peds) and its own traffic and parked cars (vehicles): both true unless said. The ones it has go when it no longer makes them. Players, and the vehicles the server knows, are never touched. */
+  setPopulation: {
+    player?: number;
+    peds?: boolean;
+    vehicles?: boolean;
+  };
   /** Tells a player's display scripts (everybody's, with no player) something by name, with any data that fits in 1000 bytes of JSON: the scripts' sao.on(name, ...) handlers get it. */
   tell: {
     player?: number;

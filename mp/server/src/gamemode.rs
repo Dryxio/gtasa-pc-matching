@@ -26,7 +26,7 @@ use sao_core::proto::{
 use crate::{weapon, Server, EVERYBODY};
 
 /// Every call a gamemode can make, as mp/schema/api.json names them (a test holds the two together).
-pub const CALLS: [&str; 23] = [
+pub const CALLS: [&str; 24] = [
     "hello",
     "message",
     "giveWeapon",
@@ -50,6 +50,7 @@ pub const CALLS: [&str; 23] = [
     "mark",
     "script",
     "tell",
+    "setPopulation",
 ];
 
 /// Every event a gamemode is told, as mp/schema/api.json names them.
@@ -245,8 +246,13 @@ impl Server {
             .collect()
     }
 
-    /// Sends a player that joined the gamemode's display scripts.
+    /// Sends a player that joined the gamemode's display scripts, and whether its game makes its own people.
     pub(crate) fn send_scripts(&mut self, player_id: u16) {
+        let (peds, vehicles) = self.population;
+        if !peds || !vehicles {
+            self.outbox
+                .push((player_id, Message::Population { peds, vehicles }));
+        }
         for (name, source) in &self.scripts {
             for message in Self::script_parts(name, source) {
                 self.outbox.push((player_id, message));
@@ -623,6 +629,22 @@ impl Server {
                         data,
                     },
                 ));
+            }
+            "setPopulation" => {
+                let to = match call.get("player") {
+                    None | Some(Value::Null) => EVERYBODY,
+                    Some(_) => player(self)?,
+                };
+                let peds = call.get("peds").and_then(Value::as_bool).unwrap_or(true);
+                let vehicles = call
+                    .get("vehicles")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                if to == EVERYBODY {
+                    self.population = (peds, vehicles);
+                }
+                self.outbox
+                    .push((to, Message::Population { peds, vehicles }));
             }
             "setWorld" => {
                 let id = player(self)?;

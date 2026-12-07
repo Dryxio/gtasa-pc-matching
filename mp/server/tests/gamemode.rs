@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::thread::{sleep, spawn, JoinHandle};
 use std::time::{Duration, Instant};
 
-use sao_core::client::Client;
+use sao_core::client::{Client, PlayerEvent};
 use sao_core::proto::{action, PlayerState};
 use sao_server::{gamemode, Config, Server, Stats};
 
@@ -268,6 +268,21 @@ fn a_gamemode_puts_players_in_worlds_holds_them_and_waits_for_them() {
         Duration::from_secs(3),
         |clients| { seen(clients[1]) == near }
     ));
+    // its game alone is told to make no people of its own
+    let places = [near, [2495.0, -1668.0, 13.4]];
+    let heard = ask_at(&mut clients, &places, "/empty", 2);
+    assert_eq!(heard.last().map(String::as_str), Some("empty"));
+    let told = |client: &mut Client| {
+        let mut told = None;
+        while let Some(event) = client.poll_player_event() {
+            if let PlayerEvent::Population { peds, vehicles } = event {
+                told = Some((peds, vehicles));
+            }
+        }
+        told
+    };
+    assert_eq!(told(clients[0]), Some((false, true)));
+    assert_eq!(told(clients[1]), None);
     drop(clients);
     server.stop.store(true, Ordering::Relaxed);
     let stats = server.thread.join().unwrap();
