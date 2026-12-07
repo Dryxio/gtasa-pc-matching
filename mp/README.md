@@ -330,4 +330,4 @@ Known gaps, next:
 |---|---|---|
 | Inter (Regular, SemiBold), the interface's letters | `mp/client/assets/Inter-*.ttf` | SIL Open Font License 1.1 (`Inter-LICENSE.txt`) |
 | Noto Color Emoji, the interface's emoji | `mp/client/assets/NotoColorEmoji.ttf` | SIL Open Font License 1.1 (`NotoColorEmoji-LICENSE.txt`) |
-| stb_truetype.h 1.26+, which reads the letters' outlines | `mp/client/thirdparty/stb_truetype.h` | MIT or public domain (in the file) |
+| stb_truetype.h 1.28, which reads the letters' outlines | `mp/client/thirdparty/stb_truetype.h` | MIT or public domain (in the file) |
