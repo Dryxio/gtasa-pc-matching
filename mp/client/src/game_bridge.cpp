@@ -2261,6 +2261,55 @@ float MpGameVehicleImpact(int handle, int *otherHandle)
     return vehicle->GetDamageImpulseMagnitude() / vehicle->GetMass() * kStepsPerSecond;
 }
 
+// how each vehicle moved and turned when it was last noted (MpGameVehicleMark), by its handle
+struct MarkedSpeed {
+    CVector move;
+    CVector turn;
+};
+static std::map<int, MarkedSpeed> markedSpeeds;
+
+void MpGameVehicleMark(int handle)
+{
+    CVehicle *vehicle = VehicleAt(handle);
+    if (vehicle == NULL) {
+        markedSpeeds.erase(handle);
+        return;
+    }
+    MarkedSpeed &marked = markedSpeeds[handle];
+    marked.move = vehicle->GetMoveSpeed();
+    marked.turn = vehicle->GetTurnSpeed();
+}
+
+int MpGameVehicleChange(int handle, float *push, float *spin)
+{
+    CVehicle *vehicle = VehicleAt(handle);
+    std::map<int, MarkedSpeed>::iterator marked = markedSpeeds.find(handle);
+    if (vehicle == NULL || marked == markedSpeeds.end())
+        return 0;
+    CVector moved = (vehicle->GetMoveSpeed() - marked->second.move) * kStepsPerSecond;
+    CVector turned = (vehicle->GetTurnSpeed() - marked->second.turn) * kStepsPerSecond;
+    push[0] = moved.x, push[1] = moved.y, push[2] = moved.z;
+    spin[0] = turned.x, spin[1] = turned.y, spin[2] = turned.z;
+    return 1;
+}
+
+void MpGameVehicleKick(int handle, const float *push, const float *spin, const float *shift)
+{
+    CVehicle *vehicle = VehicleAt(handle);
+    if (vehicle == NULL)
+        return;
+    vehicle->SetMoveSpeed(vehicle->GetMoveSpeed() + CVector(push[0], push[1], push[2]) / kStepsPerSecond);
+    vehicle->SetTurnSpeed(vehicle->GetTurnSpeed() + CVector(spin[0], spin[1], spin[2]) / kStepsPerSecond);
+    vehicle->SetPosition(vehicle->GetPosition() + CVector(shift[0], shift[1], shift[2]));
+}
+
+void MpGameVehicleSet(int handle, const MpVehicleState *state)
+{
+    CVehicle *vehicle = VehicleAt(handle);
+    if (vehicle != NULL)
+        PlaceVehicle(vehicle, state);
+}
+
 int MpGameVehicleTowedBy(int handle)
 {
     CVehicle *vehicle = VehicleAt(handle);

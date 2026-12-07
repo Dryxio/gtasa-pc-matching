@@ -28,6 +28,16 @@ int MpGameVehicleUpdate(int vehicle, const MpVehicleState *state, float strength
 // What a vehicle another game simulates ran into in this game's last step: how much the blow changed its speed, in
 // metres a second (0 for none), and the vehicle it was, or -1 for anything else.
 float MpGameVehicleImpact(int vehicle, int *other);
+// A crash, measured: MpGameVehicleMark notes how a vehicle moves and turns now, and MpGameVehicleChange says how
+// much that has changed since (push in metres a second, spin in radians a second), 0 when it wasn't noted. Noted
+// at the end of a frame and asked at the start of the next, it is what the game's step did to it.
+void MpGameVehicleMark(int vehicle);
+int MpGameVehicleChange(int vehicle, float *push, float *spin);
+// Adds to how a vehicle moves and turns (the same units), and moves it by shift (metres): a crash another game
+// decided for it.
+void MpGameVehicleKick(int vehicle, const float *push, const float *spin, const float *shift);
+// Puts a vehicle at state's place and orientation, moving and turning as it says; nothing else of state is read.
+void MpGameVehicleSet(int vehicle, const MpVehicleState *state);
 // The vehicle that tows this one, or -1.
 int MpGameVehicleTowedBy(int vehicle);
 // A vehicle's moving parts, for the bench's traces: its engine's speed (a rotor's, a propeller's), how far its

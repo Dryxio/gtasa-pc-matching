@@ -115,6 +115,20 @@ pub enum PlayerEvent {
         damage: u16,
         place: [f32; 3],
     },
+    /// a vehicle this client's game simulates crashed with another player's `by`, and that player's game says
+    /// what the crash did to it at `time` on the server's clock: its first blow (`part` 0) changed its speed by
+    /// `push` and its turn by `spin`; the crash left it (`part` 1) at `place`, turned as `rotation`, moving at
+    /// `push` and turning at `spin`
+    VehicleCrash {
+        vehicle_id: u32,
+        by: u32,
+        time: u32,
+        part: u8,
+        place: [f32; 3],
+        rotation: [f32; 4],
+        push: [f32; 3],
+        spin: [f32; 3],
+    },
     /// this client's player is given a vehicle of that model there, at its wheel (0: the one it was given goes)
     Mount {
         model: u16,
@@ -350,6 +364,34 @@ impl Client {
             part,
             damage: 0,
             place,
+        });
+    }
+
+    /// Tells the server this client's vehicle `by` crashed, in its game, with `vehicle_id` that another game
+    /// simulates, and what that did to it: its speed changed by `push`, its turn by `spin`.
+    /// `part` 0 is the crash's first blow, at `time` on the server's clock; 1 how the crash left it: there at
+    /// `place`, turned as `rotation`, moving at `push` and turning at `spin`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn vehicle_crash(
+        &mut self,
+        vehicle_id: u32,
+        by: u32,
+        time: u32,
+        part: u8,
+        place: [f32; 3],
+        rotation: [f32; 4],
+        push: [f32; 3],
+        spin: [f32; 3],
+    ) {
+        self.send_reliable(Message::VehicleCrash {
+            vehicle_id,
+            by,
+            time,
+            part,
+            place,
+            rotation,
+            push,
+            spin,
         });
     }
 
@@ -748,6 +790,25 @@ impl Client {
                 part,
                 damage,
                 place,
+            }),
+            Message::VehicleCrash {
+                vehicle_id,
+                by,
+                time,
+                part,
+                place,
+                rotation,
+                push,
+                spin,
+            } => self.player_events.push_back(PlayerEvent::VehicleCrash {
+                vehicle_id,
+                by,
+                time,
+                part,
+                place,
+                rotation,
+                push,
+                spin,
             }),
             Message::Blast {
                 player_id,

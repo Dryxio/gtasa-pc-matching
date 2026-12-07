@@ -4,7 +4,7 @@
 use crate::wire::{Reader, WireError, WireResult, Writer};
 
 /// Checked in the handshake: a client built from another version of this file is refused.
-pub const PROTOCOL_VERSION: u32 = 21;
+pub const PROTOCOL_VERSION: u32 = 22;
 /// The largest datagram either side sends, which fits any path's MTU.
 pub const MAX_DATAGRAM: usize = 1200;
 /// Server ticks, and the most a client sends its own state, a second.
@@ -754,6 +754,23 @@ pub enum Message {
         damage: u16,
         place: [f32; 3],
     },
+    /// Two players' vehicles crashed, and one game says what the crash did to the other's. Client to server: in
+    /// the client's game its vehicle `by` hit `vehicle_id`, which another game simulates, and changed that one's
+    /// speed by `push` (metres a second) and its turn by `spin` (radians a second), at `time` on the server's
+    /// clock. A crash is said in two parts: its first blow (`part` 0) at once, so; and how the crash left that
+    /// vehicle (`part` 1): at `time` it was at `place`, turned as `rotation` (a unit quaternion), moving at `push`
+    /// and turning at `spin`. Server to the vehicle's owner, once it has checked it: that game takes the first
+    /// in place of the blow it worked out itself, and puts its vehicle where the second has it.
+    VehicleCrash {
+        vehicle_id: u32,
+        by: u32,
+        time: u32,
+        part: u8,
+        place: [f32; 3],
+        rotation: [f32; 4],
+        push: [f32; 3],
+        spin: [f32; 3],
+    },
     /// client to server: what is hurting the client's player in its own game (fire, gas) is `by`'s, with that
     /// weapon. If it dies of it, the server says who killed it.
     Hurt { by: u16, weapon: u8 },
@@ -929,7 +946,8 @@ const TYPE_SCRIPT: u8 = 44;
 const TYPE_TELL: u8 = 45;
 const TYPE_POPULATION: u8 = 46;
 const TYPE_SIGNAL: u8 = 47;
-// 48 to 59 are the vehicles' branch's to take
+const TYPE_VEHICLE_CRASH: u8 = 48;
+// 49 to 59 are the vehicles' branch's to take
 const TYPE_CONTROLS: u8 = 60;
 const TYPE_GHOST: u8 = 61;
 
@@ -1001,6 +1019,7 @@ impl Message {
             Message::Projectile { .. } => TYPE_PROJECTILE,
             Message::Blast { .. } => TYPE_BLAST,
             Message::VehicleHit { .. } => TYPE_VEHICLE_HIT,
+            Message::VehicleCrash { .. } => TYPE_VEHICLE_CRASH,
             Message::Hurt { .. } => TYPE_HURT,
             Message::Chat { .. } => TYPE_CHAT,
             Message::Skin { .. } => TYPE_SKIN,
@@ -1120,6 +1139,29 @@ impl Message {
                 writer.u8(*part);
                 writer.u16(*damage);
                 for value in place.iter() {
+                    writer.f32(*value);
+                }
+            }
+            Message::VehicleCrash {
+                vehicle_id,
+                by,
+                time,
+                part,
+                place,
+                rotation,
+                push,
+                spin,
+            } => {
+                writer.u32(*vehicle_id);
+                writer.u32(*by);
+                writer.u32(*time);
+                writer.u8(*part);
+                for value in place
+                    .iter()
+                    .chain(rotation.iter())
+                    .chain(push.iter())
+                    .chain(spin.iter())
+                {
                     writer.f32(*value);
                 }
             }
@@ -1407,6 +1449,16 @@ impl Message {
                 part: reader.u8()?,
                 damage: reader.u16()?,
                 place: [reader.f32()?, reader.f32()?, reader.f32()?],
+            },
+            TYPE_VEHICLE_CRASH => Message::VehicleCrash {
+                vehicle_id: reader.u32()?,
+                by: reader.u32()?,
+                time: reader.u32()?,
+                part: reader.u8()?,
+                place: [reader.f32()?, reader.f32()?, reader.f32()?],
+                rotation: [reader.f32()?, reader.f32()?, reader.f32()?, reader.f32()?],
+                push: [reader.f32()?, reader.f32()?, reader.f32()?],
+                spin: [reader.f32()?, reader.f32()?, reader.f32()?],
             },
             TYPE_HURT => Message::Hurt {
                 by: reader.u16()?,
@@ -1856,6 +1908,16 @@ mod tests {
             part: 14,
             damage: 30,
             place: [1.0, 2.0, 3.0],
+        });
+        round_trip(Message::VehicleCrash {
+            vehicle_id: 9,
+            by: 4,
+            time: 123_456,
+            part: 1,
+            place: [10.0, 20.0, 30.0],
+            rotation: [0.0, 0.0, 0.6, 0.8],
+            push: [1.0, -2.0, 3.0],
+            spin: [0.1, 0.2, -0.3],
         });
         round_trip(Message::Hurt { by: 3, weapon: 37 });
         round_trip(Message::Skin {

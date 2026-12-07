@@ -358,6 +358,7 @@ const PLAYER_EVENT_HOLD: i32 = 9;
 const PLAYER_EVENT_MARK: i32 = 10;
 const PLAYER_EVENT_POPULATION: i32 = 11;
 const PLAYER_EVENT_CONTROLS: i32 = 12;
+const PLAYER_EVENT_VEHICLE_CRASH: i32 = 13;
 const PLAYER_EVENT_PROJECTILE: i32 = 4;
 const PLAYER_EVENT_BLAST: i32 = 5;
 const PLAYER_EVENT_VEHICLE_HIT: i32 = 6;
@@ -394,6 +395,13 @@ pub struct MpPlayerEvent {
     pub part: u8,
     /// MOUNT: the vehicle's model, 0 for none
     pub model: u16,
+    /// VEHICLE_CRASH: the vehicle that hit vehicle_id and when on the server's clock; part 0, the first blow:
+    /// velocity is the change of its speed, spin of its turn; part 1, how the crash left it: at position, turned
+    /// as rotation, moving at velocity and turning at spin
+    pub other: u32,
+    pub time: u32,
+    pub rotation: [f32; 4],
+    pub spin: [f32; 3],
 }
 
 /// Writes the next thing the server decided about players' lives to `out` and returns 1, or returns 0 when there
@@ -430,6 +438,10 @@ pub unsafe extern "C" fn mp_core_client_poll_player_event(
         damage: 0,
         part: 0,
         model: 0,
+        other: 0,
+        time: 0,
+        rotation: [0.0; 4],
+        spin: [0.0; 3],
     };
     match event {
         PlayerEvent::Spawn {
@@ -463,6 +475,26 @@ pub unsafe extern "C" fn mp_core_client_poll_player_event(
             written.weapon = weapon;
             written.position = position;
             written.velocity = velocity;
+        }
+        PlayerEvent::VehicleCrash {
+            vehicle_id,
+            by,
+            time,
+            part,
+            place,
+            rotation,
+            push,
+            spin,
+        } => {
+            written.kind = PLAYER_EVENT_VEHICLE_CRASH;
+            written.time = time;
+            written.part = part;
+            written.vehicle_id = vehicle_id;
+            written.other = by;
+            written.position = place;
+            written.rotation = rotation;
+            written.velocity = push;
+            written.spin = spin;
         }
         PlayerEvent::VehicleHit {
             vehicle_id,
@@ -598,6 +630,46 @@ pub unsafe extern "C" fn mp_core_client_vehicle_hit(
     };
     let place = std::slice::from_raw_parts(place, 3);
     client.vehicle_hit(vehicle_id, weapon, part, [place[0], place[1], place[2]]);
+}
+
+/// Tells the server the client's vehicle `by` crashed, in its game, with `vehicle_id` that another game simulates,
+/// at `time` on the server's clock: its first blow (`part` 0) changed its speed by `push` and its turn by `spin`;
+/// or the crash left it (`part` 1) at `place`, turned as `rotation`, moving at `push` and turning at `spin`.
+///
+/// # Safety
+/// As `mp_core_client_free`; `place`, `push` and `spin` are null or point to three floats each, `rotation` to four.
+#[no_mangle]
+pub unsafe extern "C" fn mp_core_client_vehicle_crash(
+    client: *mut Client,
+    vehicle_id: u32,
+    by: u32,
+    time: u32,
+    part: u8,
+    place: *const f32,
+    rotation: *const f32,
+    push: *const f32,
+    spin: *const f32,
+) {
+    let Some(client) = client.as_mut() else {
+        return;
+    };
+    if place.is_null() || rotation.is_null() || push.is_null() || spin.is_null() {
+        return;
+    }
+    let place = std::slice::from_raw_parts(place, 3);
+    let rotation = std::slice::from_raw_parts(rotation, 4);
+    let push = std::slice::from_raw_parts(push, 3);
+    let spin = std::slice::from_raw_parts(spin, 3);
+    client.vehicle_crash(
+        vehicle_id,
+        by,
+        time,
+        part,
+        [place[0], place[1], place[2]],
+        [rotation[0], rotation[1], rotation[2], rotation[3]],
+        [push[0], push[1], push[2]],
+        [spin[0], spin[1], spin[2]],
+    );
 }
 
 /// Tells the server what is hurting the client's player in its own game (fire, gas) is the player `by`'s.

@@ -1176,6 +1176,142 @@ fn where_a_bullet_lands_and_how_far_a_blast_was_count() {
     assert_eq!(stats.violations(), 0);
 }
 
+/// A crash between two players' vehicles, as one game decides it for the other's: passed on to that one's game
+/// when it can be so, dropped when it isn't the sender's vehicle that hit or the two never moved that fast.
+#[test]
+fn a_crash_one_game_decides_is_passed_on_only_if_it_can_be_so() {
+    let (server, mut driver, mut watcher, vehicle_id) = with_a_vehicle(Config::default());
+    watcher.register_vehicle(5, 411, vehicle_at(14.0, 10.0));
+    let other_id = loop {
+        if let VehicleEvent::Registered {
+            token: 5,
+            vehicle_id,
+        } = next_event(&mut [&mut driver, &mut watcher], 1)
+        {
+            break vehicle_id;
+        }
+    };
+    driver.set_state(sat_in(vehicle_id, 0, 11.0, 10.0));
+    watcher.set_state(sat_in(other_id, 0, 14.0, 10.0));
+    driver.set_vehicle(
+        vehicle_id,
+        VehicleState {
+            velocity: [20.0, 0.0, 0.0],
+            ..vehicle_at(11.0, 10.0)
+        },
+    );
+    watcher.set_vehicle(other_id, vehicle_at(14.0, 10.0));
+    assert!(pump(
+        &mut [&mut driver, &mut watcher],
+        Duration::from_secs(5),
+        |clients| seen_vehicle(clients[1], vehicle_id)
+            .map_or(false, |vehicle| vehicle.state.velocity[0] == 20.0)
+            && clients[0].owns_vehicle(vehicle_id)
+            && clients[1].owns_vehicle(other_id)
+    ));
+    // harder than the two were moving; with a vehicle that isn't the sender's; on the sender's own
+    driver.vehicle_crash(
+        other_id,
+        vehicle_id,
+        777,
+        0,
+        [0.0; 3],
+        [0.0; 4],
+        [60.0, 0.0, 0.0],
+        [0.0; 3],
+    );
+    driver.vehicle_crash(
+        other_id,
+        other_id,
+        777,
+        0,
+        [0.0; 3],
+        [0.0; 4],
+        [5.0, 0.0, 0.0],
+        [0.0; 3],
+    );
+    driver.vehicle_crash(
+        vehicle_id,
+        vehicle_id,
+        777,
+        0,
+        [0.0; 3],
+        [0.0; 4],
+        [5.0, 0.0, 0.0],
+        [0.0; 3],
+    );
+    driver.vehicle_crash(
+        other_id,
+        vehicle_id,
+        777,
+        0,
+        [0.0; 3],
+        [0.0; 4],
+        [5.0, 0.0, 0.0],
+        [0.0, 0.0, 30.0],
+    );
+    // left further from where it is than a crash throws a car, or turned as nothing is
+    driver.vehicle_crash(
+        other_id,
+        vehicle_id,
+        777,
+        1,
+        [40.0, 10.0, 13.0],
+        [0.0, 0.0, 0.6, 0.8],
+        [5.0, 0.0, 0.0],
+        [0.0; 3],
+    );
+    driver.vehicle_crash(
+        other_id,
+        vehicle_id,
+        777,
+        1,
+        [15.0, 10.0, 13.0],
+        [0.0, 0.0, 3.0, 4.0],
+        [5.0, 0.0, 0.0],
+        [0.0; 3],
+    );
+    // and one that can be
+    driver.vehicle_crash(
+        other_id,
+        vehicle_id,
+        777,
+        0,
+        [0.0; 3],
+        [0.0; 4],
+        [15.0, 1.0, 0.0],
+        [0.0, 0.0, 2.0],
+    );
+    let told = loop {
+        if let PlayerEvent::VehicleCrash {
+            vehicle_id,
+            by,
+            time,
+            part,
+            push,
+            spin,
+            ..
+        } = next_player_event(&mut [&mut driver, &mut watcher], 1)
+        {
+            break (vehicle_id, by, time, part, push, spin);
+        }
+    };
+    assert_eq!(
+        told,
+        (
+            other_id,
+            vehicle_id,
+            777,
+            0,
+            [15.0, 1.0, 0.0],
+            [0.0, 0.0, 2.0]
+        )
+    );
+    let stats = server.stop();
+    assert_eq!((stats.crashes, stats.crashes_refused), (1, 6));
+    assert_eq!(stats.violations(), 0);
+}
+
 /// A bullet on a vehicle is passed on to the game that simulates it, and a death in it is the shooter's doing.
 #[test]
 fn a_vehicle_is_hit_through_its_owner_and_a_death_in_it_is_credited() {
