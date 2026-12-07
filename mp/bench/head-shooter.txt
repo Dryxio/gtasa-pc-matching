@@ -1,0 +1,22 @@
+# Where a bullet lands (run it with head-target.txt and
+#   --spawn "1600,-2494,13.6,4.71;1612,-2494,13.6,1.57" --loadout "22:100"):
+# the two players stand face to face, 12 m apart. This one fires a pistol twice at the other's middle, then twice
+# at its head: the server takes twice as much for the head.
+0.5  warp 1600 -2494 13.6 4.71
+3.0  weapon 22
+4.0  mark body
+4.0  look player
+4.0  pad RightShoulder1 255
+6.0  pad ButtonCircle 255
+6.2  pad ButtonCircle 0
+7.5  pad ButtonCircle 255
+7.7  pad ButtonCircle 0
+9.0  mark head
+9.0  look head
+11.0 pad ButtonCircle 255
+11.2 pad ButtonCircle 0
+12.5 pad ButtonCircle 255
+12.7 pad ButtonCircle 0
+14.0 pad RightShoulder1 0
+14.0 look away
+18.0 quit

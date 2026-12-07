@@ -1,0 +1,3 @@
+# The other side of fire-first.txt: stands 5 m from it and burns.
+0.5  warp 1605 -2494 13.6 1.57
+30.0 quit

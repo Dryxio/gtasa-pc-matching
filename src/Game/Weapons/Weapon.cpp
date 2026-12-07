@@ -1016,7 +1016,12 @@ void CWeapon::AddGunshell(CEntity *pEntity, const CVector &posGunshell, const CV
 }
 
 #if defined(GTA_MP)
-bool MpGameDamageHook(CPed *pHitPed, CEntity *pInflictor, int nWeaponType);
+bool MpGameDamageHook(CPed *pHitPed, CEntity *pInflictor, int nWeaponType, int nPieceType);
+// A bullet on a vehicle (nTyrePiece: the wheel's piece when it hit a tyre, 0 otherwise). One game simulates a
+// vehicle, and what a player's bullet does to it goes through the server to that game: says whether it was taken in
+// and does nothing here (bTell: whether the server is told, once a bullet)
+bool MpGameVehicleDamageHook(CVehicle *pVehicle, CEntity *pInflictor, int nWeaponType, const CVector &vecPlace,
+                             int nTyrePiece, bool bTell);
 #endif
 
 bool8 CWeapon::GenerateDamageEvent(CPed *pHitPed, CEntity *pEntity, eWeaponType WeaponType, Int32 WeaponDamage,
@@ -1027,7 +1032,7 @@ bool8 CWeapon::GenerateDamageEvent(CPed *pHitPed, CEntity *pEntity, eWeaponType 
 #if defined(GTA_MP)
     // Between players the server decides what a hit does (mp/docs/security.md): the client module takes the hit in,
     // and it does nothing here but show (mp/client/src/game_bridge.cpp)
-    if (MpGameDamageHook(pHitPed, pEntity, (int)WeaponType))
+    if (MpGameDamageHook(pHitPed, pEntity, (int)WeaponType, (int)PieceType))
         return true;
 #endif
 
@@ -1198,11 +1203,22 @@ void CWeapon::DoBulletImpact(CEntity *pEntity, CEntity *pHitEntity, CVector *pSh
                          ((CPhysical *)pTestEntityHealth)->m_nPhysicalFlags.bNotDamagedByBullets))
                         bValidShot = false;
 
+#if defined(GTA_MP)
+                    // the tyre of a vehicle another game simulates isn't burst here (the hit below tells the server)
+                    if (pTestEntityHealth->GetIsTypeVehicle() &&
+                        pColPoint->GetPieceTypeB() >= COLPOINT_PIECETYPE_FRONTLEFTWHEEL &&
+                        pColPoint->GetPieceTypeB() <= COLPOINT_PIECETYPE_REARRIGHTWHEEL &&
+                        !MpGameVehicleDamageHook((CVehicle *)pTestEntityHealth, pEntity, (int)m_eWeaponType,
+                                                 pColPoint->GetPosition(), pColPoint->GetPieceTypeB(), false) &&
+                        ((CVehicle *)pTestEntityHealth)->BurstTyre(pColPoint->GetPieceTypeB(), true) == false)
+                        bValidShot = false;
+#else
                     if (pTestEntityHealth->GetIsTypeVehicle() &&
                         pColPoint->GetPieceTypeB() >= COLPOINT_PIECETYPE_FRONTLEFTWHEEL &&
                         pColPoint->GetPieceTypeB() <= COLPOINT_PIECETYPE_REARRIGHTWHEEL &&
                         ((CVehicle *)pTestEntityHealth)->BurstTyre(pColPoint->GetPieceTypeB(), true) == false)
                         bValidShot = false;
+#endif
 
                     if (pTestEntityHealth->GetIsTypePed() &&
                         CPedGroups::AreInSameGroup((CPed *)pTestEntityHealth, pPed))
@@ -1295,7 +1311,13 @@ void CWeapon::DoBulletImpact(CEntity *pEntity, CEntity *pHitEntity, CVector *pSh
                 if (pColPoint->GetPieceTypeB() >= COLPOINT_PIECETYPE_FRONTLEFTWHEEL &&
                     pColPoint->GetPieceTypeB() <= COLPOINT_PIECETYPE_REARRIGHTWHEEL)
                 {
+#if defined(GTA_MP)
+                    if (!MpGameVehicleDamageHook((CVehicle *)pHitEntity, pEntity, (int)m_eWeaponType,
+                                                 pColPoint->GetPosition(), pColPoint->GetPieceTypeB(), true))
+                        ((CVehicle *)pHitEntity)->BurstTyre(pColPoint->GetPieceTypeB(), true);
+#else
                     ((CVehicle *)pHitEntity)->BurstTyre(pColPoint->GetPieceTypeB(), true);
+#endif
                     g_fx.AddTyreBurst(pColPoint->GetPosition(), pColPoint->GetNormal());
 
                     if (pEntity && pEntity->GetType() == ENTITY_TYPE_PED)

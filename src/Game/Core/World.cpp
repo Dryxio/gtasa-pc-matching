@@ -1369,6 +1369,8 @@ void CWorld::TriggerExplosion(const CVector &vecPosition, float fEffectRadius, f
 // (the second says whether that is the case).
 void MpGameExplosionHook(CPed *pPed, CEntity *pExplosionOwner);
 bool MpGameExplosionSpares(CPed *pPed, CEntity *pExplosionOwner);
+// The local player's blast on a vehicle another game simulates is told to the server, with where it went off
+void MpGameExplosionVehicleHook(CVehicle *pVehicle, CEntity *pExplosionOwner, const CVector &vecPosition);
 #endif
 
 void CWorld::TriggerExplosionSectorList(CPtrList &list, const CVector &vecPosition, float fEffectRadius,
@@ -1395,6 +1397,8 @@ void CWorld::TriggerExplosionSectorList(CPtrList &list, const CVector &vecPositi
 #if defined(GTA_MP)
             if (pPhysical->GetIsTypePed())
                 MpGameExplosionHook((CPed *)pPhysical, pExplosionOwner);
+            else if (pPhysical->GetIsTypeVehicle())
+                MpGameExplosionVehicleHook((CVehicle *)pPhysical, pExplosionOwner, vecPosition);
 #endif
 
             if (!pPhysical->GetIgnoresExplosions())

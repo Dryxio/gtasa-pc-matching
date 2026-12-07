@@ -2926,6 +2926,12 @@ CTask *CTaskComplexOnFire::ControlSubTask(CPed *pPed)
 // from 4775), and the body's rows are one tab deeper (4775:7/:13, 4782:28, the block's `}` at 4783:2), as an r15c
 // splice of this form into Android's file gives them. The test is a bit-field (4771:5, one column): `!` and `== false`
 // give the same rows, so the spelling is undetermined
+#if defined(GTA_MP)
+// The local player burns in its own game, and the server is told whose fire it is: a death of it is that player's
+// doing (mp/client/src/game_bridge.cpp)
+void MpGameFireHook(CPed *pPed, CEntity *pInflictor);
+#endif
+
 void CTaskComplexOnFire::ComputeFireDamage(CPed *pPed, CPedDamageResponse &damageResponse)
 {
     if (!pPed->m_nPhysicalFlags.bNotDamagedByFlames)
@@ -2933,6 +2939,9 @@ void CTaskComplexOnFire::ComputeFireDamage(CPed *pPed, CPedDamageResponse &damag
         CEntity *pInflictor = NULL;
         if (pPed->m_pFire)
             pInflictor = pPed->m_pFire->m_pEntityStartedFire;
+#if defined(GTA_MP)
+        MpGameFireHook(pPed, pInflictor);
+#endif
         const float fDamage = CTimer::GetTimeStep() * pPed->FireDamageMultiplier * ms_fHealthRate / 1000.0f;
         CPedDamageResponseCalculator damageResponseCalculator(pInflictor, fDamage, WEAPONTYPE_FLAMETHROWER,
                                                               PED_SPHERE_CHEST, false);

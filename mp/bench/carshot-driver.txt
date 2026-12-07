@@ -1,0 +1,8 @@
+# Shooting a vehicle another game simulates (run it with carshot-shooter.txt and
+#   --spawn "1600,-2494,13.6,4.71;1600,-2486,13.6,3.14" --loadout "31:500"):
+# this player gets a car on the Los Santos airport's runway and stays at its wheel while the other shoots it: its
+# game is the one that damages the car, as the server tells it, until it burns and blows up with the player in it.
+0.2  warp 1600 -2494 14.0 4.71
+14.0 car 445
+15.0 warp 1600 -2494 14.0 4.71
+60.0 quit

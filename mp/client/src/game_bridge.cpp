@@ -111,9 +111,27 @@ static uint16_t loadoutAmmunition[MP_MAX_LOADOUT];
 struct Hit {
     int slot;
     uint8_t weapon;
+    uint8_t part;  // the piece of the ped the game says was hit (PED_SPHERE_*)
 };
 static Hit hits[64];
 static int hitCount;
+// the local player's bullets and blasts on vehicles other games simulate, until the client module takes them
+struct VehicleHit {
+    int handle;
+    uint8_t weapon;
+    uint8_t part;  // 0 for the body, 1 to 4 for a tyre
+    float place[3];
+};
+static VehicleHit vehicleHits[64];
+static int vehicleHitCount;
+// when the local player's blast last reached each of them
+static std::map<int, uint32> lastVehicleBlast;
+// the remote players whose fire, gas or spray is hurting the local player, until the client module takes them
+static Hit hurts[8];
+static int hurtCount;
+static uint32 lastHurt[WORLD_MAX_PLAYERS];
+// a hit the server sent is being put on a vehicle this game simulates
+static bool applyingVehicleHit;
 // when the local player's blast last hit each remote player: one blast is told once
 static uint32 lastBlast[WORLD_MAX_PLAYERS];
 static const uint32 kBlastAgainMs = 500;
@@ -201,13 +219,55 @@ static bool IsRemotePlayer(CEntity *entity)
            ((CPlayerPed *)entity)->IsRemote();
 }
 
-static void QueueHit(CPed *remote, int weapon)
+static void QueueHit(CPed *remote, int weapon, int part)
 {
     if (hitCount >= (int)(sizeof(hits) / sizeof(hits[0])))
         return;
     hits[hitCount].slot = ((CPlayerPed *)remote)->GetPadNumber();
     hits[hitCount].weapon = (uint8_t)weapon;
+    hits[hitCount].part = (uint8_t)part;
     hitCount++;
+}
+
+static void QueueVehicleHit(CVehicle *vehicle, int weapon, int part, const CVector &place)
+{
+    if (vehicleHitCount >= (int)(sizeof(vehicleHits) / sizeof(vehicleHits[0])))
+        return;
+    VehicleHit &entry = vehicleHits[vehicleHitCount++];
+    entry.handle = CPools::GetVehiclePool().GetIndex(vehicle);
+    entry.weapon = (uint8_t)weapon;
+    entry.part = (uint8_t)part;
+    entry.place[0] = place.x;
+    entry.place[1] = place.y;
+    entry.place[2] = place.z;
+}
+
+// Harm that lingers, which each game takes for its own player: fire (a molotov's, the flamethrower's), gas, spray.
+static bool IsLingering(int weapon)
+{
+    return weapon == WEAPONTYPE_TEARGAS || weapon == WEAPONTYPE_MOLOTOV || weapon == WEAPONTYPE_FLAMETHROWER ||
+           weapon == WEAPONTYPE_SPRAYCAN || weapon == WEAPONTYPE_EXTINGUISHER;
+}
+
+// A remote player's fire, gas or spray is hurting the local player: kept for the server, now and then.
+static void QueueHurt(CEntity *by, int weapon)
+{
+    int slot = ((CPlayerPed *)by)->GetPadNumber();
+    uint32 now = CTimer::GetTimeInMilliseconds();
+    if ((lastHurt[slot] != 0 && now - lastHurt[slot] < kBlastAgainMs) ||
+        hurtCount >= (int)(sizeof(hurts) / sizeof(hurts[0])))
+        return;
+    lastHurt[slot] = now != 0 ? now : 1;
+    hurts[hurtCount].slot = slot;
+    hurts[hurtCount].weapon = (uint8_t)weapon;
+    hurtCount++;
+}
+
+// Whether another game simulates the vehicle: nothing here damages it (MpGameVehicleSetOwned).
+static bool IsSimulatedElsewhere(CVehicle *vehicle)
+{
+    return vehicle->m_nPhysicalFlags.bIgnoresExplosions && vehicle->m_nPhysicalFlags.bNotDamagedByCollisions &&
+           vehicle->m_nPhysicalFlags.bNotDamagedByBullets;
 }
 
 static void QueueThrown(int weapon, const CVector &position, const CVector &speed)
@@ -263,7 +323,7 @@ static bool IsDying(CPed *ped)
 // of the local player's on a remote player (a bullet, a blow) is kept for the server, a remote player's on the
 // local player is the other game's to report, and neither does anything in this game but show. Gas and what
 // sprays are each game's own to take, as fire is. Says whether the hit was taken in.
-bool MpGameDamageHook(CPed *hit, CEntity *by, int weapon)
+bool MpGameDamageHook(CPed *hit, CEntity *by, int weapon, int piece)
 {
     if (!online)
         return false;
@@ -271,10 +331,41 @@ bool MpGameDamageHook(CPed *hit, CEntity *by, int weapon)
     bool told = IsGun(weapon) || IsMelee(weapon);
     if (IsRemotePlayer(hit)) {
         if (by == local && told)
-            QueueHit(hit, weapon);
+            QueueHit(hit, weapon, piece);
         return true;
     }
-    return hit == local && IsRemotePlayer(by) && (told || weapon == WEAPONTYPE_EXPLOSION);
+    if (hit != local || !IsRemotePlayer(by))
+        return false;
+    if (IsLingering(weapon)) {
+        // taken here, and the server is told whose it is: a death of it is that player's doing
+        QueueHurt(by, weapon);
+        return false;
+    }
+    return told || weapon == WEAPONTYPE_EXPLOSION;
+}
+
+// Called by CTaskComplexOnFire::ComputeFireDamage for a burning ped, with who lit the fire: the local player burns
+// here, and the server is told whose fire it is.
+void MpGameFireHook(CPed *ped, CEntity *by)
+{
+    if (online && ped == FindPlayerPed() && IsRemotePlayer(by))
+        QueueHurt(by, WEAPONTYPE_FLAMETHROWER);
+}
+
+// Called by CVehicle::InflictDamage and where a bullet bursts a tyre (CWeapon). The game that simulates a vehicle
+// is the one that damages it: the local player's bullet on another game's vehicle is kept for the server, which
+// sends it to that game; there, a remote player's shown bullet does nothing, as the server's word is what counts
+// (MpGameVehicleHit). Says whether the damage was taken in.
+bool MpGameVehicleDamageHook(CVehicle *vehicle, CEntity *by, int weapon, const CVector &place, int tyre, bool tell)
+{
+    if (!online || applyingVehicleHit)
+        return false;
+    bool told = IsGun(weapon) || weapon == WEAPONTYPE_EXPLOSION;
+    if (!IsSimulatedElsewhere(vehicle))
+        return told && IsRemotePlayer(by);
+    if (tell && by != NULL && by == FindPlayerPed() && IsGun(weapon))
+        QueueVehicleHit(vehicle, weapon, tyre != 0 ? tyre - COLPOINT_PIECETYPE_FRONTLEFTWHEEL + 1 : 0, place);
+    return true;
 }
 
 // Called by CWorld::TriggerExplosionSectorList for each ped a blast reaches: the local player's on a remote player
@@ -283,12 +374,49 @@ void MpGameExplosionHook(CPed *ped, CEntity *owner)
 {
     if (!online || owner == NULL || owner != FindPlayerPed() || lastThrown == 0 || !IsRemotePlayer(ped))
         return;
+    // sat in a vehicle a ped is spared by the game's blast: the vehicle takes it
+    if (ped->m_nPedFlags.bInVehicle)
+        return;
     int slot = ((CPlayerPed *)ped)->GetPadNumber();
     uint32 now = CTimer::GetTimeInMilliseconds();
     if (lastBlast[slot] != 0 && now - lastBlast[slot] < kBlastAgainMs)
         return;
     lastBlast[slot] = now != 0 ? now : 1;
-    QueueHit(ped, lastThrown);
+    QueueHit(ped, lastThrown, 0);
+}
+
+// Called by CWorld::TriggerExplosionSectorList for each vehicle a blast reaches: the local player's on a vehicle
+// another game simulates is kept for the server, as the weapon it last threw and where it went off.
+void MpGameExplosionVehicleHook(CVehicle *vehicle, CEntity *owner, const CVector &position)
+{
+    if (!online || owner == NULL || owner != FindPlayerPed() || lastThrown == 0 || !IsSimulatedElsewhere(vehicle))
+        return;
+    int handle = CPools::GetVehiclePool().GetIndex(vehicle);
+    uint32 now = CTimer::GetTimeInMilliseconds();
+    std::map<int, uint32>::iterator last = lastVehicleBlast.find(handle);
+    if (last != lastVehicleBlast.end() && now - last->second < kBlastAgainMs)
+        return;
+    lastVehicleBlast[handle] = now;
+    QueueVehicleHit(vehicle, lastThrown, 0, position);
+}
+
+// Called by CExplosion::AddExplosion. Where the local player's thing went off (a grenade, a charge, a rocket, a
+// molotov) is kept for the server: it measures the blast from there, and for a grenade, which no two games bounce
+// quite alike, the other games make theirs go off there.
+void MpGameExplosionAdded(CEntity *owner, int type, const CVector &position)
+{
+    if (!online || owner == NULL || owner != FindPlayerPed() || lastThrown == 0)
+        return;
+    if (type != EXP_TYPE_GRENADE && type != EXP_TYPE_MOLOTOV && type != EXP_TYPE_ROCKET &&
+        type != EXP_TYPE_ROCKET_WEAK)
+        return;
+    if (blastCount >= (int)(sizeof(blasts) / sizeof(blasts[0])))
+        return;
+    Thrown &entry = blasts[blastCount++];
+    entry.weapon = (uint8_t)lastThrown;
+    entry.position[0] = position.x;
+    entry.position[1] = position.y;
+    entry.position[2] = position.z;
 }
 
 // Whether a blast throws the ped without hurting it here: a remote player's on the local player, which the other
@@ -337,8 +465,8 @@ static const uint32 kBlastWait = 1500;
 static bool blasting;
 
 // Called by CProjectileInfo::Update when a thrown thing's time is up. A grenade bounces, and no two games bounce
-// it quite alike: the thrower's game says where it went off (the local player's is kept for the server), and a
-// remote player's waits here to be told, for a while. Says whether it goes off now.
+// it quite alike: the thrower's game says where it went off (MpGameExplosionAdded), and a remote player's waits
+// here to be told, for a while. Says whether it goes off now.
 bool MpGameFuseHook(CEntity *owner, int weapon, const CVector &position, uint32 expires)
 {
     if (!online || blasting || weapon != WEAPONTYPE_GRENADE || owner == NULL || !owner->GetIsTypePed() ||
@@ -346,13 +474,6 @@ bool MpGameFuseHook(CEntity *owner, int weapon, const CVector &position, uint32 
         return true;
     if (((CPlayerPed *)owner)->IsRemote())
         return CTimer::GetTimeInMilliseconds() > expires + kBlastWait;
-    if (owner == FindPlayerPed() && blastCount < (int)(sizeof(blasts) / sizeof(blasts[0]))) {
-        Thrown &entry = blasts[blastCount++];
-        entry.weapon = (uint8_t)weapon;
-        entry.position[0] = position.x;
-        entry.position[1] = position.y;
-        entry.position[2] = position.z;
-    }
     return true;
 }
 
@@ -499,9 +620,10 @@ bool MpGameDetonatorHook(CEntity *user)
 {
     if (!online)
         return false;
+    if (user != NULL && user == FindPlayerPed())
+        lastThrown = WEAPONTYPE_REMOTE_SATCHEL_CHARGE;
     Detonate(user);
     if (user != NULL && user == FindPlayerPed()) {
-        lastThrown = WEAPONTYPE_REMOTE_SATCHEL_CHARGE;
         QueueThrown(WEAPONTYPE_DETONATOR, user->GetPosition(), CVector(0.0f, 0.0f, 0.0f));
     }
     return true;
@@ -645,13 +767,38 @@ int MpGameTakeProjectile(uint8_t *weapon, float *position, float *velocity)
     return 1;
 }
 
-int MpGameTakeHit(int *handle, uint8_t *weapon)
+int MpGameTakeHit(int *handle, uint8_t *weapon, uint8_t *part)
 {
     if (hitCount == 0)
         return 0;
     hitCount--;
     *handle = hits[hitCount].slot;
     *weapon = hits[hitCount].weapon;
+    *part = hits[hitCount].part;
+    return 1;
+}
+
+int MpGameTakeVehicleHit(int *handle, uint8_t *weapon, uint8_t *part, float *place)
+{
+    if (vehicleHitCount == 0)
+        return 0;
+    vehicleHitCount--;
+    const VehicleHit &entry = vehicleHits[vehicleHitCount];
+    *handle = entry.handle;
+    *weapon = entry.weapon;
+    *part = entry.part;
+    for (int i = 0; i < 3; i++)
+        place[i] = entry.place[i];
+    return 1;
+}
+
+int MpGameTakeHurt(int *handle, uint8_t *weapon)
+{
+    if (hurtCount == 0)
+        return 0;
+    hurtCount--;
+    *handle = hurts[hurtCount].slot;
+    *weapon = hurts[hurtCount].weapon;
     return 1;
 }
 
@@ -1300,6 +1447,24 @@ int MpGameVehicleRead(int handle, MpVehicleState *state, uint16_t *model)
     return 1;
 }
 
+void MpGameVehicleHit(int handle, int shooter, uint8_t weapon, uint8_t part, uint16_t damage, const float *place)
+{
+    CVehicle *vehicle = VehicleAt(handle);
+    if (vehicle == NULL || IsSimulatedElsewhere(vehicle) || vehicle->GetStatus() == STATUS_WRECKED)
+        return;
+    CPlayerPed *by = RemotePed(shooter);
+    applyingVehicleHit = true;
+    if (part >= 1 && part <= 4) {
+        vehicle->BurstTyre((uint8)(COLPOINT_PIECETYPE_FRONTLEFTWHEEL + part - 1), true);
+    } else {
+        // a blast is the game's explosion, whatever was thrown
+        bool blast = IsThrown(weapon) || weapon == WEAPONTYPE_ROCKETLAUNCHER || weapon == WEAPONTYPE_ROCKETLAUNCHER_HS;
+        vehicle->InflictDamage(by, blast ? WEAPONTYPE_EXPLOSION : (eWeaponType)weapon, (float)damage,
+                               CVector(place[0], place[1], place[2]));
+    }
+    applyingVehicleHit = false;
+}
+
 void MpGameVehicleSetOwned(int handle, int owned)
 {
     CVehicle *vehicle = VehicleAt(handle);
@@ -1797,6 +1962,7 @@ static bool padPressCross;
 // a script's "look": the place the aiming camera is turned to, as a player's mouse turns it
 static bool lookHeld;
 static bool lookAtPlayer;  // at the nearest other player, wherever it goes
+static bool lookAtHead;    // at its head, wherever that is (leaning out of a car, say), not its middle
 static CVector lookPlace;
 
 // Turns the aiming camera a share of the way to the place looked at, from where its crosshair points now.
@@ -1815,6 +1981,11 @@ static void TurnCamera(CPlayerPed *ped)
             if (distance < nearest) {
                 nearest = distance;
                 lookPlace = other->GetPosition() + CVector(0.0f, 0.0f, 0.3f);
+                if (lookAtHead) {
+                    RwV3d head;
+                    other->GetBonePosition(head, BONETAG_HEAD, false);
+                    lookPlace = CVector(head.x, head.y, head.z + 0.05f);
+                }
             }
         }
         if (nearest > 1.0e8f)
@@ -1951,9 +2122,10 @@ int MpGameTestCommand(const char *line)
         lookPlace = CVector(x, y, z);
         return 1;
     }
-    if (strncmp(line, "look player", 11) == 0) {
+    if (strncmp(line, "look player", 11) == 0 || strncmp(line, "look head", 9) == 0) {
         lookHeld = true;
         lookAtPlayer = true;
+        lookAtHead = line[5] == 'h';
         return 1;
     }
     if (strncmp(line, "look away", 9) == 0) {

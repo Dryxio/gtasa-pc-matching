@@ -847,7 +847,7 @@ fn bullets_hurt_kill_and_the_dead_come_back() {
     let shooter = a.player_id().unwrap();
 
     // an M4's bullet takes 30
-    a.hit(target, 31);
+    a.hit(target, 31, 0);
     let hurt = next_player_event(&mut [&mut a, &mut b], 1);
     assert!(
         matches!(hurt, PlayerEvent::Health { health: 70, by, weapon: 31, .. } if by == shooter),
@@ -875,8 +875,8 @@ fn bullets_hurt_kill_and_the_dead_come_back() {
     assert!(seen, "a fall counts");
 
     // two more bullets kill it: everybody is told, and it's put back in the world after the delay
-    a.hit(target, 31);
-    a.hit(target, 31);
+    a.hit(target, 31, 0);
+    a.hit(target, 31, 0);
     let mut died = [false, false];
     let mut back = None;
     let started = Instant::now();
@@ -925,10 +925,10 @@ fn a_cheats_bullets_and_weapons_are_refused() {
     let target = b.player_id().unwrap();
 
     // a weapon it doesn't hold, a weapon that isn't a gun, itself, a player that doesn't exist
-    a.hit(target, 22);
-    a.hit(target, 4);
-    a.hit(a.player_id().unwrap(), 31);
-    a.hit(999, 31);
+    a.hit(target, 22, 0);
+    a.hit(target, 4, 0);
+    a.hit(a.player_id().unwrap(), 31, 0);
+    a.hit(999, 31, 0);
     // a player out of the gun's reach
     b.set_state(at(10.0, 60.0));
     pump(&mut [&mut a, &mut b], Duration::from_millis(1500), |_| {
@@ -943,7 +943,7 @@ fn a_cheats_bullets_and_weapons_are_refused() {
         position_of(clients[0], "b") == Some([10.0, 180.0, 13.0])
     });
     assert!(far, "it ran out of reach");
-    a.hit(target, 31);
+    a.hit(target, 31, 0);
     pump(&mut [&mut a, &mut b], Duration::from_millis(300), |_| false);
     assert_eq!(health_of(&a, "b"), Some(100), "none of them hurt");
 
@@ -962,7 +962,7 @@ fn a_cheats_bullets_and_weapons_are_refused() {
     });
     pump(&mut [&mut a, &mut b], Duration::from_millis(300), |_| false);
     for _ in 0..40 {
-        a.hit(target, 31);
+        a.hit(target, 31, 0);
     }
     pump(&mut [&mut a, &mut b], Duration::from_millis(300), |_| false);
     let stats = server.stop();
@@ -1001,7 +1001,7 @@ fn armour_takes_the_hits_first() {
     });
     assert_eq!(settle(&mut a, &mut b), (100, 50));
 
-    a.hit(target, 31);
+    a.hit(target, 31, 0);
     let hurt = next_player_event(&mut [&mut a, &mut b], 1);
     assert!(
         matches!(
@@ -1015,7 +1015,7 @@ fn armour_takes_the_hits_first() {
         "{hurt:?}"
     );
     // the next one takes what's left of the armour, and the rest from its health
-    a.hit(target, 31);
+    a.hit(target, 31, 0);
     assert_eq!(settle(&mut a, &mut b), (90, 0));
 
     // its game can say it has less armour, never more
@@ -1035,21 +1035,21 @@ fn fists_and_blades_reach_an_arms_length() {
     let target = b.player_id().unwrap();
 
     // ten metres away: a blade doesn't reach, a bullet would
-    a.hit(target, 8);
+    a.hit(target, 8, 0);
     assert_eq!(settle(&mut a, &mut b), (100, 0));
     b.set_state(at(2.0, 0.0));
     let near = pump(&mut [&mut a, &mut b], Duration::from_secs(5), |clients| {
         position_of(clients[0], "b") == Some([2.0, 0.0, 13.0])
     });
     assert!(near);
-    a.hit(target, 8);
+    a.hit(target, 8, 0);
     assert_eq!(settle(&mut a, &mut b), (65, 0));
     // fists are everybody's, when nothing is in its hands
-    a.hit(target, 0);
+    a.hit(target, 0, 0);
     assert_eq!(settle(&mut a, &mut b), (65, 0));
     a.set_state(at(0.0, 0.0));
     pump(&mut [&mut a, &mut b], Duration::from_millis(300), |_| false);
-    a.hit(target, 0);
+    a.hit(target, 0, 0);
     assert_eq!(settle(&mut a, &mut b), (60, 0));
     let stats = server.stop();
     assert_eq!((stats.hits, stats.hits_refused, stats.bad_hit), (2, 1, 1));
@@ -1065,11 +1065,11 @@ fn a_gun_hits_as_fast_as_it_fires_and_as_long_as_it_has_ammunition() {
 
     // a pistol makes six hits a second, and has two seconds' worth in hand at most; it has three rounds
     for _ in 0..3 {
-        a.hit(target, 22);
+        a.hit(target, 22, 0);
     }
     assert_eq!(settle(&mut a, &mut b), (100, 25));
     sleep(Duration::from_secs(1));
-    a.hit(target, 22);
+    a.hit(target, 22, 0);
     assert_eq!(settle(&mut a, &mut b), (100, 25));
     let stats = server.stop();
     assert_eq!((stats.hits, stats.hits_refused), (3, 1));
@@ -1082,12 +1082,124 @@ fn a_gun_hits_as_fast_as_it_fires_and_as_long_as_it_has_ammunition() {
     let target = b.player_id().unwrap();
     // a desert eagle makes four hits a second: of forty at once, eight count at most
     for _ in 0..40 {
-        a.hit(target, 24);
+        a.hit(target, 24, 0);
     }
     pump(&mut [&mut a, &mut b], Duration::from_millis(400), |_| false);
     let stats = server.stop();
     assert!(stats.hits >= 1 && stats.hits <= 10, "{}", stats.hits);
     assert_eq!(stats.hits + stats.hits_refused, 40);
+}
+
+/// A bullet in the head takes twice as much; a blast takes less the further it was.
+#[test]
+fn where_a_bullet_lands_and_how_far_a_blast_was_count() {
+    let (server, mut a, mut b) = with_two_armed(Config::default());
+    let target = b.player_id().unwrap();
+    a.hit(target, 31, sao_core::proto::PART_HEAD);
+    assert_eq!(settle(&mut a, &mut b), (40, 0));
+    server.stop();
+
+    let mut config = Config::default();
+    config.loadout = vec![(22, 100), (16, 3)];
+    let (server, mut a, mut b) = with_two_armed(config);
+    let target = b.player_id().unwrap();
+    a.projectile(16, [0.0, 1.0, 14.0], [5.0, 0.0, 5.0]);
+    // 8.1 of its 9 m away: a fifth of the 250 it takes at its foot
+    a.blast(16, [1.9, 0.0, 13.0]);
+    a.hit(target, 16, 0);
+    assert_eq!(settle(&mut a, &mut b), (50, 0));
+    // out of its reach
+    a.projectile(16, [0.0, 1.0, 14.0], [5.0, 0.0, 5.0]);
+    pump(&mut [&mut a, &mut b], Duration::from_secs(4), |_| false);
+    a.blast(16, [0.5, 0.0, 13.0]);
+    a.hit(target, 16, 0);
+    assert_eq!(settle(&mut a, &mut b), (50, 0));
+    let stats = server.stop();
+    assert_eq!((stats.hits, stats.hits_refused), (1, 1));
+    assert_eq!(stats.violations(), 0);
+}
+
+/// A bullet on a vehicle is passed on to the game that simulates it, and a death in it is the shooter's doing.
+#[test]
+fn a_vehicle_is_hit_through_its_owner_and_a_death_in_it_is_credited() {
+    let (server, mut a, mut b) = with_two_armed(Config::default());
+    let shooter = a.player_id().unwrap();
+    let victim = b.player_id().unwrap();
+    b.register_vehicle(5, 411, vehicle_at(11.0, 0.0));
+    let vehicle_id = loop {
+        if let VehicleEvent::Registered {
+            token: 5,
+            vehicle_id,
+        } = next_event(&mut [&mut a, &mut b], 1)
+        {
+            break vehicle_id;
+        }
+    };
+    b.set_state(sat_in(vehicle_id, 0, 11.0, 0.0));
+    pump(&mut [&mut a, &mut b], Duration::from_millis(300), |_| false);
+    a.vehicle_hit(vehicle_id, 31, 0, [11.0, 0.5, 13.0]);
+    let told = loop {
+        if let PlayerEvent::VehicleHit {
+            vehicle_id: hit,
+            player_id,
+            weapon,
+            damage,
+            ..
+        } = next_player_event(&mut [&mut a, &mut b], 1)
+        {
+            break (hit, player_id, weapon, damage);
+        }
+    };
+    assert_eq!(told, (vehicle_id, shooter, 31, 30));
+    // it blows up, in its owner's game, and the player in it dies there
+    b.set_state(PlayerState {
+        health: 0,
+        ..sat_in(vehicle_id, 0, 11.0, 0.0)
+    });
+    let death = loop {
+        if let PlayerEvent::Death {
+            player_id,
+            killer,
+            weapon,
+        } = next_player_event(&mut [&mut a, &mut b], 0)
+        {
+            break (player_id, killer, weapon);
+        }
+    };
+    assert_eq!(death, (victim, shooter, 51));
+    let stats = server.stop();
+    assert_eq!(stats.vehicle_hits, 1);
+    assert_eq!(stats.violations(), 0);
+}
+
+/// A player that says another's fire is burning it, and dies of it, was killed by that player.
+#[test]
+fn a_death_by_fire_is_the_doing_of_whoever_lit_it() {
+    let mut config = Config::default();
+    config.loadout = vec![(22, 100), (37, 100)];
+    let (server, mut a, mut b) = with_two_armed(config);
+    let burner = a.player_id().unwrap();
+    let victim = b.player_id().unwrap();
+    b.hurt(burner, 37);
+    // (a weapon that player wasn't given isn't believed)
+    b.hurt(burner, 18);
+    pump(&mut [&mut a, &mut b], Duration::from_millis(300), |_| false);
+    b.set_state(PlayerState {
+        health: 0,
+        ..at(10.0, 0.0)
+    });
+    let death = loop {
+        if let PlayerEvent::Death {
+            player_id,
+            killer,
+            weapon,
+        } = next_player_event(&mut [&mut a, &mut b], 0)
+        {
+            break (player_id, killer, weapon);
+        }
+    };
+    assert_eq!(death, (victim, burner, 37));
+    server.stop();
 }
 
 /// From a vehicle's seat only the guns held in one hand hit.
@@ -1111,14 +1223,14 @@ fn from_a_seat_only_some_guns_hit() {
         ..sat_in(vehicle_id, 0, 1.0, 0.0)
     });
     pump(&mut [&mut a, &mut b], Duration::from_millis(300), |_| false);
-    a.hit(target, 31);
+    a.hit(target, 31, 0);
     assert_eq!(settle(&mut a, &mut b), (100, 0));
     a.set_state(PlayerState {
         weapon: 22,
         ..sat_in(vehicle_id, 0, 1.0, 0.0)
     });
     pump(&mut [&mut a, &mut b], Duration::from_millis(300), |_| false);
-    a.hit(target, 22);
+    a.hit(target, 22, 0);
     assert_eq!(settle(&mut a, &mut b), (75, 0));
     let stats = server.stop();
     assert_eq!((stats.hits, stats.hits_refused), (1, 1));
@@ -1156,7 +1268,7 @@ fn what_is_thrown_is_shown_to_the_others_and_hurts_only_then() {
     let thrower = a.player_id().unwrap();
 
     // a blast with nothing thrown
-    a.hit(target, 16);
+    a.hit(target, 16, 0);
     assert_eq!(settle(&mut a, &mut b), (100, 0));
 
     // a grenade: the other is told, and its blast counts
@@ -1165,10 +1277,10 @@ fn what_is_thrown_is_shown_to_the_others_and_hurts_only_then() {
         next_projectile(&mut [&mut a, &mut b], 1),
         Some((thrower, 16, [0.0, 1.0, 14.0]))
     );
-    a.hit(target, 16);
-    assert_eq!(settle(&mut a, &mut b), (20, 0));
-    // where it went off is passed on too
-    a.blast(16, [9.0, 1.0, 13.0]);
+    // (it goes off 8.1 m from the other, a fifth of what it takes at its foot: where is passed on too)
+    a.blast(16, [1.9, 0.0, 13.0]);
+    a.hit(target, 16, 0);
+    assert_eq!(settle(&mut a, &mut b), (50, 0));
     let started = Instant::now();
     let mut told = None;
     while told.is_none() && started.elapsed() < Duration::from_millis(600) {
@@ -1186,7 +1298,7 @@ fn what_is_thrown_is_shown_to_the_others_and_hurts_only_then() {
         }
         sleep(Duration::from_millis(10));
     }
-    assert_eq!(told, Some((thrower, 16, [9.0, 1.0, 13.0])));
+    assert_eq!(told, Some((thrower, 16, [1.9, 0.0, 13.0])));
     // it had one
     a.projectile(16, [0.0, 1.0, 14.0], [5.0, 0.0, 5.0]);
     assert_eq!(next_projectile(&mut [&mut a, &mut b], 1), None);

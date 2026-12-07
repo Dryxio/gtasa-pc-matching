@@ -1,0 +1,3 @@
+# The target of head-shooter.txt: stands 12 m from it.
+0.5  warp 1612 -2494 13.6 1.57
+18.0 quit

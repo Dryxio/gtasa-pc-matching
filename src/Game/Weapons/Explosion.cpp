@@ -315,6 +315,10 @@ void CExplosion::Update()
     }
 }
 
+#if defined(GTA_MP)
+void MpGameExplosionAdded(CEntity *pOwner, int nExplosionType, const CVector &vecPosition);
+#endif
+
 bool CExplosion::AddExplosion(CEntity *pExplodingEntity, CEntity *pEntExplosionOwner, eExplosionType ExplosionType,
                               CVector vecExplosionPosition, uint32 ActivationDelay, bool8 bMakeSound, float fCamShake,
                               bool8 noDamage)
@@ -325,6 +329,12 @@ bool CExplosion::AddExplosion(CEntity *pExplodingEntity, CEntity *pEntExplosionO
     bool bExplosionFumbled = false;
     bool bFoundGround;
     float WaterZ;
+
+#if defined(GTA_MP)
+    // Where the local player's thing went off is told to the server, which measures its blast from there
+    // (mp/client/src/game_bridge.cpp)
+    MpGameExplosionAdded(pEntExplosionOwner, (int)ExplosionType, vecExplosionPosition);
+#endif
 
     if (pEntExplosionOwner == FindPlayerPed())
     {

@@ -1,0 +1,7 @@
+# A blast on a vehicle another game simulates (run it with carblast-thrower.txt and
+#   --spawn "1618,-2494,13.6,1.57;1600,-2494,13.6,4.71" --loadout "16:5"):
+# this player sits in a car where the other's grenades land.
+0.2  warp 1618 -2494 14.0 1.57
+14.0 car 445
+15.0 warp 1618 -2494 14.0 1.57
+50.0 quit

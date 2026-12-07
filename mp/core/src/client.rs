@@ -89,6 +89,15 @@ pub enum PlayerEvent {
         weapon: u8,
         position: [f32; 3],
     },
+    /// another player's bullet or blast hit a vehicle this client's game simulates, and takes `damage` from it
+    VehicleHit {
+        vehicle_id: u32,
+        player_id: u16,
+        weapon: u8,
+        part: u8,
+        damage: u16,
+        place: [f32; 3],
+    },
     /// this client's player's health is now this, by `by`'s `weapon` (0 for nobody's)
     Health {
         health: u8,
@@ -256,8 +265,31 @@ impl Client {
     }
 
     /// Tells the server a bullet of this client's player hit `target` in its game.
-    pub fn hit(&mut self, target: u16, weapon: u8) {
-        self.send_reliable(Message::Hit { target, weapon });
+    /// `part` is where on its body, as the game numbers them (0: not known).
+    pub fn hit(&mut self, target: u16, weapon: u8, part: u8) {
+        self.send_reliable(Message::Hit {
+            target,
+            weapon,
+            part,
+        });
+    }
+
+    /// Tells the server a bullet or a blast of this client's player hit a vehicle another game simulates, at
+    /// `place` in the world, on `part` as the game numbers a vehicle's.
+    pub fn vehicle_hit(&mut self, vehicle_id: u32, weapon: u8, part: u8, place: [f32; 3]) {
+        self.send_reliable(Message::VehicleHit {
+            vehicle_id,
+            player_id: 0,
+            weapon,
+            part,
+            damage: 0,
+            place,
+        });
+    }
+
+    /// Tells the server what is hurting this client's player in its own game (fire, gas) is `by`'s.
+    pub fn hurt(&mut self, by: u16, weapon: u8) {
+        self.send_reliable(Message::Hurt { by, weapon });
     }
 
     /// The client's player threw or launched this in its game (or, with the detonator, set its charges off).
@@ -523,6 +555,21 @@ impl Client {
                 position,
                 velocity,
             }),
+            Message::VehicleHit {
+                vehicle_id,
+                player_id,
+                weapon,
+                part,
+                damage,
+                place,
+            } => self.player_events.push_back(PlayerEvent::VehicleHit {
+                vehicle_id,
+                player_id,
+                weapon,
+                part,
+                damage,
+                place,
+            }),
             Message::Blast {
                 player_id,
                 weapon,
@@ -545,6 +592,7 @@ impl Client {
             Message::State(_)
             | Message::Vehicles(_)
             | Message::VehicleRegister { .. }
+            | Message::Hurt { .. }
             | Message::Hit { .. } => {}
         }
     }

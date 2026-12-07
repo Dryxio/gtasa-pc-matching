@@ -265,6 +265,7 @@ const PLAYER_EVENT_HEALTH: i32 = 2;
 const PLAYER_EVENT_DEATH: i32 = 3;
 const PLAYER_EVENT_PROJECTILE: i32 = 4;
 const PLAYER_EVENT_BLAST: i32 = 5;
+const PLAYER_EVENT_VEHICLE_HIT: i32 = 6;
 
 /// `MpPlayerEvent` in mp_core.h
 #[repr(C)]
@@ -291,6 +292,11 @@ pub struct MpPlayerEvent {
     pub weapon_count: u16,
     pub weapons: [u8; MAX_LOADOUT],
     pub ammunition: [u16; MAX_LOADOUT],
+    /// VEHICLE_HIT: the vehicle, what the hit takes from it, and the part hit (position is the place, player_id
+    /// whose it is)
+    pub vehicle_id: u32,
+    pub damage: u16,
+    pub part: u8,
 }
 
 /// Writes the next thing the server decided about players' lives to `out` and returns 1, or returns 0 when there
@@ -323,6 +329,9 @@ pub unsafe extern "C" fn mp_core_client_poll_player_event(
         weapon_count: 0,
         weapons: [0; MAX_LOADOUT],
         ammunition: [0; MAX_LOADOUT],
+        vehicle_id: 0,
+        damage: 0,
+        part: 0,
     };
     match event {
         PlayerEvent::Spawn {
@@ -356,6 +365,22 @@ pub unsafe extern "C" fn mp_core_client_poll_player_event(
             written.weapon = weapon;
             written.position = position;
             written.velocity = velocity;
+        }
+        PlayerEvent::VehicleHit {
+            vehicle_id,
+            player_id,
+            weapon,
+            part,
+            damage,
+            place,
+        } => {
+            written.kind = PLAYER_EVENT_VEHICLE_HIT;
+            written.vehicle_id = vehicle_id;
+            written.player_id = player_id;
+            written.weapon = weapon;
+            written.part = part;
+            written.damage = damage;
+            written.position = place;
         }
         PlayerEvent::Blast {
             player_id,
@@ -399,9 +424,44 @@ pub unsafe extern "C" fn mp_core_client_poll_player_event(
 /// # Safety
 /// As `mp_core_client_free`.
 #[no_mangle]
-pub unsafe extern "C" fn mp_core_client_hit(client: *mut Client, target: u16, weapon: u8) {
+pub unsafe extern "C" fn mp_core_client_hit(
+    client: *mut Client,
+    target: u16,
+    weapon: u8,
+    part: u8,
+) {
     if let Some(client) = client.as_mut() {
-        client.hit(target, weapon);
+        client.hit(target, weapon, part);
+    }
+}
+
+/// Tells the server a bullet or a blast of the client's player hit a vehicle another game simulates.
+///
+/// # Safety
+/// As `mp_core_client_free`; `place` is null or points to three floats.
+#[no_mangle]
+pub unsafe extern "C" fn mp_core_client_vehicle_hit(
+    client: *mut Client,
+    vehicle_id: u32,
+    weapon: u8,
+    part: u8,
+    place: *const f32,
+) {
+    let (Some(client), false) = (client.as_mut(), place.is_null()) else {
+        return;
+    };
+    let place = std::slice::from_raw_parts(place, 3);
+    client.vehicle_hit(vehicle_id, weapon, part, [place[0], place[1], place[2]]);
+}
+
+/// Tells the server what is hurting the client's player in its own game (fire, gas) is the player `by`'s.
+///
+/// # Safety
+/// As `mp_core_client_free`.
+#[no_mangle]
+pub unsafe extern "C" fn mp_core_client_hurt(client: *mut Client, by: u16, weapon: u8) {
+    if let Some(client) = client.as_mut() {
+        client.hurt(by, weapon);
     }
 }
 

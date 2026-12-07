@@ -1756,10 +1756,22 @@ Bool8 CVehicle::CanVehicleBeDamaged(CEntity *pInflictor, eWeaponType WeaponUsed,
     return true;
 }
 
+#if defined(GTA_MP)
+// One game simulates a vehicle, and what a player's weapon does to it goes through the server to that game
+// (mp/client/src/game_bridge.cpp): says whether the damage was taken in and does nothing here
+bool MpGameVehicleDamageHook(CVehicle *pVehicle, CEntity *pInflictor, int nWeaponType, const CVector &vecPlace,
+                             int nTyrePiece, bool bTell);
+#endif
+
 void CVehicle::InflictDamage(CEntity *pInflictor, eWeaponType WeaponUsed, float damage, CVector Pos)
 {
     Bool8 bBeingShotAt = false;
     float OldHealth;
+
+#if defined(GTA_MP)
+    if (MpGameVehicleDamageHook(this, pInflictor, (int)WeaponUsed, Pos, 0, true))
+        return;
+#endif
 
     if (!CanVehicleBeDamaged(pInflictor, WeaponUsed, &bBeingShotAt))
         return;

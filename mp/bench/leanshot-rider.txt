@@ -1,0 +1,11 @@
+# The passenger of leanshot-shooter.txt: sits beside the driver of lean-driver.txt and, holding its aim, leans out
+# of its window without firing, while the third player shoots it. Then it leans back in.
+0.2  warp 1603 -2488 14.0 3.14
+18.0 passenger
+21.0 weapon 28
+22.0 mark lean out
+22.0 look 1601 -2500 14.2
+22.0 pad RightShoulder1 255
+32.0 mark lean in
+32.0 pad RightShoulder1 0
+42.0 quit

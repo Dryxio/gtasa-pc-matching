@@ -1,0 +1,20 @@
+# The shooter of carshot-driver.txt: 8 m from the car's side, fires an M4 at a tyre, then at the body until the car
+# blows up. The death of the player in it is this one's doing.
+0.2  warp 1600 -2486 13.6 3.14
+17.0 weapon 31
+18.0 mark tyre
+18.0 look 1601.0 -2493.1 13.72
+18.0 pad RightShoulder1 255
+19.5 pad ButtonCircle 255
+19.9 look 1601.2 -2493.1 13.72
+20.3 look 1601.4 -2493.1 13.72
+20.7 look 1601.6 -2493.1 13.72
+21.1 look 1601.8 -2493.1 13.72
+21.5 pad ButtonCircle 0
+22.0 mark body
+22.0 look 1600 -2494 14.3
+24.0 pad ButtonCircle 255
+34.0 pad ButtonCircle 0
+34.5 pad RightShoulder1 0
+34.5 look away
+60.0 quit

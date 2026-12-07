@@ -5905,8 +5905,14 @@ bool CTaskSimpleGangDriveBy::ProcessPed(CPed *pPed)
         MakeAbortable(pPed, ABORT_PRIORITY_URGENT, NULL);
         return true;
     }
+#if defined(GTA_MP)
+    // A player leaning out of its window is out of the car: a bullet finds it, as it does any other ped doing so
+    // (the flag is put down each frame by CPed::ProcessControl, so it holds only while the lean does)
+    pPed->m_nPedFlags.bTestForShotInVehicle = true;
+#else
     if (!pPed->IsPlayer())
         pPed->m_nPedFlags.bTestForShotInVehicle = true;
+#endif
     if (m_nRequiredAnimGroup == ANIM_STD_PED)
     {
         if (pPed->m_pMyVehicle->GetVehicleType() == VEHICLE_TYPE_QUADBIKE)

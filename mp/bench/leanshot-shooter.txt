@@ -1,0 +1,17 @@
+# Shooting a player that leans out of a car (run it with lean-driver.txt and leanshot-rider.txt, and
+#   --spawn "1600,-2494,13.6,4.71;1603,-2488,13.6,3.14;1601,-2500,13.6,0" --loadout "28:300,31:500"):
+# stands 6 m from the car on the passenger's side, and fires an M4 at the passenger's head once it leans out.
+0.5  warp 1601 -2500 13.6 0
+21.0 weapon 31
+22.5 look head
+22.5 pad RightShoulder1 255
+24.5 mark fire
+24.5 pad ButtonCircle 255
+27.5 pad ButtonCircle 0
+# the passenger is back in its seat, behind the car's body: the same aim finds the car, or its head through the glass
+34.0 mark fire at the seat
+34.0 pad ButtonCircle 255
+36.0 pad ButtonCircle 0
+36.5 pad RightShoulder1 0
+36.5 look away
+40.0 quit

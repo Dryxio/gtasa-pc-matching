@@ -60,7 +60,8 @@ A hit is believed when the shooter is alive and in the world, holds the weapon i
 weapon is one the server knows (a gun, fists or a blade, an explosive), the target is alive, the two are within
 the weapon's range plus a slack as the server has them now (20 m for a bullet or a blast, 4 m for a blow), the
 weapon can have hit that fast (each has its own rate, with two seconds' worth in hand for a bad network) and it
-has ammunition left (counted from hits and throws); the damage is the server's table, not the claim's, and
+has ammunition left (counted from hits and throws); the damage is the server's table, not the claim's (twice
+for a bullet the claim puts in the head, which the server can't check without the map and the bones), and
 armour, which is the server's as health is, takes it first. A dead player's states and hits count for nothing
 until the server has put it back and it says it is there (within 8 m of the place).
 
@@ -70,10 +71,20 @@ only for a while after its player threw something (15 s; for satchel charges, af
 counts if what it threw killed it meanwhile. A detonator with no charge laid does nothing. Where a grenade went
 off is its thrower's game's to say (the others set theirs off there), within that window and the weapon's range
 of its player. From a vehicle's seat only the guns that can be fired from one hit (pistols and submachine guns).
+Where anything else went off is told the same way, and a blast's damage is measured by the server from those
+places (the last 3 s): 250 at its foot, less further, nothing past its radius, and nothing at all with no place
+told. A hit on a vehicle is checked as a hit on a player is (the weapon, its rate and ammunition, the range to
+the vehicle, the place within 12 m of it), its damage is the server's, and it is passed to the one game that
+simulates the vehicle; a vehicle's health is still that game's to say.
 
-Left to each player's own game, so trusted from the victim and credited to nobody: fire, gas and paint, falls,
-crashes, drowning. Not checked yet: where the target was when the shot was fired (the second of history), where
-a blast was, the direction the shooter faced, and anything in between.
+A death in a player's own game is credited by the server: to the player whose fire, gas or spray the victim's
+game said was hurting it in the last 10 s, if that player was given such a weapon and is within sight; or to the
+player whose bullet or blast last hit the vehicle the victim sits in. The victim can so choose among the players
+that could have burnt it, and no more.
+
+Left to each player's own game, so trusted from the victim: fire, gas and paint, falls, crashes, drowning. Not
+checked yet: where the target was when the shot was fired (the second of history), that a blast was where the
+thing thrown could have got to, the direction the shooter faced, and anything in between.
 
 A refused message costs the sender: violations are counted, logged with their evidence, and passed to the gamemode
 and to the server's own limits (correct, warn, kick).

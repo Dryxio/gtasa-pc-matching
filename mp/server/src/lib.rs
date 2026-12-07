@@ -67,6 +67,11 @@ pub struct Config {
     pub max_hits_per_second: u32,
     /// how much further than its gun's range a shooter may be from what it hit: the two have moved since
     pub hit_slack: f32,
+    /// what a bullet in the head takes, as a multiple of the weapon's damage
+    pub head_damage: f32,
+    /// how long after a player was last hurt by another's fire or gas, or its vehicle hit, its death is that
+    /// player's doing
+    pub credit_time: Duration,
     /// the guns a player can fire from a vehicle's seat
     pub seat_weapons: Vec<u8>,
     /// the same for fists and blades, whose reach is an arm's
@@ -104,6 +109,8 @@ impl Default for Config {
             armour: 0,
             max_hits_per_second: 150,
             hit_slack: 20.0,
+            head_damage: 2.0,
+            credit_time: Duration::from_secs(10),
             // pistols and submachine guns: held in one hand
             seat_weapons: vec![22, 23, 24, 28, 29, 32],
             melee_slack: 4.0,
@@ -207,8 +214,8 @@ fn weapon(weapon: u8) -> Option<Weapon> {
         10..=13 => melee(6, 4.0),          // the toys
         14 => melee(5, 4.0),               // flowers
         15 => melee(8, 4.0),               // cane
-        16 => blast(80, 80.0),             // grenade
-        18 => blast(25, 80.0), // molotov: its blast; the fire is each player's game's to say
+        16 => blast(250, 80.0), // grenade: what the game takes at its foot, and less further (blast_strength)
+        18 => blast(25, 80.0),  // molotov: its blast; the fire is each player's game's to say
         22 => bullet(25, 35.0, 6.0, 1), // pistol
         23 => bullet(40, 35.0, 5.0, 1), // silenced pistol
         24 => bullet(70, 35.0, 4.0, 1), // desert eagle
@@ -222,9 +229,9 @@ fn weapon(weapon: u8) -> Option<Weapon> {
         32 => bullet(20, 35.0, 40.0, 1), // tec-9
         33 => bullet(75, 100.0, 3.0, 1), // rifle
         34 => bullet(125, 300.0, 3.0, 1), // sniper rifle
-        35 | 36 => blast(100, 300.0), // rockets
+        35 | 36 => blast(250, 300.0), // rockets
         38 => bullet(140, 75.0, 100.0, 1), // minigun
-        39 => blast(80, 300.0), // satchel charge
+        39 => blast(250, 300.0), // satchel charge
         _ => return None,
     })
 }
@@ -276,6 +283,8 @@ pub struct Stats {
     /// hits from too far, on a player already dead, faster than the weapon makes them or past its ammunition:
     /// honest games report those too, as what they show is late
     pub hits_refused: u64,
+    /// bullets and blasts on vehicles, passed on to the games that simulate them
+    pub vehicle_hits: u64,
     pub deaths: u64,
     pub spawns: u64,
     pub vehicles_registered: u64,
@@ -366,6 +375,10 @@ struct Player {
     blast_until: Option<Instant>,
     /// the satchel charges it has laid and not set off
     charges: u32,
+    /// where what it threw lately went off, and when: its game says, and what a blast takes depends on how far
+    blasts: Vec<([f32; 3], Instant)>,
+    /// the player whose fire or gas last hurt it in its own game, the weapon, and when
+    hurt_by: Option<(u16, u8, Instant)>,
 }
 
 impl Player {
@@ -412,6 +425,8 @@ struct Vehicle {
     when: Instant,
     /// the tick its state last changed
     changed: u64,
+    /// the player whose bullet or blast last hit it, and when: if it blows up, who did it
+    last_hit: Option<(u16, Instant)>,
     /// the player in each seat, 0 for none
     seats: [u16; MAX_SEATS as usize],
 }
@@ -611,6 +626,50 @@ fn spawn(config: &Config, player: &mut Player, at: Option<([f32; 3], f32)>, turn
         armour: player.armour,
         weapons: config.loadout.clone(),
     });
+}
+
+/// How long the place where something went off is good for: its blast's hits come right after.
+const BLAST_FRESH: Duration = Duration::from_secs(3);
+/// How far from a vehicle's middle a hit on it can be.
+const VEHICLE_REACH: f32 = 12.0;
+/// What a blast up close takes from a vehicle, as the game's does (a new one has 1000).
+const VEHICLE_BLAST_DAMAGE: f32 = 1100.0;
+/// The weapon a death in a vehicle that blew up is told as, the game's number for it.
+const VEHICLE_EXPLOSION: u8 = 51;
+
+/// How far a thrown or launched weapon's blast reaches, as the game has it.
+fn blast_radius(weapon: u8) -> f32 {
+    match weapon {
+        18 => 6.0,
+        35 | 36 => 10.0,
+        _ => 9.0,
+    }
+}
+
+/// The weapons whose harm lingers and is each player's own game's to take: tear gas, a molotov's fire, the
+/// flamethrower, the spray can, the extinguisher.
+fn is_lingering(weapon: u8) -> bool {
+    matches!(weapon, 17 | 18 | 37 | 41 | 42)
+}
+
+/// How much of a blast reaches `at`, 0 to 1, from the nearest of the places where the thrower's things went off
+/// lately: all of it within half the radius, then less, to nothing at the radius (CWorld::
+/// TriggerExplosionSectorList). `size` is how far `at`'s edge is from its middle.
+fn blast_strength(
+    blasts: &[([f32; 3], Instant)],
+    radius: f32,
+    at: &[f32; 3],
+    size: f32,
+    now: Instant,
+) -> f32 {
+    blasts
+        .iter()
+        .filter(|(_, when)| now.duration_since(*when) < BLAST_FRESH)
+        .map(|(place, _)| {
+            let away = (distance(place, at) - size).max(0.0);
+            (2.0 * (radius - away) / radius).clamp(0.0, 1.0)
+        })
+        .fold(0.0, f32::max)
 }
 
 fn distance(a: &[f32; 3], b: &[f32; 3]) -> f32 {
@@ -868,6 +927,8 @@ impl Server {
                 fire_at: now,
                 blast_until: None,
                 charges: 0,
+                blasts: Vec::new(),
+                hurt_by: None,
             },
         );
         self.by_key.insert(connect.client_public, connection_id);
@@ -924,7 +985,9 @@ impl Server {
             player.hits_this_second = 0;
             player.projectiles_this_second = 0;
         }
-        let mut hits: Vec<(u16, u16, u8)> = Vec::new();
+        let mut hits: Vec<(u16, u16, u8, u8)> = Vec::new();
+        let mut vehicle_hits: Vec<(u16, u32, u8, u8, [f32; 3])> = Vec::new();
+        let mut hurts: Vec<(u16, u16, u8)> = Vec::new();
         let mut thrown: Vec<Message> = Vec::new();
         let mut died = false;
         // when the client sent this, on the server's clock: its samples are of then, not of when they arrive, so
@@ -1128,6 +1191,7 @@ impl Server {
                                     stamped_by: player.id,
                                     when: now,
                                     changed: tick,
+                                    last_hit: None,
                                     seats: [0; MAX_SEATS as usize],
                                 },
                             );
@@ -1158,7 +1222,50 @@ impl Server {
                     }
                     None
                 }
-                Message::Hit { target, weapon } => {
+                Message::Hurt { by, weapon } => {
+                    player.hits_this_second += 1;
+                    if player.hits_this_second > self.config.max_hits_per_second {
+                        Some(Violation::TooManyMessages)
+                    } else {
+                        hurts.push((player.id, by, weapon));
+                        None
+                    }
+                }
+                Message::VehicleHit {
+                    vehicle_id,
+                    weapon,
+                    part,
+                    place,
+                    ..
+                } => {
+                    player.hits_this_second += 1;
+                    let known = self::weapon(weapon).map(|weapon| weapon.kind);
+                    let holds = match known {
+                        Some(Kind::Blast) => player.weapons.contains(&weapon),
+                        Some(Kind::Bullet) => player
+                            .sample
+                            .map_or(false, |(state, _, _)| state.weapon == weapon),
+                        _ => false,
+                    };
+                    if player.hits_this_second > self.config.max_hits_per_second {
+                        Some(Violation::TooManyMessages)
+                    } else if !holds || !place.iter().all(|v| v.is_finite()) {
+                        Some(Violation::BadHit)
+                    } else if player.awaiting.is_some()
+                        || (!player.alive && known != Some(Kind::Blast))
+                    {
+                        self.stats.hits_refused += 1;
+                        None
+                    } else {
+                        vehicle_hits.push((player.id, vehicle_id, weapon, part, place));
+                        None
+                    }
+                }
+                Message::Hit {
+                    target,
+                    weapon,
+                    part,
+                } => {
                     player.hits_this_second += 1;
                     let known = self::weapon(weapon);
                     // what it threw hurts after it has something else in its hands; the rest, while it holds it
@@ -1181,7 +1288,7 @@ impl Server {
                         self.stats.hits_refused += 1;
                         None
                     } else {
-                        hits.push((player.id, target, weapon));
+                        hits.push((player.id, target, weapon, part));
                         None
                     }
                 }
@@ -1255,7 +1362,11 @@ impl Server {
                             distance(&state.position, &position) <= reach
                         });
                         let thrown_lately = player.blast_until.map_or(false, |until| now <= until);
-                        if near && thrown_lately && weapon != SATCHEL {
+                        if near && thrown_lately {
+                            player
+                                .blasts
+                                .retain(|(_, when)| now.duration_since(*when) < BLAST_FRESH);
+                            player.blasts.push((position, now));
                             thrown.push(Message::Blast {
                                 player_id: player.id,
                                 weapon,
@@ -1281,8 +1392,12 @@ impl Server {
             }
         }
         let thrower = player.id;
+        for (victim, by, weapon) in hurts {
+            self.hurt(victim, by, weapon, now);
+        }
         if died {
-            self.kill(thrower, 0, 0, now);
+            let (killer, weapon) = self.credit(thrower, now);
+            self.kill(thrower, killer, weapon, now);
         }
         // what it threw is shown by the games near enough to see it
         let range = self.config.vehicle_range;
@@ -1300,8 +1415,11 @@ impl Server {
                 }
             }
         }
-        for (shooter, target, weapon) in hits {
-            self.hit(shooter, target, weapon, now);
+        for (shooter, target, weapon, part) in hits {
+            self.hit(shooter, target, weapon, part, now);
+        }
+        for (shooter, vehicle_id, weapon, part, place) in vehicle_hits {
+            self.vehicle_hit(shooter, vehicle_id, weapon, part, place, now);
         }
         self.flush_outbox();
     }
@@ -1316,7 +1434,124 @@ impl Server {
     /// its armour first, if the weapon can have made that hit (its ammunition, how fast it hits, a blast only
     /// after something was thrown), the two are within its range of each other as the server has them, and the
     /// target is alive.
-    fn hit(&mut self, shooter: u16, target: u16, weapon: u8, now: Instant) {
+    /// A bullet or a blast of `shooter`'s on a vehicle: checked as one on a player is, and passed on to the game
+    /// that simulates the vehicle, which takes it.
+    fn vehicle_hit(
+        &mut self,
+        shooter: u16,
+        vehicle_id: u32,
+        weapon: u8,
+        part: u8,
+        place: [f32; 3],
+        now: Instant,
+    ) {
+        let Some(known) = self::weapon(weapon) else {
+            return;
+        };
+        let seat_weapons = self.config.seat_weapons.clone();
+        let from = self.player_by_id(shooter).and_then(|player| {
+            let blast = known.kind == Kind::Blast;
+            // a blast takes no ammunition and no time of its own: the throw did
+            let can = if blast {
+                player.blast_until.map_or(false, |until| now <= until)
+            } else {
+                player.take_fire(known.rate, now)
+                    && (known.hits_a_round == 0 || player.take_ammunition(weapon))
+            };
+            let state = player.sample.map(|(state, _, _)| state)?;
+            let seated = state.flags & state_flags::VEHICLE != 0;
+            let fits = !seated || blast || seat_weapons.contains(&weapon);
+            (can && fits).then(|| (state.position, player.blasts.clone()))
+        });
+        let reach = known.range + self.config.hit_slack;
+        let found = self.vehicles.get_mut(&vehicle_id).and_then(|vehicle| {
+            let (from, blasts) = from?;
+            let at = vehicle.state.position;
+            let near = distance(&from, &at) <= reach && distance(&place, &at) <= VEHICLE_REACH;
+            // a blast takes what the game's takes from a vehicle: all of it up close
+            let damage = match known.kind {
+                Kind::Bullet => known.damage as f32,
+                Kind::Blast => {
+                    blast_strength(&blasts, blast_radius(weapon), &at, VEHICLE_REACH / 4.0, now)
+                        * VEHICLE_BLAST_DAMAGE
+                }
+                Kind::Melee => 0.0,
+            };
+            (near && damage >= 1.0 && vehicle.owner != 0 && vehicle.owner != shooter).then(|| {
+                vehicle.last_hit = Some((shooter, now));
+                (vehicle.owner, damage as u16)
+            })
+        });
+        let Some((owner, damage)) = found else {
+            self.stats.hits_refused += 1;
+            return;
+        };
+        if let Some(owner) = self.player_by_id(owner) {
+            owner.connection.queue_reliable(&Message::VehicleHit {
+                vehicle_id,
+                player_id: shooter,
+                weapon,
+                part,
+                damage,
+                place,
+            });
+        }
+        self.stats.vehicle_hits += 1;
+    }
+
+    /// Who a player's death in its own game is the doing of: the player whose fire or gas was hurting it, or
+    /// whose bullet or blast last hit the vehicle it sits in; and the weapon. (0, 0) for nobody.
+    fn credit(&mut self, player_id: u16, now: Instant) -> (u16, u8) {
+        let time = self.config.credit_time;
+        let Some(player) = self.player_by_id(player_id) else {
+            return (0, 0);
+        };
+        if let Some((by, weapon, when)) = player.hurt_by {
+            if now.duration_since(when) <= time {
+                return (by, weapon);
+            }
+        }
+        let seat = player.sample.and_then(|(state, _, _)| {
+            (state.flags & state_flags::VEHICLE != 0).then_some(state.vehicle_id)
+        });
+        let hit = seat
+            .and_then(|vehicle_id| self.vehicles.get(&vehicle_id))
+            .and_then(|vehicle| vehicle.last_hit);
+        match hit {
+            Some((by, when)) if by != player_id && now.duration_since(when) <= time => {
+                (by, VEHICLE_EXPLOSION)
+            }
+            _ => (0, 0),
+        }
+    }
+
+    /// What is hurting `victim` in its own game is `by`'s, it says: believed if that player is near and was given
+    /// such a weapon.
+    fn hurt(&mut self, victim: u16, by: u16, weapon: u8, now: Instant) {
+        let range = self.config.vehicle_range;
+        // the game names all fire as the flamethrower's: a molotov's is told so too
+        let mut weapon = weapon;
+        let from = self.player_by_id(by).and_then(|player| {
+            if weapon == 37 && !player.weapons.contains(&37) {
+                weapon = 18;
+            }
+            let has = player.weapons.contains(&weapon) && is_lingering(weapon);
+            let state = player.sample.map(|(state, _, _)| state)?;
+            (has && by != victim).then_some(state.position)
+        });
+        let Some(player) = self.player_by_id(victim) else {
+            return;
+        };
+        let near = match (from, player.sample) {
+            (Some(from), Some((state, _, _))) => distance(&from, &state.position) <= range,
+            _ => false,
+        };
+        if near && player.alive {
+            player.hurt_by = Some((by, weapon, now));
+        }
+    }
+
+    fn hit(&mut self, shooter: u16, target: u16, weapon: u8, part: u8, now: Instant) {
         let Some(known) = self::weapon(weapon) else {
             return;
         };
@@ -1334,8 +1569,13 @@ impl Server {
             // from a seat, with the guns that can be fired from one
             let seated = state.flags & state_flags::VEHICLE != 0;
             let fits = !seated || known.kind != Kind::Bullet || seat_weapons.contains(&weapon);
-            (can && fits).then_some(state.position)
+            (can && fits).then(|| (state.position, player.blasts.clone()))
         });
+        let (from, blasts) = match from {
+            Some((from, blasts)) => (Some(from), blasts),
+            None => (None, Vec::new()),
+        };
+        let head = self.config.head_damage;
         let reach = known.range + slack;
         let Some(victim) = self.player_by_id(target) else {
             self.stats.hits_refused += 1;
@@ -1349,9 +1589,22 @@ impl Server {
             self.stats.hits_refused += 1;
             return;
         }
-        let absorbed = victim.armour.min(known.damage);
+        // a bullet in the head takes more; a blast takes less the further it was, as the game's does
+        let scale = match known.kind {
+            Kind::Bullet if part == sao_core::proto::PART_HEAD => head,
+            Kind::Blast => victim.sample.map_or(0.0, |(state, _, _)| {
+                blast_strength(&blasts, blast_radius(weapon), &state.position, 0.0, now)
+            }),
+            _ => 1.0,
+        };
+        let damage = (known.damage as f32 * scale).round().clamp(0.0, 255.0) as u8;
+        if damage == 0 {
+            self.stats.hits_refused += 1;
+            return;
+        }
+        let absorbed = victim.armour.min(damage);
         victim.armour -= absorbed;
-        victim.health = victim.health.saturating_sub(known.damage - absorbed);
+        victim.health = victim.health.saturating_sub(damage - absorbed);
         let (health, armour) = (victim.health, victim.armour);
         victim.connection.queue_reliable(&Message::Health {
             health,

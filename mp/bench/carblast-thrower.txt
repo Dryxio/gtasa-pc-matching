@@ -1,0 +1,12 @@
+# The thrower of carblast-driver.txt: 18 m from the car, throws grenades at it until it blows up. The car takes the
+# blast in the game that simulates it, by how far the grenade was; the death of the player in it is this one's doing.
+0.5  warp 1600 -2494 13.6 4.71
+17.0 weapon 16
+18.0 mark grenade
+18.0 pad ButtonCircle 255
+18.4 pad ButtonCircle 0
+24.0 pad ButtonCircle 255
+24.4 pad ButtonCircle 0
+30.0 pad ButtonCircle 255
+30.4 pad ButtonCircle 0
+50.0 quit

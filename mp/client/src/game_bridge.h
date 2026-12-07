@@ -59,7 +59,17 @@ int MpGameRemotePlace(int handle, float *position);
 void MpGameSetOnline(int connected);
 // The next hit of the local player's on a remote player in this game (a bullet, a blow, a blast): its handle and
 // the weapon, and 1; or 0 when there is none left.
-int MpGameTakeHit(int *handle, uint8_t *weapon);
+// and the piece of it the game says was hit (9 is the head).
+int MpGameTakeHit(int *handle, uint8_t *weapon, uint8_t *part);
+// The next hit of the local player's on a vehicle another game simulates (a bullet, a blast): the vehicle's handle,
+// the weapon, the part (0 the body, 1 to 4 a tyre), where the bullet hit or the blast went off, and 1; or 0.
+int MpGameTakeVehicleHit(int *handle, uint8_t *weapon, uint8_t *part, float *place);
+// The next remote player whose fire, gas or spray hurt the local player in this game: its handle, the weapon the
+// game names it by, and 1; or 0.
+int MpGameTakeHurt(int *handle, uint8_t *weapon);
+// The server says a player's weapon hit a vehicle this game simulates: it's damaged here as the game does it (the
+// body, the petrol cap, a tyre), by that player if it's shown (shooter is its handle, or -1).
+void MpGameVehicleHit(int handle, int shooter, uint8_t weapon, uint8_t part, uint16_t damage, const float *place);
 // The next thing the local player threw or launched in this game: the weapon, where it started and how it moves
 // (a second's), and 1; or 0 when there is none left. With the detonator as weapon, it set its charges off.
 int MpGameTakeProjectile(uint8_t *weapon, float *position, float *velocity);

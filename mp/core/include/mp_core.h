@@ -126,6 +126,8 @@ enum {
     // weapon, its charges go off
     MP_PLAYER_PROJECTILE = 4,
     MP_PLAYER_BLAST = 5,   // what player_id threw (weapon) went off at position, in its game
+    // player_id's bullet or blast (weapon) hit a vehicle this game simulates, at position, on part: it takes damage
+    MP_PLAYER_VEHICLE_HIT = 6,
 };
 
 typedef struct MpPlayerEvent {
@@ -142,6 +144,10 @@ typedef struct MpPlayerEvent {
     uint16_t weapon_count;
     uint8_t weapons[MP_MAX_LOADOUT];      // the game's numbers
     uint16_t ammunition[MP_MAX_LOADOUT];
+    // with MP_PLAYER_VEHICLE_HIT: the vehicle, what the hit takes from it, and the part hit
+    uint32_t vehicle_id;
+    uint16_t damage;
+    uint8_t part;
 } MpPlayerEvent;
 
 // A client for the server at "host:port", or NULL if no socket could be opened. Nothing is sent until the first
@@ -181,7 +187,13 @@ size_t mp_core_client_vehicles(const MpCoreClient *client, MpRemoteVehicle *out,
 int32_t mp_core_client_poll_player_event(MpCoreClient *client, MpPlayerEvent *out);
 // Tells the server a bullet of this game's player hit the player target in this game. What that does is the
 // server's to decide.
-void mp_core_client_hit(MpCoreClient *client, uint16_t target, uint8_t weapon);
+void mp_core_client_hit(MpCoreClient *client, uint16_t target, uint8_t weapon, uint8_t part);
+// A bullet or a blast of this game's player hit a vehicle another game simulates, at place, on part (the game's
+// number for a vehicle's part: a wheel bursts). The server decides what it takes and tells the vehicle's game.
+void mp_core_client_vehicle_hit(MpCoreClient *client, uint32_t vehicle_id, uint8_t weapon, uint8_t part,
+                                const float *place);
+// What is hurting this game's player in its own game (fire, gas) is the player by's, with that weapon.
+void mp_core_client_hurt(MpCoreClient *client, uint16_t by, uint8_t weapon);
 // This game's player threw or launched this (a grenade, a rocket…): where it starts and how it moves, a second's.
 // With the detonator as weapon, its charges go off. The server passes it on to the games nearby.
 void mp_core_client_projectile(MpCoreClient *client, uint8_t weapon, const float *position, const float *velocity);

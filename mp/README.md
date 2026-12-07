@@ -45,15 +45,20 @@ This folder is not part of the upstream project (Almamu/gtasa-pc-matching). It l
 | `port/linux/platform/osw_linux.cpp` | `main`, before `CGame::Shutdown()` | `MpClientStop()` |
 | `src/Game/Core/Pad.cpp` | `CPad::UpdatePads`, after the pads' update | `MpGamePadHook()`: a test script's hold on the local pad |
 | `port/linux/platform/window_sdl2.cpp`, `platform.h` | beside `PortTakeScreenshotRequest` | `PortRequestScreenshot()`: a test script's `shot` |
-| `src/Game/Weapons/Weapon.cpp` | the top of `CWeapon::GenerateDamageEvent` | `MpGameDamageHook()`: a bullet or a blow on a remote player, or a remote player's, does nothing here; the local player's is told to the server |
+| `src/Game/Weapons/Weapon.cpp` | the top of `CWeapon::GenerateDamageEvent` | `MpGameDamageHook()`: a bullet or a blow on a remote player, or a remote player's, does nothing here; the local player's is told to the server, with the piece of the body it hit; a remote player's gas or spray on the local player is told as its doing |
+| `src/Game/Vehicles/Vehicle.cpp` | the top of `CVehicle::InflictDamage` | `MpGameVehicleDamageHook()`: a vehicle is damaged by the game that simulates it; the local player's bullet on another game's is told to the server, and a remote player's shown bullet does nothing to this game's |
+| `src/Game/Weapons/Weapon.cpp` | `CWeapon::FireInstantHit` and `CWeapon::DoBulletImpact`, where a bullet bursts a tyre | the same hook, with the wheel |
+| `src/Game/Weapons/Explosion.cpp` | the top of `CExplosion::AddExplosion` | `MpGameExplosionAdded()`: where the local player's grenade, charge, rocket or molotov went off is told to the server |
+| `src/Game/Task/TaskBasic.cpp` | `CTaskComplexOnFire::ComputeFireDamage` | `MpGameFireHook()`: the local player burns in its own game, and the server is told whose fire it is |
+| `src/Game/Task/TaskAttack.cpp` | `CTaskSimpleGangDriveBy::ProcessPed` | a player leaning out of a window can be shot (`bTestForShotInVehicle`), as the game's other peds are; the game leaves its player out |
 | `src/Game/Task/TaskPlayer.cpp` | `ProcessPlayerWeapon`, before the fight's command is given | `MpGameFightHook()`: the command is kept for the other games; no kill by stealth on a player |
 | `src/Game/Weapons/ProjectileInfo.cpp` | `CProjectileInfo::AddProjectile`, before the projectile is made | `MpGameProjectileHook()`: the local player's is told to the server, a remote player's is made as its game said |
-| `src/Game/Weapons/ProjectileInfo.cpp` | `CProjectileInfo::Update`, where a thrown thing's time is up | `MpGameFuseHook()`: a remote player's grenade waits to be told where it went off in its own game; the local player's place is told to the server |
+| `src/Game/Weapons/ProjectileInfo.cpp` | `CProjectileInfo::Update`, where a thrown thing's time is up | `MpGameFuseHook()`: a remote player's grenade waits to be told where it went off in its own game |
 | `src/Game/Weapons/Weapon.cpp` | `CVehicle::DoDriveByShootings`, once it knows the side looked to and whether it fires | `MpGameDriveByHook()`: a remote driver's are its own game's, not this game's camera's; the local player's are kept for the others |
 | `src/Game/Task/TaskCar.cpp` | `CTaskSimpleCarDrive::ProcessPed`, a passenger's part | `MpGameLeanStarts()`: a passenger that aims starts the game's leaning-out task |
 | `src/Game/Task/TaskAttack.cpp` | `CTaskSimpleGangDriveBy`: `ProcessPed`, `PlayerTarget`, `FireGun`, `AimGun` | `MpGameLeanAim()`, `MpGameLeanEnds()`: a remote player aims at the place its own game says, not by this game's camera; a player leans back in when it stops aiming; a seated player's gun is brought out |
 | `src/Game/Core/World.cpp` | `CWorld::UseDetonator` | `MpGameDetonatorHook()`: a detonator sets off its owner's charges only, and the others are told |
-| `src/Game/Core/World.cpp` | `CWorld::TriggerExplosionSectorList` | `MpGameExplosionHook()`, `MpGameExplosionSpares()`: the local player's blast on a remote player is told to the server; a remote player's throws the local player without hurting it here |
+| `src/Game/Core/World.cpp` | `CWorld::TriggerExplosionSectorList` | `MpGameExplosionHook()`, `MpGameExplosionVehicleHook()`, `MpGameExplosionSpares()`: the local player's blast on a remote player, or on a vehicle another game simulates, is told to the server; a remote player's throws the local player without hurting it here |
 | `src/Game/Control/gamelogic.cpp` | `CGameLogic::Update`, `GAMESTATE_DEATH` | `MpGameRespawnHook()`: on a server the dead player waits for the server's word and comes back where it says, with no hospital fee, no weapons taken and the clock left alone |
 
 In the engine, for remote players that are players of the game (docs/architecture.md, decision 5):
@@ -135,7 +140,8 @@ prints each vehicle's health and parts as the game that has it and the games tha
 (`--spawn "1600,-2494,13.6,4.71;1612,-2494,13.6,1.57;1606,-2486,13.6,3.14" --loadout "24:500,31:500"`); for a
 game with weapons the bench also prints its bullets that hit, the times it was hurt, the deaths it was told of and
 its health as the server had it. A script holds a weapon with `weapon <n>`, points its camera with `look player`
-(at the nearest other player), `look <x> <y> <z>` or `look away`, and hurts itself with `hurt <n>`.
+(at the nearest other player; `look head` at its head, wherever that is), `look <x> <y> <z>` or `look away`, and
+hurts itself with `hurt <n>`.
 
 ## Status
 
@@ -188,7 +194,15 @@ Phase 2, first step. What works:
   submachine gun and aims where it likes, over the roof for the other side: the game's own task for it
   (`CTaskSimpleGangDriveBy`, which the game keeps for its two-player mode), on a car, a motorbike or a quad. The
   other games play the same task on the remote passenger, aimed at the place its game says. The server lets only
-  those guns hit from a seat.
+  those guns hit from a seat. A player leaning out can be shot, which the game spares its own player.
+- **Where a hit lands and whose it is.** A hit says the piece of the body the game found, and the head takes
+  twice as much (`Config::head_damage`). A blast takes what the game's takes: 250 at its foot and less further,
+  by the game's own measure (all of it up to half its radius, nothing at its edge), from the place the thrower's
+  game says it went off, which is told for every explosive. A bullet or a blast on a vehicle another game
+  simulates is claimed to the server, which passes it to that game: it damages the vehicle with the game's own
+  code (the body, the petrol cap, a tyre), and the others see it with the vehicle's next samples. When a player
+  dies in its own game, the server credits whoever's fire or gas was hurting it (told by the victim's game,
+  believed if that player holds such a weapon nearby), or whoever last hit the vehicle it sat in (10 s).
 
 Measured on one Mac over the loopback, bots and server together (2026-12-06): 1000 bots, 9.8 ms mean tick of the
 33 ms a tick has, 18 kB/s sent to each. Not measured: a real network, several machines, 1000 bots with delay and loss.
@@ -208,9 +222,14 @@ Measured the same way with the bench (2026-12-07), headless:
 | `passenger-*` | a driver and a passenger, 140 m down the runway | 5 cm mean seen from the passenger's game |
 | `fight-*` | 12 m apart: one aims, sidesteps and kills the other with an M4 (4 bullets), who comes back and kills it with a Desert Eagle (2) | 4 cm; each death and return told to both games, also at 120 ms, 30 ms, 5% |
 | `melee-*` | an arm's length apart: four punches (5 each), then a katana (35 each) until the other is dead | every blow claimed and counted, also at 120 ms, 30 ms, 3% |
-| `blast-*` | two grenades from 18 m, then a rocket and a sniper's shot through the scope from 12 m | each thing thrown seen by the other game, each grenade going off at the same place in both; 80 a grenade, dead by the second, by the rocket, by the shot |
-| `satchel-*` | two satchel charges at the other's feet, set off from 25 m | the charges and the detonator seen by the other game; 80 taken |
+| `blast-*` | two grenades from 18 m, then a rocket and a sniper's shot through the scope from 12 m | each thing thrown seen by the other game, each grenade going off at the same place in both; dead by the first grenade, by the rocket, by the shot |
+| `satchel-*` | two satchel charges at the other's feet, set off from 25 m | the charges and the detonator seen by the other game |
 | `driveby-*` | a driver fires a submachine gun out of its left window at a player 6 m away | the other game sees it fire; 20 a bullet, dead in 5 |
+| `head-*` | a pistol from 12 m: twice at the body, then at the head | 25, 25, then 50 |
+| `carshot-*` | an M4 on a car another player sits in, from 8 m, until it blows up | 30 to 45 bullets passed to the game that simulates the car, 30 each; the car burns and blows up in both games; the death in it is the shooter's (weapon 51) |
+| `carblast-*` | grenades from 18 m on a car another player sits in | two blasts passed to the game that simulates the car, which is wrecked; the death in it is the thrower's (weapon 51) |
+| `fire-*` | a flamethrower on a player 5 m away | it burns in its own game; its death is the other's (weapon 37) |
+| `leanshot-*` (with `lean-driver`) | a passenger leans out of its window; a third player fires an M4 at its head from 6 m | 60 a bullet, dead in 2 |
 | `lean-*` | a passenger leans out of its window and fires a submachine gun at a third player 6 m away, then over the roof | the driver's game and the target's see it; dead in 5 bullets, also at 120 ms, 30 ms, 3% |
 
 With a bad network (2026-12-07), a car another game drives to 180 km/h (`driving-*`), as the watcher's game
@@ -247,8 +266,10 @@ Known gaps, next:
 - **Only what was tried is known to work**: run, sprint, duck, run back, and driving a car. The jump is 40 cm off
   on average; the climb, the fall and swimming haven't been looked at.
 - **What a vehicle is, beyond where it is and its damage, isn't sent**: colour, lights on or off, horn, siren,
-  doors open, the engine running. A vehicle another game simulates can't be damaged here: not by this game's
-  bullets, nor by its player's car running into it (only the other game's side of the crash counts). An
+  doors open, the engine running. A vehicle another game simulates isn't damaged by this player's car running
+  into it (only the other game's side of the crash counts), nor by its fire, and a blast doesn't push it; a
+  vehicle no game simulates (its owner gone) takes nothing. A shot at a tyre wasn't seen to burst one in a run
+  (the bench's aim never found the wheel): the path is written, not proven. An
   aeroplane's parts are sent and not shown; the parts that fly off a car fall where each game throws them.
   Trains and trailers aren't the world's. Loading a
   vehicle's model the first time stops the game for a moment.
@@ -270,15 +291,16 @@ Known gaps, next:
   van (the game's own rule, `CVehicle::CanPedLeanOut`), a driver doesn't lean out (it fires to its sides), and
   the guns fired from a seat are a list in the server's code and the game's, not yet the gamemode's. Fire, gas
   and paint (the flamethrower, a molotov's fire, tear gas, the spray can) are shown, and what they do to a
-  player is that player's own game saying its health dropped, as for a fall: nobody is credited with the kill,
-  and a cheat doesn't burn. A blast always takes the same (80 for a grenade), however near it was. A player
+  player is that player's own game saying its health dropped, as for a fall: the kill is credited, but a cheat
+  doesn't burn. Only the flamethrower's credit was run; a molotov's, the gas's and the spray's go the same way
+  and weren't. Two charges set off together count as one blast, the nearest. A player sat in a vehicle takes
+  nothing from a blast until the vehicle blows up, as in the game, and is shot only in the head. A player
   thrown down or hit isn't seen falling or flinching by the others, no kill by stealth between players, and the
   throw itself isn't animated on a remote player (what it threw appears from its hand). A heat-seeking rocket
   flies straight in the other games. A pistol-whip counts as that gun's bullet. Ammunition is counted from hits
-  and throws, not from shots that missed. The server has no map, so a hit through a wall counts. Bullets don't
-  damage a vehicle another game simulates. What a weapon takes is a table in the server's code
-  (mp/server/src/lib.rs, `weapon`), the same wherever it lands: a gamemode will set it, and the head, the body
-  and the limbs can then differ.
+  and throws, not from shots that missed. The server has no map, so a hit through a wall counts, and the piece
+  of the body hit is the claim's. What a weapon takes is a table in the server's code (mp/server/src/lib.rs,
+  `weapon`): a gamemode will set it, and the limbs can then differ as the head does.
 - **The story's script still runs under a server**: its help boxes are hidden and its wanted level kept at 0,
   but its missions, markers and money are there. It goes when gamemodes come.
 - **The player's own model and clothes** come with their synchronisation.

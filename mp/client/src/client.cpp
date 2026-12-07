@@ -505,6 +505,19 @@ void TakePlayerEvents(int playerId)
                 MpGameRemoteBlast(found->second.shown, event.weapon, event.position);
             break;
         }
+        case MP_PLAYER_VEHICLE_HIT: {
+            // a vehicle this game simulates: damaged here, and the others see it with its next samples
+            auto vehicle = vehicles.find(event.vehicle_id);
+            if (vehicle == vehicles.end() || !vehicle->second.owned)
+                break;
+            auto found = views.find(event.player_id);
+            int shooter = found != views.end() ? found->second.shown : -1;
+            fprintf(stderr, "mp: vehicle %u hit by player %u's weapon %u, part %u, for %u\n",
+                    (unsigned)event.vehicle_id, (unsigned)event.player_id, (unsigned)event.weapon,
+                    (unsigned)event.part, (unsigned)event.damage);
+            MpGameVehicleHit(vehicle->second.handle, shooter, event.weapon, event.part, event.damage, event.position);
+            break;
+        }
         case MP_PLAYER_DEATH:
             fprintf(stderr, "mp: player %u died, by player %u's weapon %u\n", (unsigned)event.player_id,
                     (unsigned)event.by, (unsigned)event.weapon);
@@ -513,17 +526,9 @@ void TakePlayerEvents(int playerId)
             break;
         }
     }
+    // what was thrown, then where it went off, then what it hit: the server measures a blast from where it was
     int handle = -1;
-    uint8_t weapon = 0;
-    while (MpGameTakeHit(&handle, &weapon)) {
-        for (auto &entry : views) {
-            if (entry.second.shown == handle) {
-                mp_core_client_hit(client, entry.first, weapon);
-                fprintf(stderr, "mp: hit player %u with weapon %u\n", (unsigned)entry.first, (unsigned)weapon);
-                break;
-            }
-        }
-    }
+    uint8_t weapon = 0, part = 0;
     float position[3], velocity[3];
     while (MpGameTakeProjectile(&weapon, position, velocity)) {
         mp_core_client_projectile(client, weapon, position, velocity);
@@ -531,8 +536,39 @@ void TakePlayerEvents(int playerId)
         fprintf(stderr, "mp: thrown from (%.1f, %.1f, %.1f) at (%.1f, %.1f, %.1f) a second\n", position[0],
                 position[1], position[2], velocity[0], velocity[1], velocity[2]);
     }
-    while (MpGameTakeBlast(&weapon, position))
+    while (MpGameTakeBlast(&weapon, position)) {
         mp_core_client_blast(client, weapon, position);
+        fprintf(stderr, "mp: weapon %u went off at (%.1f, %.1f, %.1f)\n", (unsigned)weapon, position[0], position[1],
+                position[2]);
+    }
+    while (MpGameTakeHit(&handle, &weapon, &part)) {
+        for (auto &entry : views) {
+            if (entry.second.shown == handle) {
+                mp_core_client_hit(client, entry.first, weapon, part);
+                fprintf(stderr, "mp: hit player %u with weapon %u\n", (unsigned)entry.first, (unsigned)weapon);
+                if (part == 9)
+                    fprintf(stderr, "mp: in the head\n");
+                break;
+            }
+        }
+    }
+    while (MpGameTakeVehicleHit(&handle, &weapon, &part, position)) {
+        auto known = vehicleIdByHandle.find(handle);
+        if (known == vehicleIdByHandle.end())
+            continue;
+        mp_core_client_vehicle_hit(client, known->second, weapon, part, position);
+        fprintf(stderr, "mp: hit vehicle %u with weapon %u, part %u\n", (unsigned)known->second, (unsigned)weapon,
+                (unsigned)part);
+    }
+    while (MpGameTakeHurt(&handle, &weapon)) {
+        for (auto &entry : views) {
+            if (entry.second.shown == handle) {
+                mp_core_client_hurt(client, entry.first, weapon);
+                fprintf(stderr, "mp: hurt by player %u's weapon %u\n", (unsigned)entry.first, (unsigned)weapon);
+                break;
+            }
+        }
+    }
 }
 
 // Takes in the vehicles' samples, and makes, moves and removes the ones other games simulate.

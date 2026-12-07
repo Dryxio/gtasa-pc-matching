@@ -4,7 +4,7 @@
 use crate::wire::{Reader, WireError, WireResult, Writer};
 
 /// Checked in the handshake: a client built from another version of this file is refused.
-pub const PROTOCOL_VERSION: u32 = 7;
+pub const PROTOCOL_VERSION: u32 = 8;
 /// The largest datagram either side sends, which fits any path's MTU.
 pub const MAX_DATAGRAM: usize = 1200;
 /// Server ticks, and the most a client sends its own state, a second.
@@ -466,7 +466,22 @@ pub enum Message {
     SeatRefused { vehicle_id: u32 },
     /// client to server: a bullet of the client's player hit `target` in its game. The server decides what that
     /// does.
-    Hit { target: u16, weapon: u8 },
+    /// `part` is where on its body, as the game numbers a ped's parts (`PART_HEAD`); 0 when it isn't known.
+    Hit { target: u16, weapon: u8, part: u8 },
+    /// A bullet or a blast on a vehicle. Client to server (`player_id` and `damage` 0): the client's player's hit
+    /// a vehicle another game simulates, at `place` in the world, on `part` as the game numbers a vehicle's (a
+    /// wheel bursts). Server to the vehicle's owner: `player_id`'s did, and takes `damage` from it.
+    VehicleHit {
+        vehicle_id: u32,
+        player_id: u16,
+        weapon: u8,
+        part: u8,
+        damage: u16,
+        place: [f32; 3],
+    },
+    /// client to server: what is hurting the client's player in its own game (fire, gas) is `by`'s, with that
+    /// weapon. If it dies of it, the server says who killed it.
+    Hurt { by: u16, weapon: u8 },
     /// server to client: the client's player is put there, whole or as hurt as `health` says, with those weapons
     /// (the game's number and the ammunition) and no others. When it joins, and after it died. `placed` is false
     /// when the server has no place of its own for it: the position is the player's own, as the server last knew
@@ -533,6 +548,11 @@ const TYPE_HEALTH: u8 = 26;
 const TYPE_DEATH: u8 = 27;
 const TYPE_PROJECTILE: u8 = 28;
 const TYPE_BLAST: u8 = 29;
+const TYPE_VEHICLE_HIT: u8 = 30;
+const TYPE_HURT: u8 = 31;
+
+/// `Message::Hit::part` for the head.
+pub const PART_HEAD: u8 = 9;
 
 /// type and length
 pub const MESSAGE_HEADER_LENGTH: usize = 3;
@@ -566,6 +586,8 @@ impl Message {
             Message::Death { .. } => TYPE_DEATH,
             Message::Projectile { .. } => TYPE_PROJECTILE,
             Message::Blast { .. } => TYPE_BLAST,
+            Message::VehicleHit { .. } => TYPE_VEHICLE_HIT,
+            Message::Hurt { .. } => TYPE_HURT,
         }
     }
 
@@ -638,8 +660,34 @@ impl Message {
             Message::VehicleGone { vehicle_id } | Message::SeatRefused { vehicle_id } => {
                 writer.u32(*vehicle_id)
             }
-            Message::Hit { target, weapon } => {
+            Message::Hit {
+                target,
+                weapon,
+                part,
+            } => {
                 writer.u16(*target);
+                writer.u8(*weapon);
+                writer.u8(*part);
+            }
+            Message::VehicleHit {
+                vehicle_id,
+                player_id,
+                weapon,
+                part,
+                damage,
+                place,
+            } => {
+                writer.u32(*vehicle_id);
+                writer.u16(*player_id);
+                writer.u8(*weapon);
+                writer.u8(*part);
+                writer.u16(*damage);
+                for value in place.iter() {
+                    writer.f32(*value);
+                }
+            }
+            Message::Hurt { by, weapon } => {
+                writer.u16(*by);
                 writer.u8(*weapon);
             }
             Message::Spawn {
@@ -782,6 +830,19 @@ impl Message {
             },
             TYPE_HIT => Message::Hit {
                 target: reader.u16()?,
+                weapon: reader.u8()?,
+                part: reader.u8()?,
+            },
+            TYPE_VEHICLE_HIT => Message::VehicleHit {
+                vehicle_id: reader.u32()?,
+                player_id: reader.u16()?,
+                weapon: reader.u8()?,
+                part: reader.u8()?,
+                damage: reader.u16()?,
+                place: [reader.f32()?, reader.f32()?, reader.f32()?],
+            },
+            TYPE_HURT => Message::Hurt {
+                by: reader.u16()?,
                 weapon: reader.u8()?,
             },
             TYPE_SPAWN => {
@@ -1006,7 +1067,17 @@ mod tests {
         round_trip(Message::Hit {
             target: 3,
             weapon: 24,
+            part: PART_HEAD,
         });
+        round_trip(Message::VehicleHit {
+            vehicle_id: 9,
+            player_id: 3,
+            weapon: 31,
+            part: 14,
+            damage: 30,
+            place: [1.0, 2.0, 3.0],
+        });
+        round_trip(Message::Hurt { by: 3, weapon: 37 });
         round_trip(Message::Spawn {
             placed: true,
             position: [1.0, 2.0, 3.0],

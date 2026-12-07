@@ -259,4 +259,11 @@ the time it goes off), so the thrower's game says where it went off (`Blast`) an
 until told, set it off there. A driver shooting from the wheel is the game's `CVehicle::DoDriveByShootings`,
 given the side and the fire its own game had instead of this game's camera's. A passenger leaning out is the
 game's `CTaskSimpleGangDriveBy`, started when it aims and ended when it stops; its state says it aims and where,
-as on foot, and the remote passenger's task is aimed at that place. Fire is not claimed: a burning player's own game lowers its health.
+as on foot, and the remote passenger's task is aimed at that place. Fire is not claimed: a burning player's own
+game lowers its health, and tells the server whose fire it is (`Hurt`), for the kill's credit.
+
+A vehicle is damaged by the one game that simulates it. Another player's bullet or blast on it is a claim
+(`VehicleHit`: the vehicle, the weapon, the body or a tyre, the place) that the server checks and passes to that
+game, with the damage; there `CVehicle::InflictDamage` or `BurstTyre` does the rest, and the others see the result
+in the vehicle's samples. The remote player's bullets shown in that game do nothing to the vehicle, so it's
+damaged once.

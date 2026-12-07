@@ -276,6 +276,11 @@ def main():
             ("reloads seen", r"^mp: player \d+ reloads"),
             ("fired from a vehicle", r"^mp: own fire from a vehicle"),
             ("seen firing from a vehicle", r"^mp: player \d+ fires from a vehicle"),
+            ("in the head", r"^mp: in the head"),
+            ("hits on a vehicle", r"^mp: hit vehicle"),
+            ("own vehicle hit", r"^mp: vehicle \d+ hit by player"),
+            ("went off", r"^mp: weapon \d+ went off"),
+            ("hurt by a player's fire or gas", r"^mp: hurt by player"),
             ("times hurt by a player", r"^mp: health \d+, by player [1-9]"),
             ("deaths it was told of", r"^mp: player \d+ died"),
         ]
@@ -290,6 +295,8 @@ def main():
             weapons = re.findall(r"^mp: hit player \d+ with weapon (\d+)$", text, re.M)
             if weapons:
                 print("   hit with weapons: " + " ".join("%s x%d" % (w, weapons.count(w)) for w in sorted(set(weapons), key=int)))
+            for line in re.findall(r"^mp: player \d+ died, by player \d+'s weapon \d+$", text, re.M)[:6]:
+                print("   " + line[4:])
         # vehicles' damage: what this game had or showed last, for each vehicle
         damage = {}
         for vehicle, side, what in re.findall(r"^mp: vehicle (\d+) (has|shows): (.*)$", text, re.M):
