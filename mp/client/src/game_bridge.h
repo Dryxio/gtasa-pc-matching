@@ -102,7 +102,7 @@ void MpGameSay(const char *text);
 int MpGameTakeSaid(char *text, int size);
 // The server gives the local player a vehicle of that model there, facing heading, sat at its wheel, in place of
 // the one it was last given so; model 0 takes that one away.
-void MpGameLocalMount(uint16_t model, const float *position, float heading);
+void MpGameLocalMount(uint16_t model, const float *position, float heading, const uint8_t *colours);
 // The vehicle the local player was last given so, or -1.
 int MpGameMountHandle(void);
 // The local player, and the vehicle it drives, is held where it is (1) or let go (0); MpGameHoldFrame keeps it

@@ -167,6 +167,7 @@ enum {
     MP_VEHICLE_SIREN = 1 << 4,    // its siren is on
     MP_VEHICLE_HYDRAULICS = 1 << 5,  // it's fitted with hydraulics
     MP_VEHICLE_NITRO = 1 << 6,    // its nitro burns
+    MP_VEHICLE_IN_WATER = 1 << 7, // it is in water, as its own game has it
 };
 
 // A vehicle another game simulates, or nobody's.

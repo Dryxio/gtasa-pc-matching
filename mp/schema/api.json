@@ -117,6 +117,10 @@
         },
         "players": {
           "type": "number[][]"
+        },
+        "vehicles": {
+          "type": "number[][]",
+          "doc": "the vehicles that have a driver: [id, driver, health (1000 new, it burns under 250), flags (1 wrecked, 128 in water), up (1 on its wheels, 0 on its side, -1 on its roof), speed in metres a second]"
         }
       }
     }
@@ -326,6 +330,10 @@
         },
         "heading": {
           "type": "number?"
+        },
+        "colours": {
+          "type": "int[]?",
+          "doc": "its two colours, as the game numbers a car's colours (0 black, 1 white, 3 red, 6 yellow, 7 blue)"
         }
       }
     },

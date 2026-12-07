@@ -56,6 +56,8 @@ export interface Events {
     /** the server's clock, in milliseconds */
     time: number;
     players: number[][];
+    /** the vehicles that have a driver: [id, driver, health (1000 new, it burns under 250), flags (1 wrecked, 128 in water), up (1 on its wheels, 0 on its side, -1 on its roof), speed in metres a second] */
+    vehicles: number[][];
   };
 }
 
@@ -154,6 +156,8 @@ export interface Calls {
     model: number;
     position?: [number, number, number];
     heading?: number;
+    /** its two colours, as the game numbers a car's colours (0 black, 1 white, 3 red, 6 yellow, 7 blue) */
+    colours?: number[];
   };
   /** Holds the player, and the vehicle it drives, where it is (on true, the default), or lets it go afterMs from now (on false). Answers with the moment on the server's clock, in milliseconds: every game lets go at that moment, whatever its ping. */
   hold: {

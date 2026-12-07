@@ -238,6 +238,19 @@ server.command("heal", (player) => { player.setHealth(100); return "healed"; }, 
   and a **mark** shown to it alone (`mark`: the game's own checkpoint, and its blip on the map).
 - **The API is described once**, in `mp/schema/api.json`; `node mp/sdk/tools/generate.mjs` writes the types the kit
   is built on (`mp/sdk/src/protocol.ts`), and a test holds the server to the same list.
+- **BUST's chase** (`mp/gamemodes/bust/chase.ts`, protocol 21): `/duel <player>`, `/accept`, `/decline`, `/forfeit`.
+  One against one in a world of their own, emptied of the game's people and cars: the two get the same car drawn
+  from ten (their colours differ), the fugitive 15 m ahead, a countdown of five seconds ended at the same moment of
+  the server's clock for both, then 3 min 30. The server decides, ten times a second, from what it knows of the two:
+  the fugitive wins by being 300 m away for 5 s (lost under 285 m); the chaser wins by the clock, or by the fugitive
+  under 5 km/h within 8 m of it for 4 s (lost over 11 m or moving); a car loses with its engine burning (health
+  250 or less), in the water, rolled over, or without its driver; a forfeit and a leave lose at once. The first
+  end is the result. Its screen (`chase-hud.ts`): the role, the clock, the gauges only while they fill, the
+  result. For it a gamemode now knows each driven vehicle's health, its being upright, its speed and its being in
+  the water (`player.car`), and `player.mount` takes the car's two colours. Known gaps: no queue, no rematch, no
+  rating yet; the round starts where the time trials start until the chase has places of its own; everything in
+  `rules` is a first guess to be tuned by playing; the arrest and escape gauges were measured in the server's log,
+  not looked at on the screen; a player asked while in a time trial is taken out of it by accepting.
 - **BUST's time trials** (`mp/gamemodes/bust`, `SAO_GAMEMODE=mp/gamemodes/bust/main.ts`): `/trial [course]`,
   `/restart`, `/exit`, `/courses`, `/top`. The four courses of BUST's MTA server with the same ids, checkpoints and
   medal times. The player is alone in a world of its own, given the Sultan on the start line, held for the

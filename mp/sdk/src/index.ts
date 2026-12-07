@@ -65,6 +65,12 @@ export class Player {
   weapon = 0;
   /** the vehicle it is in, by the server's id; 0 on foot */
   vehicle = 0;
+  /**
+   * The vehicle it drives, as its game says it ten times a second: its health (1000 new, it burns under 250), how
+   * upright it stands (1 on its wheels, 0 on its side, -1 on its roof), its speed in metres a second, whether it
+   * is in water or wrecked. Undefined when it drives none.
+   */
+  car: { id: number; health: number; up: number; speed: number; inWater: boolean; wrecked: boolean } | undefined;
   /** what it is at, one of `Action` (it can end one by itself) */
   action = 0;
   /** the world it is in: it sees, and is seen by, those of the same one only */
@@ -125,8 +131,8 @@ export class Player {
     return call("setWorld", { player: this.id, world });
   }
   /** Gives it a vehicle (the game's model number) there, at its wheel, in place of the one it was last given. */
-  mount(model: number, position?: Vec3, heading?: number) {
-    return call("mount", { player: this.id, model, position, heading });
+  mount(model: number, position?: Vec3, heading?: number, colours?: [number, number]) {
+    return call("mount", { player: this.id, model, position, heading, colours });
   }
   /** Takes away the vehicle it was given: it is on foot. */
   dismount() {
@@ -468,7 +474,17 @@ function receive(message: Record<string, unknown>) {
     }
     case "state": {
       const event = message as unknown as Events["state"];
+      const cars = new Map<number, number[]>();
+      for (const vehicle of event.vehicles ?? []) cars.set(vehicle[1], vehicle);
       for (const [id, x, y, z, heading, health, armour, weapon, vehicle, alive, action] of event.players) {
+        const driven = cars.get(id);
+        const driver = playerOf(id);
+        if (driver) {
+          driver.car = driven && {
+            id: driven[0], health: driven[2], up: driven[4], speed: driven[5],
+            inWater: (driven[3] & 128) !== 0, wrecked: (driven[3] & 1) !== 0,
+          };
+        }
         const player = playerOf(id);
         if (!player) continue;
         player.position = [x, y, z];

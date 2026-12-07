@@ -147,6 +147,7 @@ impl Server {
         player_id: u16,
         model: u16,
         place: Option<([f32; 3], f32)>,
+        colours: [u8; 2],
     ) -> Result<(), String> {
         if model != 0 && !VEHICLE_MODELS.contains(&model) {
             return Err(format!("{model} isn't a vehicle's model"));
@@ -160,6 +161,7 @@ impl Server {
                 model,
                 position: [0.0; 3],
                 heading: 0.0,
+                colours,
             });
             return Ok(());
         }
@@ -184,6 +186,7 @@ impl Server {
             model,
             position,
             heading,
+            colours,
         });
         Ok(())
     }

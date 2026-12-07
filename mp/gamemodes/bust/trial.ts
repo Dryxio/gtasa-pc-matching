@@ -40,6 +40,10 @@ if (process.env.BUST_DEV) {
 }
 
 const sessions = new Map<number, Session>();
+export const inTrial = (player: Player) => sessions.has(player.id);
+/** What else a player may be at (a chase): each says why a trial can't start now, or nothing. */
+export const guards: ((player: Player) => string | undefined)[] = [];
+const refused = (player: Player) => guards.map((guard) => guard(player)).find(Boolean);
 /** the one mark a player in a trial is shown: its next checkpoint */
 const NEXT = 1;
 // the number of the ghost: the player's best drive of the course
@@ -248,15 +252,19 @@ function showMenu(player: Player) {
     }),
   );
 }
-server.onSignal("menu:ask", (player) => showMenu(player));
+server.onSignal("menu:ask", (player) => {
+  if (!refused(player)) showMenu(player);
+});
 // what the menu says is a player's word: the course has to be one of ours, and the player alive, as for /trial
 server.onSignal("trial:pick", (player, data) => {
   const course = courses.find((course) => course.id === data?.course);
-  if (course && player.alive) begin(player, course);
+  if (course && player.alive && !refused(player)) begin(player, course);
 });
 
 server.command(["trial", "tt"], (player, [wanted]) => {
   if (!player.alive) return "Not while dead.";
+  const why = refused(player);
+  if (why) return why;
   if (!wanted) return showMenu(player);
   const course = findCourse(wanted);
   if (!course) return "No such course. /courses lists them.";

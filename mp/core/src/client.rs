@@ -120,6 +120,7 @@ pub enum PlayerEvent {
         model: u16,
         position: [f32; 3],
         heading: f32,
+        colours: [u8; 2],
     },
     /// this client's player is held where it is, or let go, from `at` on the server's clock (0: now)
     Hold { on: bool, at: u32 },
@@ -857,10 +858,12 @@ impl Client {
                 model,
                 position,
                 heading,
+                colours,
             } => self.player_events.push_back(PlayerEvent::Mount {
                 model,
                 position,
                 heading,
+                colours,
             }),
             Message::Hold { on, at } => self.player_events.push_back(PlayerEvent::Hold { on, at }),
             Message::Controls { off } => {

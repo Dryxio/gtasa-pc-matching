@@ -4,7 +4,7 @@
 use crate::wire::{Reader, WireError, WireResult, Writer};
 
 /// Checked in the handshake: a client built from another version of this file is refused.
-pub const PROTOCOL_VERSION: u32 = 20;
+pub const PROTOCOL_VERSION: u32 = 21;
 /// The largest datagram either side sends, which fits any path's MTU.
 pub const MAX_DATAGRAM: usize = 1200;
 /// Server ticks, and the most a client sends its own state, a second.
@@ -537,7 +537,9 @@ pub mod vehicle_flags {
     pub const HYDRAULICS: u8 = 1 << 5;
     /// its nitro burns
     pub const NITRO: u8 = 1 << 6;
-    pub const ALL: u8 = WRECKED | ENGINE | LIGHTS | HORN | SIREN | HYDRAULICS | NITRO;
+    /// it is in water, as its own game has it
+    pub const IN_WATER: u8 = 1 << 7;
+    pub const ALL: u8 = WRECKED | ENGINE | LIGHTS | HORN | SIREN | HYDRAULICS | NITRO | IN_WATER;
 }
 
 /// the most a vehicle's health is believed to be: a script can make one stronger than new
@@ -790,6 +792,8 @@ pub enum Message {
         model: u16,
         position: [f32; 3],
         heading: f32,
+        /// its two colours, as the game numbers a car's colours
+        colours: [u8; 2],
     },
     /// server to client: the client's player, and the vehicle it drives, is held where it is (`on`), or let go,
     /// from `at` on the server's clock (0: now): every game lets go at the same moment, whatever its ping.
@@ -1173,12 +1177,15 @@ impl Message {
                 model,
                 position,
                 heading,
+                colours,
             } => {
                 writer.u16(*model);
                 for value in position {
                     writer.f32(*value);
                 }
                 writer.f32(*heading);
+                writer.u8(colours[0]);
+                writer.u8(colours[1]);
             }
             Message::Hold { on, at } => {
                 writer.u8(*on as u8);
@@ -1510,6 +1517,7 @@ impl Message {
                     model,
                     position,
                     heading,
+                    colours: [reader.u8()?, reader.u8()?],
                 }
             }
             TYPE_HOLD => Message::Hold {
@@ -1751,8 +1759,9 @@ mod tests {
             ..vehicle
         }
         .is_valid());
-        assert!(!VehicleState {
-            flags: 1 << 7,
+        // every bit of the flags has a meaning now: none is refused
+        assert!(VehicleState {
+            flags: vehicle_flags::IN_WATER,
             ..vehicle
         }
         .is_valid());
@@ -1883,6 +1892,7 @@ mod tests {
             model: 560,
             position: [1.0, -2.0, 3.5],
             heading: 1.5,
+            colours: [3, 126],
         });
         round_trip(Message::Hold {
             on: true,

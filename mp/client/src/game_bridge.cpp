@@ -1731,6 +1731,8 @@ static void ReadDamage(CVehicle *vehicle, MpVehicleState *state)
     float health = vehicle->m_nHealth;
     state->health = (uint16_t)(health < 0.0f ? 0.0f : health > 10000.0f ? 10000.0f : health);
     state->flags = vehicle->GetStatus() == STATUS_WRECKED ? MP_VEHICLE_WRECKED : 0;
+    if (vehicle->m_nPhysicalFlags.bIsInWater)
+        state->flags |= MP_VEHICLE_IN_WATER;  // for the gamemode: a car in the water is out of a race
     state->panels = state->doors = 0;
     state->engine = state->wheels = state->lights = 0;
     if (vehicle->GetBaseVehicleType() == VEHICLE_TYPE_CAR) {
@@ -3958,7 +3960,7 @@ int MpGameMountHandle(void)
     return VehicleAt(mountHandle) != NULL ? mountHandle : -1;
 }
 
-void MpGameLocalMount(uint16_t model, const float *position, float heading)
+void MpGameLocalMount(uint16_t model, const float *position, float heading, const uint8_t *colours)
 {
     CPlayerPed *ped = FindPlayerPed();
     if (ped == NULL || localDead)
@@ -3978,6 +3980,8 @@ void MpGameLocalMount(uint16_t model, const float *position, float heading)
     state.rotation[2] = CMaths::Sin(heading * 0.5f);
     state.rotation[3] = CMaths::Cos(heading * 0.5f);
     state.health = 1000;
+    state.colours[0] = colours[0];
+    state.colours[1] = colours[1];
     ped->Teleport(CVector(position[0], position[1], position[2] + 1.0f), false);
     int handle = MpGameVehicleCreate(model, &state);
     CVehicle *vehicle = VehicleAt(handle);

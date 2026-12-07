@@ -518,11 +518,14 @@ pub unsafe extern "C" fn mp_core_client_poll_player_event(
             model,
             position,
             heading,
+            colours,
         } => {
             written.kind = PLAYER_EVENT_MOUNT;
             written.model = model;
             written.position = position;
             written.heading = heading;
+            written.weapon = colours[0];
+            written.part = colours[1];
         }
         PlayerEvent::Hold { on, at } => {
             written.kind = PLAYER_EVENT_HOLD;

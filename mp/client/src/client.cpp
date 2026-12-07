@@ -732,7 +732,10 @@ void TakePlayerEvents(int playerId)
                     tokenByHandle.erase(asked);
                 }
             }
-            MpGameLocalMount(event.model, event.position, event.heading);
+            {
+                uint8_t colours[2] = {event.weapon, event.part};
+                MpGameLocalMount(event.model, event.position, event.heading, colours);
+            }
             break;
         case MP_PLAYER_HOLD:
             if (event.placed) {

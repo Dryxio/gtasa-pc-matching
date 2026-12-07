@@ -376,9 +376,37 @@ impl Server {
                     })
                 })
                 .collect();
-            self.tell_gamemode(
-                json!({"event": "state", "time": self.clock_ms(), "players": players}),
-            );
+            // the vehicles that have a driver: [id, driver, health, flags, up, speed]. `up` is how upright it
+            // stands (1 on its wheels, 0 on its side, -1 on its roof), `speed` in metres a second
+            let vehicles: Vec<Value> = self
+                .vehicles
+                .values()
+                .filter(|vehicle| vehicle.seats[0] != 0)
+                .map(|vehicle| {
+                    let [x, y, _, _] = vehicle.state.rotation;
+                    let speed = vehicle
+                        .state
+                        .velocity
+                        .iter()
+                        .map(|value| value * value)
+                        .sum::<f32>()
+                        .sqrt();
+                    json!([
+                        vehicle.id,
+                        vehicle.seats[0],
+                        vehicle.state.health,
+                        vehicle.state.flags,
+                        1.0 - 2.0 * (x * x + y * y),
+                        speed
+                    ])
+                })
+                .collect();
+            self.tell_gamemode(json!({
+                "event": "state",
+                "time": self.clock_ms(),
+                "players": players,
+                "vehicles": vehicles
+            }));
         }
     }
 
@@ -722,7 +750,17 @@ impl Server {
                         },
                     )),
                 };
-                self.mount(id, model, place)?;
+                let mut colours = [0u8; 2];
+                if let Some(given) = call.get("colours").and_then(Value::as_array) {
+                    for (colour, value) in colours.iter_mut().zip(given) {
+                        *colour = value
+                            .as_u64()
+                            .filter(|&value| value <= 255)
+                            .ok_or("`colours` are two of the game's car colours, 0 to 255")?
+                            as u8;
+                    }
+                }
+                self.mount(id, model, place, colours)?;
             }
             "hold" => {
                 let id = player(self)?;
