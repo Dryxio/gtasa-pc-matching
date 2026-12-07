@@ -159,6 +159,8 @@ pub struct Client {
     remotes: BTreeMap<u16, Remote>,
     /// what this client's player looks like, as the server has it
     own_skin: u16,
+    /// the world's clock and weather as the server last said, until taken
+    world: Option<(u8, u8, u8)>,
     /// the scores as last sent: how many players are on, and the rows
     scores: (u16, Vec<crate::proto::ScoreRow>),
     vehicles: BTreeMap<u32, RemoteVehicle>,
@@ -200,6 +202,7 @@ impl Client {
             player_id: None,
             remotes: BTreeMap::new(),
             own_skin: 0,
+            world: None,
             scores: (0, Vec::new()),
             vehicles: BTreeMap::new(),
             owned: BTreeMap::new(),
@@ -318,6 +321,11 @@ impl Client {
     /// What this client's player looks like, as the server has it.
     pub fn own_skin(&self) -> u16 {
         self.own_skin
+    }
+
+    /// The world's clock (hour, minute) and weather, when the server has said them since this was last asked.
+    pub fn take_world(&mut self) -> Option<(u8, u8, u8)> {
+        self.world.take()
     }
 
     /// Asks the server for the scores, which `scores` then has.
@@ -502,6 +510,11 @@ impl Client {
                 }
             }
             Message::Scores { total, rows } => self.scores = (total, rows),
+            Message::World {
+                hour,
+                minute,
+                weather,
+            } => self.world = Some((hour, minute, weather)),
             Message::Joined {
                 player_id,
                 name,

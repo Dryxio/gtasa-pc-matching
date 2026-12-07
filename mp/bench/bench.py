@@ -200,7 +200,8 @@ def main():
     address = "127.0.0.1:%d" % port
     server_log = open(os.path.join(run, "server.log"), "w")
     server_environment = dict(os.environ)
-    for name, variable in (("--spawn", "SAO_SPAWN"), ("--loadout", "SAO_LOADOUT"), ("--armour", "SAO_ARMOUR")):
+    for name, variable in (("--spawn", "SAO_SPAWN"), ("--loadout", "SAO_LOADOUT"), ("--armour", "SAO_ARMOUR"),
+                           ("--time", "SAO_TIME"), ("--weather", "SAO_WEATHER")):
         if name in arguments:
             server_environment[variable] = arguments[arguments.index(name) + 1]
     processes = [

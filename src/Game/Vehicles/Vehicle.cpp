@@ -7045,8 +7045,18 @@ void CVehicle::ReactToVehicleDamage(CPed *pInflictor)
 // PC's siren toggles on a tap of the horn, read from the pad's horn history (field_111, the frame's slot in
 // field_116): released this frame, held the frame before and not five frames ago. Held for three frames, it's the horn.
 // Android reads the touch interface's horn widget instead
+#if defined(GTA_MP)
+bool MpGameVehicleHornHook(CVehicle *pVehicle);
+#endif
+
 void CVehicle::ProcessSirenAndHorn(bool bHornAvailable)
 {
+#if defined(GTA_MP)
+    // A remote player's vehicle has its horn and siren from its own game, not from this game's pad, which is
+    // what is read below whoever drives (mp/client/src/game_bridge.cpp)
+    if (MpGameVehicleHornHook(this))
+        return;
+#endif
     if (UsesSiren())
     {
         // ME (#3296): libGTASA's pWidgetHorn is mobile's horn widget, whose tap-hold time switches the siren (Android's

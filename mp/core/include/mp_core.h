@@ -95,10 +95,18 @@ typedef struct MpVehicleState {
     uint8_t engine;   // the engine's own state, 0 to 250
     uint8_t wheels;   // four wheels (a bike's two), 2 bits each: 0 whole, 1 burst, 2 missing
     uint8_t lights;   // four lights, 2 bits each: 0 whole, 1 smashed
-    uint8_t flags;    // MP_VEHICLE_WRECKED
+    uint8_t flags;    // MP_VEHICLE_*
+    uint8_t colours[4];  // as the game numbers a car's colours
+    uint16_t open;    // how far its six doors stand open, 2 bits each: 0 shut to 3 wide open
 } MpVehicleState;
 
-enum { MP_VEHICLE_WRECKED = 1 << 0 };  // blown up
+enum {
+    MP_VEHICLE_WRECKED = 1 << 0,  // blown up
+    MP_VEHICLE_ENGINE = 1 << 1,   // its engine runs
+    MP_VEHICLE_LIGHTS = 1 << 2,   // its lights are on
+    MP_VEHICLE_HORN = 1 << 3,     // its horn sounds
+    MP_VEHICLE_SIREN = 1 << 4,    // its siren is on
+};
 
 // A vehicle another game simulates, or nobody's.
 typedef struct MpRemoteVehicle {
@@ -208,6 +216,9 @@ void mp_core_client_chat(MpCoreClient *client, const char *text);
 // What the client's player looks like (a ped's model): asked of the server, and as the server has it.
 void mp_core_client_set_skin(MpCoreClient *client, uint16_t skin);
 uint16_t mp_core_client_own_skin(const MpCoreClient *client);
+// The world's clock (the game's hour and minute) and weather, when the server has said them since the last call:
+// 1 and they are written, or 0.
+int32_t mp_core_client_take_world(MpCoreClient *client, uint8_t *hour, uint8_t *minute, uint8_t *weather);
 // The scores: asked of the server, and as it last sent them (the first players by kills, the client's own among
 // them, and how many players are on). Returns the rows written.
 void mp_core_client_ask_scores(MpCoreClient *client);

@@ -60,6 +60,12 @@ pub struct Config {
     pub loadout: Vec<(u8, u16)>,
     /// how long a player stays dead
     pub respawn_delay: Duration,
+    /// the world's clock when the server starts (hour, minute), and how long a minute of it lasts
+    pub clock_start: (u8, u8),
+    pub clock_minute: Duration,
+    /// the world's weathers, as the game numbers them: each in turn for `weather_length`
+    pub weathers: Vec<u8>,
+    pub weather_length: Duration,
     /// the armour a player is put in the world with, 0 to `FULL_ARMOUR`
     pub armour: u8,
     /// the most hits a client may report a second, whatever it holds: more is no game's doing. What each weapon
@@ -109,6 +115,10 @@ impl Default for Config {
             spawn_points: Vec::new(),
             loadout: Vec::new(),
             respawn_delay: Duration::from_secs(5),
+            clock_start: (12, 0),
+            clock_minute: Duration::from_secs(1),
+            weathers: vec![1],
+            weather_length: Duration::from_secs(600),
             armour: 0,
             max_hits_per_second: 150,
             chat_lines: 5,
@@ -466,6 +476,9 @@ pub struct Server {
     outbox: Vec<(u16, Message)>,
     tick: u64,
     next_tick: Instant,
+    /// the world's weather as last told, and when the world is next told to everybody
+    weather_told: u8,
+    next_world: Instant,
     pub stats: Stats,
     /// print joins, leaves and violations
     pub verbose: bool,
@@ -693,6 +706,27 @@ fn distance(a: &[f32; 3], b: &[f32; 3]) -> f32 {
 }
 
 impl Server {
+    /// The world's clock and weather now.
+    fn world(&self) -> Message {
+        let elapsed = self.epoch.elapsed();
+        let minute = self.config.clock_minute.max(Duration::from_millis(1));
+        let (hour, start) = self.config.clock_start;
+        let minutes =
+            (hour as u128 * 60 + start as u128 + elapsed.as_millis() / minute.as_millis()) % 1440;
+        let weather = if self.config.weathers.is_empty() {
+            1
+        } else {
+            let length = self.config.weather_length.max(Duration::from_secs(1));
+            let turn = (elapsed.as_secs() / length.as_secs()) as usize;
+            self.config.weathers[turn % self.config.weathers.len()]
+        };
+        Message::World {
+            hour: (minutes / 60) as u8,
+            minute: (minutes % 60) as u8,
+            weather: weather.min(sao_core::proto::MAX_WEATHER),
+        }
+    }
+
     pub fn bind(address: &str, config: Config) -> io::Result<Self> {
         let socket = UdpSocket::bind(address)?;
         let now = Instant::now();
@@ -709,6 +743,8 @@ impl Server {
             outbox: Vec::new(),
             tick: 0,
             next_tick: now,
+            weather_told: u8::MAX,
+            next_world: now,
             stats: Stats::default(),
             verbose: false,
         })
@@ -786,6 +822,16 @@ impl Server {
             }
         }
         let started = Instant::now();
+        // the world's clock and weather: to everybody when the weather changes, and every half minute so that no
+        // game's clock drifts
+        if let Message::World { weather, .. } = self.world() {
+            if weather != self.weather_told || started >= self.next_world {
+                self.weather_told = weather;
+                self.next_world = started + Duration::from_secs(30);
+                let world = self.world();
+                self.outbox.push((EVERYBODY, world));
+            }
+        }
         self.run_tick(started);
         let took = started.elapsed();
         self.stats.ticks += 1;
@@ -894,6 +940,7 @@ impl Server {
             player_id: id,
             tick_rate: TICK_RATE as u8,
         });
+        connection.queue_reliable(&self.world());
         for other in self.players.values_mut() {
             connection.queue_reliable(&Message::Joined {
                 player_id: other.id,

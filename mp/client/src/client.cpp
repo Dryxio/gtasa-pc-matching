@@ -21,6 +21,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <fstream>
 #include <sstream>
@@ -104,11 +105,26 @@ struct VehicleView {
 // between the game that simulates it and the games that show it.
 void SayDamage(uint32_t id, VehicleView &view, const MpVehicleState &state)
 {
+    // what it is beyond its damage, when that changes: its colours, engine, lights, horn, siren and doors open
+    if (!view.saidAny || state.flags != view.said.flags || state.open != view.said.open ||
+        memcmp(state.colours, view.said.colours, sizeof(state.colours)) != 0)
+        fprintf(stderr, "mp: vehicle %u %s as: colours %u %u %u %u,%s%s%s%s open %03x\n", id,
+                view.owned ? "is" : "shown", (unsigned)state.colours[0], (unsigned)state.colours[1],
+                (unsigned)state.colours[2], (unsigned)state.colours[3], state.flags & MP_VEHICLE_ENGINE ? " engine" : "",
+                state.flags & MP_VEHICLE_LIGHTS ? " lights" : "", state.flags & MP_VEHICLE_HORN ? " horn" : "",
+                state.flags & MP_VEHICLE_SIREN ? " siren" : "", (unsigned)state.open);
     int step = (int)state.health - (int)view.said.health;
     bool health = step >= 50 || step <= -50 || ((state.health == 0) != (view.said.health == 0));
     if (view.saidAny && !health && state.panels == view.said.panels && state.doors == view.said.doors &&
-        state.wheels == view.said.wheels && state.lights == view.said.lights && state.flags == view.said.flags)
+        state.wheels == view.said.wheels && state.lights == view.said.lights &&
+        ((state.flags ^ view.said.flags) & MP_VEHICLE_WRECKED) == 0) {
+        MpVehicleState now = view.said;
+        now.flags = state.flags;
+        now.open = state.open;
+        memcpy(now.colours, state.colours, sizeof(now.colours));
+        view.said = now;
         return;
+    }
     view.said = state;
     view.saidAny = true;
     fprintf(stderr, "mp: vehicle %u %s: health %u, panels %07x, doors %06o, wheels %02x, lights %02x%s\n", id,
@@ -1037,6 +1053,17 @@ void MpClientFrame(void)
         fprintf(stderr, "mp: %zu other player%s, %zu shown\n", count, count == 1 ? "" : "s", shown);
     }
 
+    // the world's clock and weather, as the server says
+    uint8_t hour = 0, minute = 0, weather = 0;
+    if (mp_core_client_take_world(client, &hour, &minute, &weather)) {
+        static int said = -1;
+        if (said != weather) {
+            said = weather;
+            fprintf(stderr, "mp: the world is at %02u:%02u, weather %u\n", (unsigned)hour, (unsigned)minute,
+                    (unsigned)weather);
+        }
+        MpGameSetWorld(hour, minute, weather);
+    }
     // what the players look like, as the server says
     static int ownSkin = 0;
     int skin = mp_core_client_own_skin(client);

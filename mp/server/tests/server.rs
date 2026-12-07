@@ -1411,3 +1411,18 @@ fn the_scores_count_kills_and_deaths() {
     assert_eq!(rows, vec![(shooter, 1, 0), (target, 0, 1)]);
     server.stop();
 }
+
+#[test]
+fn a_client_is_told_the_worlds_clock_and_weather() {
+    let config = Config {
+        clock_start: (22, 30),
+        weathers: vec![8],
+        ..Config::default()
+    };
+    let (server, mut a, mut b) = with_two_armed(config);
+    pump(&mut [&mut a, &mut b], Duration::from_millis(200), |_| false);
+    assert_eq!(a.take_world(), Some((22, 30, 8)));
+    assert_eq!(a.take_world(), None);
+    assert_eq!(b.take_world(), Some((22, 30, 8)));
+    server.stop();
+}

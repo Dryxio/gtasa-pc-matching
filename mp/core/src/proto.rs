@@ -4,7 +4,7 @@
 use crate::wire::{Reader, WireError, WireResult, Writer};
 
 /// Checked in the handshake: a client built from another version of this file is refused.
-pub const PROTOCOL_VERSION: u32 = 10;
+pub const PROTOCOL_VERSION: u32 = 11;
 /// The largest datagram either side sends, which fits any path's MTU.
 pub const MAX_DATAGRAM: usize = 1200;
 /// Server ticks, and the most a client sends its own state, a second.
@@ -321,19 +321,31 @@ pub struct VehicleState {
     pub lights: u8,
     /// `vehicle_flags`
     pub flags: u8,
+    /// its four colours, as the game numbers a car's colours
+    pub colours: [u8; 4],
+    /// how far its six doors (bonnet, boot, four doors) stand open, 2 bits each: 0 shut to 3 wide open
+    pub open: u16,
 }
 
 pub mod vehicle_flags {
     /// blown up: a wreck from now on
     pub const WRECKED: u8 = 1 << 0;
-    pub const ALL: u8 = WRECKED;
+    /// its engine runs
+    pub const ENGINE: u8 = 1 << 1;
+    /// its lights are on
+    pub const LIGHTS: u8 = 1 << 2;
+    /// its horn sounds
+    pub const HORN: u8 = 1 << 3;
+    /// its siren is on
+    pub const SIREN: u8 = 1 << 4;
+    pub const ALL: u8 = WRECKED | ENGINE | LIGHTS | HORN | SIREN;
 }
 
 /// the most a vehicle's health is believed to be: a script can make one stronger than new
 pub const MAX_VEHICLE_HEALTH: u16 = 10000;
 
 impl VehicleState {
-    pub const WIRE_LENGTH: usize = 13 * 4 + 4 + 4 + 2 + 4;
+    pub const WIRE_LENGTH: usize = 13 * 4 + 4 + 4 + 2 + 4 + 4 + 2;
 
     fn fields(&self) -> impl Iterator<Item = &f32> {
         self.position
@@ -354,6 +366,10 @@ impl VehicleState {
         writer.u8(self.wheels);
         writer.u8(self.lights);
         writer.u8(self.flags);
+        for colour in self.colours {
+            writer.u8(colour);
+        }
+        writer.u16(self.open);
     }
 
     pub fn read(reader: &mut Reader) -> WireResult<Self> {
@@ -374,6 +390,10 @@ impl VehicleState {
         state.wheels = reader.u8()?;
         state.lights = reader.u8()?;
         state.flags = reader.u8()?;
+        for colour in state.colours.iter_mut() {
+            *colour = reader.u8()?;
+        }
+        state.open = reader.u16()?;
         Ok(state)
     }
 
@@ -394,6 +414,7 @@ impl VehicleState {
             && self.health <= MAX_VEHICLE_HEALTH
             && self.engine <= 250
             && self.flags & !vehicle_flags::ALL == 0
+            && self.open >> 12 == 0
     }
 }
 
@@ -528,6 +549,9 @@ pub enum Message {
     /// What a player looks like (`Joined::skin`). Client → server with `player_id` 0: the client asks for it;
     /// server → everybody: `player_id` has it from now.
     Skin { player_id: u16, skin: u16 },
+    /// server to client: the world's clock (the game's hour and minute, which then runs a minute a second) and
+    /// its weather, as the game numbers them. When the client joins, when the weather changes, and now and then.
+    World { hour: u8, minute: u8, weather: u8 },
     /// client to server: the client wants the scores
     ScoresAsk,
     /// server to client: how many players are on, and the first of them by kills, the client's own among them
@@ -604,6 +628,10 @@ const TYPE_CHAT: u8 = 32;
 const TYPE_SKIN: u8 = 33;
 const TYPE_SCORES_ASK: u8 = 34;
 const TYPE_SCORES: u8 = 35;
+const TYPE_WORLD: u8 = 36;
+
+/// the game's weathers are numbered 0 to this
+pub const MAX_WEATHER: u8 = 22;
 
 /// `Message::Hit::part` for the head.
 pub const PART_HEAD: u8 = 9;
@@ -645,6 +673,7 @@ impl Message {
             Message::Chat { .. } => TYPE_CHAT,
             Message::Skin { .. } => TYPE_SKIN,
             Message::ScoresAsk => TYPE_SCORES_ASK,
+            Message::World { .. } => TYPE_WORLD,
             Message::Scores { .. } => TYPE_SCORES,
         }
     }
@@ -762,6 +791,15 @@ impl Message {
                 writer.u16(*skin);
             }
             Message::ScoresAsk => {}
+            Message::World {
+                hour,
+                minute,
+                weather,
+            } => {
+                writer.u8(*hour);
+                writer.u8(*minute);
+                writer.u8(*weather);
+            }
             Message::Scores { total, rows } => {
                 writer.u16(*total);
                 writer.u8(rows.len().min(MAX_SCORE_ROWS) as u8);
@@ -937,6 +975,17 @@ impl Message {
                 skin: reader.u16()?,
             },
             TYPE_SCORES_ASK => Message::ScoresAsk,
+            TYPE_WORLD => {
+                let (hour, minute, weather) = (reader.u8()?, reader.u8()?, reader.u8()?);
+                if hour > 23 || minute > 59 || weather > MAX_WEATHER {
+                    return Err(WireError::Invalid);
+                }
+                Message::World {
+                    hour,
+                    minute,
+                    weather,
+                }
+            }
             TYPE_SCORES => {
                 let total = reader.u16()?;
                 let count = reader.u8()? as usize;
@@ -1083,9 +1132,16 @@ mod tests {
             engine: 200,
             wheels: 0b10_01_00_01,
             lights: 0b01_00_01_00,
-            flags: vehicle_flags::WRECKED,
+            flags: vehicle_flags::WRECKED | vehicle_flags::SIREN,
+            colours: [3, 126, 0, 1],
+            open: 0b11_00_01_00_00_10,
         };
         assert!(vehicle.is_valid());
+        assert!(!VehicleState {
+            open: 1 << 12,
+            ..vehicle
+        }
+        .is_valid());
         assert!(!VehicleState {
             doors: 5,
             ..vehicle
@@ -1107,7 +1163,7 @@ mod tests {
         }
         .is_valid());
         assert!(!VehicleState {
-            flags: 2,
+            flags: 1 << 5,
             ..vehicle
         }
         .is_valid());
@@ -1204,6 +1260,11 @@ mod tests {
             skin: 105,
         });
         round_trip(Message::ScoresAsk);
+        round_trip(Message::World {
+            hour: 22,
+            minute: 30,
+            weather: 8,
+        });
         round_trip(Message::Scores {
             total: 1000,
             rows: vec![ScoreRow {

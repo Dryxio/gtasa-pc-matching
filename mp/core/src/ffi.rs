@@ -538,6 +538,35 @@ pub unsafe extern "C" fn mp_core_client_own_skin(client: *const Client) -> u16 {
     client.as_ref().map_or(0, |client| client.own_skin())
 }
 
+/// The world's clock and weather, when the server has said them since this was last called: 1 and they are
+/// written, or 0.
+///
+/// # Safety
+/// As `mp_core_client_free`; the three point to a byte each.
+#[no_mangle]
+pub unsafe extern "C" fn mp_core_client_take_world(
+    client: *mut Client,
+    hour: *mut u8,
+    minute: *mut u8,
+    weather: *mut u8,
+) -> i32 {
+    let Some(client) = client.as_mut() else {
+        return 0;
+    };
+    if hour.is_null() || minute.is_null() || weather.is_null() {
+        return 0;
+    }
+    match client.take_world() {
+        Some(world) => {
+            *hour = world.0;
+            *minute = world.1;
+            *weather = world.2;
+            1
+        }
+        None => 0,
+    }
+}
+
 /// Asks the server for the scores, which `mp_core_client_scores` then gives.
 ///
 /// # Safety

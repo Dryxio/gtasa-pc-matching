@@ -50,6 +50,7 @@ This folder is not part of the upstream project (Almamu/gtasa-pc-matching). It l
 | `src/Game/Control/script.cpp` | the top of `CTheScripts::Process` | `MpGameWorldIsServers()`: given a server, the story's script doesn't run and the player is made by the module |
 | `src/Game/Core/main.cpp` | the end of `Render2dStuffAfterFade` | `MpGameDrawUi()`: the chat, the kill feed and the players' names, drawn over the game's own display |
 | `src/Game/Peds/PlayerPed.cpp` | where the player's group of movement animations is chosen | under a server every player walks as its model does, as the game's second player already did |
+| `src/Game/Vehicles/Vehicle.cpp` | the top of `CVehicle::ProcessSirenAndHorn` | `MpGameVehicleHornHook()`: a remote player's vehicle has its horn and siren from its own game, not from the local pad |
 | `src/Game/Weapons/Weapon.cpp` | the top of `CWeapon::GenerateDamageEvent` | `MpGameDamageHook()`: a bullet or a blow on a remote player, or a remote player's, does nothing here; the local player's is told to the server, with the piece of the body it hit; a remote player's gas or spray on the local player is told as its doing |
 | `src/Game/Vehicles/Vehicle.cpp` | the top of `CVehicle::InflictDamage` | `MpGameVehicleDamageHook()`: a vehicle is damaged by the game that simulates it; the local player's bullet on another game's is told to the server, and a remote player's shown bullet does nothing to this game's |
 | `src/Game/Weapons/Weapon.cpp` | `CWeapon::FireInstantHit` and `CWeapon::DoBulletImpact`, where a bullet bursts a tyre | the same hook, with the wheel |
@@ -146,7 +147,8 @@ prints each vehicle's health and parts as the game that has it and the games tha
 game with weapons the bench also prints its bullets that hit, the times it was hurt, the deaths it was told of and
 its health as the server had it. A script holds a weapon with `weapon <n>`, points its camera with `look player`
 (at the nearest other player; `look head` at its head, wherever that is), `look <x> <y> <z>` or `look away`, and
-hurts itself with `hurt <n>`. `say <text>` says a line in the chat, and `hud 0` hides the game's own display
+hurts itself with `hurt <n>`. `carcolour <a> <b>`, `siren <0|1>` and `door <n> <0-3>` change the vehicle it sits in, and `world` says the
+clock and weather its game has. `say <text>` says a line in the chat, and `hud 0` hides the game's own display
 (the weapon, the clock, the money, the radar).
 
 ## Status
@@ -221,6 +223,14 @@ Phase 2, first step. What works:
 - **The scores.** While `Tab` is held the game asks the server each second for the scores: how many players are
   on and the first 50 by kills, the asker's own line among them, with deaths and ping. The server counts kills and
   deaths. Seen in a windowed game; the counting is the server's test.
+- **The world's clock and weather** are the server's (`$SAO_TIME`, `$SAO_WEATHER`, each weather in turn for
+  `$SAO_WEATHER_SECONDS`; the bench's `--time` and `--weather`): told to a game when it joins, when the weather
+  changes and every half minute. Seen in two windowed games: the same minute and the same rain.
+- **What a vehicle is, beyond its place and damage**: its four colours, its engine running, its lights, its horn,
+  its siren and how far each door stands open go with its samples, and the games that show it make it so. The
+  game read the local pad for the horn and siren of any player's vehicle: a remote player's now has its own
+  game's. Run with the bench: a police car repainted, its siren on, its bonnet and a door open, at night, the
+  same in the other game's log and screenshot; a horn held two seconds, heard as long by the other game's log.
 - **The interface over the game** (`mp/client/src/ui.cpp`, `text.cpp`): the chat (top left; `T` opens it, Enter
   sends, Escape closes, Cmd/Ctrl+V pastes; it goes away 10 s after its last line), the kill feed (top right, under
   the game's own display), a line when a player joins or leaves, and the players' names over their heads (to
@@ -292,8 +302,8 @@ Known gaps, next:
 
 - **Only what was tried is known to work**: run, sprint, duck, run back, and driving a car. The jump is 40 cm off
   on average; the climb, the fall and swimming haven't been looked at.
-- **What a vehicle is, beyond where it is and its damage, isn't sent**: colour, lights on or off, horn, siren,
-  doors open, the engine running. A vehicle another game simulates isn't damaged by this player's car running
+- **Vehicles, what's left.** A door is open in four steps, not as it swings; a vehicle's extras (a taxi's light,
+  hydraulics, nitro, a paint job, the radio) aren't sent. A vehicle another game simulates isn't damaged by this player's car running
   into it (only the other game's side of the crash counts), nor by its fire, and a blast doesn't push it; a
   vehicle no game simulates (its owner gone) takes nothing. A shot at a tyre wasn't seen to burst one in a run
   (the bench's aim never found the wheel): the path is written, not proven. An
@@ -328,8 +338,8 @@ Known gaps, next:
   and throws, not from shots that missed. The server has no map, so a hit through a wall counts, and the piece
   of the body hit is the claim's. What a weapon takes is a table in the server's code (mp/server/src/lib.rs,
   `weapon`): a gamemode will set it, and the limbs can then differ as the head does.
-- **The world without the story** is bare: no pickups, no parked cars of the script's, no interiors' rules, the
-  clock starts at noon in every game and each game has its own weather. `$GTASA_MP_STORY` runs the story's script
+- **The world without the story** is bare: no pickups, no parked cars of the script's, no interiors' rules. The
+  weather changes by the server's list, not by the game's own regions. `$GTASA_MP_STORY` runs the story's script
   as before. A new game or a loaded save while connected isn't handled.
 - **What a player looks like** is one of the game's peds (276 models) or the story's player in its first clothes:
   no clothes, haircut or tattoos of the story's player yet. A model is loaded when first seen, which stops the

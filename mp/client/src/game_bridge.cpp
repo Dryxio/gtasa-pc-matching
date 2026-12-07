@@ -8,6 +8,7 @@
 #include "Clothes/clothes.h"
 #include "Control/cheat.h"
 #include "Core/Camera.h"
+#include "Core/clock.h"
 #include "Core/General.h"
 #include "Core/Pad.h"
 #include "Core/Pools.h"
@@ -29,6 +30,7 @@
 #include "RwStuff/handy.h"
 #include "Renderer/sprite2d.h"
 #include "Renderer/Streaming.h"
+#include "Renderer/weather.h"
 #include "Task/TaskAttack.h"
 #include "Task/TaskBasic.h"
 #include "Task/TaskCar.h"
@@ -1413,6 +1415,107 @@ static void ReadDamage(CVehicle *vehicle, MpVehicleState *state)
     }
 }
 
+// What a vehicle is beyond its place and its damage: its colours, whether its engine runs, its lights, its horn
+// and its siren, and how far its doors stand open.
+static void ReadDetails(CVehicle *vehicle, MpVehicleState *state)
+{
+    state->colours[0] = vehicle->m_colour1;
+    state->colours[1] = vehicle->m_colour2;
+    state->colours[2] = vehicle->m_colour3;
+    state->colours[3] = vehicle->m_colour4;
+    if (vehicle->m_nVehicleFlags.bEngineOn)
+        state->flags |= MP_VEHICLE_ENGINE;
+    if (vehicle->m_nVehicleFlags.bLightsOn)
+        state->flags |= MP_VEHICLE_LIGHTS;
+    if (vehicle->m_cHorn != 0)
+        state->flags |= MP_VEHICLE_HORN;
+    if (vehicle->m_nVehicleFlags.bSirenOrAlarm)
+        state->flags |= MP_VEHICLE_SIREN;
+    state->open = 0;
+    if (vehicle->GetBaseVehicleType() == VEHICLE_TYPE_CAR) {
+        CAutomobile *car = (CAutomobile *)vehicle;
+        for (int door = 0; door < MAX_DOORS; door++) {
+            if (vehicle->IsDoorMissing((eDoors)door))
+                continue;
+            float ratio = car->Door[door].GetAngleOpenRatio();
+            int open = (int)(ratio * 3.0f + 0.5f);
+            state->open |= (uint16_t)((open < 0 ? 0 : open > 3 ? 3 : open) << (door * 2));
+        }
+    }
+}
+
+// What ShowDetails last did to each vehicle another game simulates, by its handle: its doors as last put, and its
+// horn and siren, which the game asks for when a remote player drives it (MpGameVehicleHornHook).
+static std::map<int, uint16_t> shownOpen;
+static std::map<int, uint8_t> shownFlags;
+
+// Makes a vehicle another game simulates look and sound as that game says.
+static void ShowDetails(int handle, CVehicle *vehicle, const MpVehicleState *state)
+{
+    if ((state->flags & MP_VEHICLE_WRECKED) || vehicle->GetStatus() == STATUS_WRECKED)
+        return;
+    vehicle->m_colour1 = state->colours[0];
+    vehicle->m_colour2 = state->colours[1];
+    vehicle->m_colour3 = state->colours[2];
+    vehicle->m_colour4 = state->colours[3];
+    vehicle->m_nVehicleFlags.bEngineOn = (state->flags & MP_VEHICLE_ENGINE) != 0;
+    // its lights are its own game's to decide, not this game's clock's
+    vehicle->OverrideLights = state->flags & MP_VEHICLE_LIGHTS ? FORCE_CAR_LIGHTS_ON : FORCE_CAR_LIGHTS_OFF;
+    vehicle->m_nVehicleFlags.bLightsOn = (state->flags & MP_VEHICLE_LIGHTS) != 0;
+    vehicle->m_nVehicleFlags.bSirenOrAlarm = (state->flags & MP_VEHICLE_SIREN) != 0;
+    if (vehicle->pDriver == NULL || !vehicle->pDriver->IsPlayer())
+        vehicle->m_cHorn = state->flags & MP_VEHICLE_HORN ? 1 : 0;
+    shownFlags[handle] = state->flags;
+
+    if (vehicle->GetBaseVehicleType() != VEHICLE_TYPE_CAR)
+        return;
+    CAutomobile *car = (CAutomobile *)vehicle;
+    std::map<int, uint16_t>::iterator found = shownOpen.find(handle);
+    uint16_t before = found == shownOpen.end() ? 0 : found->second;
+    for (int door = 0; door < MAX_DOORS; door++) {
+        int open = (state->open >> (door * 2)) & 3;
+        if (open == ((before >> (door * 2)) & 3) || vehicle->IsDoorMissing((eDoors)door))
+            continue;
+        int node = CDamageManager::GetCarNodeIndexFromDoor((eDoors)door);
+        if (car->m_aCarNodes[node] != NULL)
+            vehicle->OpenDoor(NULL, node, (eDoors)door, open / 3.0f, false);
+    }
+    shownOpen[handle] = state->open;
+}
+
+// Called by the game where a player's vehicle takes its horn and siren from the pad (CVehicle::ProcessSirenAndHorn,
+// which reads the local pad whoever drives): a remote player's vehicle has them from its own game, and true.
+bool MpGameVehicleHornHook(CVehicle *vehicle)
+{
+    CPed *driver = vehicle->pDriver;
+    if (driver == NULL || !driver->IsPlayer() || !((CPlayerPed *)driver)->GetPlayerData()->m_bMpRemote)
+        return false;
+    std::map<int, uint8_t>::iterator found = shownFlags.find(CPools::GetVehiclePool().GetIndex(vehicle));
+    uint8_t flags = found == shownFlags.end() ? 0 : found->second;
+    vehicle->m_cHorn = flags & MP_VEHICLE_HORN ? 1 : 0;
+    vehicle->m_nVehicleFlags.bSirenOrAlarm = (flags & MP_VEHICLE_SIREN) != 0;
+    return true;
+}
+
+// The world's clock and weather, as the server says: the clock is set when it's more than two minutes off (it runs
+// a minute a second in every game), and the weather comes at once the first time, then as the game changes it.
+void MpGameSetWorld(uint8_t hour, uint8_t minute, uint8_t weather)
+{
+    int off = (int)CClock::GetGameClockHours() * 60 + CClock::GetGameClockMinutes() - ((int)hour * 60 + minute);
+    if (off < 0)
+        off = -off;
+    if (off > 720)
+        off = 1440 - off;
+    if (off > 2)
+        CClock::SetGameClock(hour, minute, 0);
+    static bool told = false;
+    if (!told)
+        CWeather::ForceWeatherNow(weather);
+    else if (CWeather::ForcedWeatherType != weather)
+        CWeather::ForceWeather(weather);
+    told = true;
+}
+
 // The parts last put on each vehicle another game simulates, by its handle: only what changed is done again.
 static std::map<int, MpVehicleState> shownDamage;
 
@@ -1525,6 +1628,7 @@ int MpGameVehicleRead(int handle, MpVehicleState *state, uint16_t *model)
     state->turn_speed[2] = turning.z * kStepsPerSecond;
     RotationOf(vehicle->GetMatrix(), state->rotation);
     ReadDamage(vehicle, state);
+    ReadDetails(vehicle, state);
     *model = (uint16_t)vehicle->GetModelIndex();
     return 1;
 }
@@ -1555,8 +1659,10 @@ void MpGameVehicleSetOwned(int handle, int owned)
     // Nothing in this game damages a vehicle another game simulates: its damage is that game's to report, and
     // comes with its synchronisation.
     bool proof = !owned;
-    if (owned)
+    if (owned) {
         shownDamage.erase(handle);  // its parts are this game's to change now
+        vehicle->OverrideLights = NO_CAR_LIGHT_OVERRIDE;  // and its lights its clock's
+    }
     vehicle->m_nPhysicalFlags.bNotDamagedByBullets = proof;
     vehicle->m_nPhysicalFlags.bNotDamagedByFlames = proof;
     vehicle->m_nPhysicalFlags.bNotDamagedByCollisions = proof;
@@ -1623,7 +1729,10 @@ int MpGameVehicleCreate(uint16_t modelNumber, const MpVehicleState *state)
     int handle = CPools::GetVehiclePool().GetIndex(vehicle);
     MpGameVehicleSetOwned(handle, 0);
     shownDamage.erase(handle);
+    shownOpen.erase(handle);
+    shownFlags.erase(handle);
     ShowDamage(handle, vehicle, state, true);
+    ShowDetails(handle, vehicle, state);
     return handle;
 }
 
@@ -1635,6 +1744,7 @@ int MpGameVehicleUpdate(int handle, const MpVehicleState *state)
     if (vehicle == NULL)
         return 0;
     ShowDamage(handle, vehicle, state, false);
+    ShowDetails(handle, vehicle, state);
     CVector target(state->position[0], state->position[1], state->position[2]);
     CVector gap = target - vehicle->GetPosition();
     if (gap.Magnitude() > kVehicleJumpDistance) {
@@ -2299,7 +2409,7 @@ void MpGameSkipCutscene(void)
 int MpGameTestCommand(const char *line)
 {
     char name[32];
-    int value;
+    int value, second;
     float x, y, z, heading;
     CPlayerPed *ped = FindPlayerPed();
 
@@ -2336,6 +2446,36 @@ int MpGameTestCommand(const char *line)
         MpUiKeyDown(strcmp(name, "open") == 0 ? MP_KEY_OPEN : strcmp(name, "enter") == 0 ? MP_KEY_ENTER
                     : strcmp(name, "escape") == 0 ? MP_KEY_ESCAPE : strcmp(name, "backspace") == 0 ? MP_KEY_BACKSPACE
                     : MP_KEY_OTHER);
+        return 1;
+    }
+    if (sscanf(line, "carcolour %d %d", &value, &second) == 2) {
+        // the colours of the vehicle the player sits in
+        if (ped == NULL || !ped->m_nPedFlags.bInVehicle || ped->m_pMyVehicle == NULL)
+            return 0;
+        ped->m_pMyVehicle->m_colour1 = (uint8)value;
+        ped->m_pMyVehicle->m_colour2 = (uint8)second;
+        return 1;
+    }
+    if (sscanf(line, "door %d %d", &value, &second) == 2) {
+        // a door of the vehicle the player sits in (0 the bonnet, 1 the boot, 2 to 5 the doors), 0 shut to 3 wide open
+        if (ped == NULL || !ped->m_nPedFlags.bInVehicle || ped->m_pMyVehicle == NULL ||
+            ped->m_pMyVehicle->GetBaseVehicleType() != VEHICLE_TYPE_CAR || value < 0 || value >= MAX_DOORS)
+            return 0;
+        int node = CDamageManager::GetCarNodeIndexFromDoor((eDoors)value);
+        ped->m_pMyVehicle->OpenDoor(NULL, node, (eDoors)value, second / 3.0f, false);
+        return 1;
+    }
+    if (sscanf(line, "siren %d", &value) == 1) {
+        // the siren of the vehicle the player sits in
+        if (ped == NULL || !ped->m_nPedFlags.bInVehicle || ped->m_pMyVehicle == NULL)
+            return 0;
+        ped->m_pMyVehicle->m_nVehicleFlags.bSirenOrAlarm = value != 0;
+        return 1;
+    }
+    if (strcmp(line, "world") == 0) {
+        // the clock and the weather this game has
+        fprintf(stderr, "mp: world %02d:%02d weather %d\n", (int)CClock::GetGameClockHours(),
+                (int)CClock::GetGameClockMinutes(), (int)CWeather::NewWeatherType);
         return 1;
     }
     if (strcmp(line, "gait") == 0) {

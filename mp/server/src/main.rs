@@ -3,7 +3,9 @@
 //! Until gamemodes decide them, three things come from the environment: `$SAO_SPAWN`, the places players are put in
 //! the world, in turn, as `x,y,z,heading;x,y,z,heading` (none: where each player's game has it), and
 //! `$SAO_LOADOUT`, the weapons a player is put there with, as `weapon:ammunition,weapon:ammunition` with the game's
-//! weapon numbers (none: no weapon). `$SAO_ARMOUR` is the armour they're put there with, 0 to 100 (none: 0).
+//! weapon numbers (none: no weapon). `$SAO_TIME` is the world's clock when the server starts, as `22:30` (none:
+//! noon); `$SAO_WEATHER` its weathers, as the game numbers them, each in turn for `$SAO_WEATHER_SECONDS` (none:
+//! sunny, 600). `$SAO_ARMOUR` is the armour they're put there with, 0 to 100 (none: 0).
 
 use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
@@ -71,6 +73,49 @@ fn main() -> ExitCode {
                 config.loadout.truncate(sao_core::proto::MAX_LOADOUT);
             })
         }),
+        ("SAO_TIME", |config: &mut Config, text: &str| {
+            let parts: Vec<&str> = text.trim().split(':').collect();
+            match (
+                parts.first().and_then(|hour| hour.parse::<u8>().ok()),
+                parts.get(1).and_then(|minute| minute.parse::<u8>().ok()),
+            ) {
+                (Some(hour), Some(minute)) if parts.len() == 2 && hour < 24 && minute < 60 => {
+                    config.clock_start = (hour, minute);
+                    Ok(())
+                }
+                _ => Err(format!("{text:?} isn't a time, as 22:30")),
+            }
+        }),
+        ("SAO_WEATHER", |config: &mut Config, text: &str| {
+            let weathers: Result<Vec<u8>, _> = text
+                .split(',')
+                .map(|weather| weather.trim().parse::<u8>())
+                .collect();
+            match weathers {
+                Ok(weathers)
+                    if !weathers.is_empty()
+                        && weathers
+                            .iter()
+                            .all(|&weather| weather <= sao_core::proto::MAX_WEATHER) =>
+                {
+                    config.weathers = weathers;
+                    Ok(())
+                }
+                _ => Err(format!(
+                    "{text:?} isn't a list of weathers, as 1,8 (0 to 22)"
+                )),
+            }
+        }),
+        (
+            "SAO_WEATHER_SECONDS",
+            |config: &mut Config, text: &str| match text.trim().parse::<u64>() {
+                Ok(seconds) if seconds > 0 => {
+                    config.weather_length = std::time::Duration::from_secs(seconds);
+                    Ok(())
+                }
+                _ => Err(format!("{text:?} isn't a number of seconds")),
+            },
+        ),
         ("SAO_ARMOUR", |config: &mut Config, text: &str| {
             match text.trim().parse::<u8>() {
                 Ok(armour) if armour <= sao_core::proto::FULL_ARMOUR => {
