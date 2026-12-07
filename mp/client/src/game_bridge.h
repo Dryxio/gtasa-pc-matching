@@ -28,6 +28,13 @@ int MpGameVehicleUpdate(int vehicle, const MpVehicleState *state, float strength
 // What a vehicle another game simulates ran into in this game's last step: how much the blow changed its speed, in
 // metres a second (0 for none), and the vehicle it was, or -1 for anything else.
 float MpGameVehicleImpact(int vehicle, int *other);
+// The vehicle that tows this one, or -1.
+int MpGameVehicleTowedBy(int vehicle);
+// A vehicle's moving parts, for the bench's traces: its engine's speed (a rotor's, a propeller's), how far its
+// landing gear is up (0 to 1), its moving part (an arm, a bed, a jet's nozzles, as the game counts it), its turret's
+// turn and lift in radians, whether its nitro burns, and the vehicle it tows (-1 for none).
+#define MP_VEHICLE_PARTS 7
+void MpGameVehicleParts(int vehicle, float *parts);
 // A vehicle another game simulates goes through that vehicle of this game's without touching it, or (-1) touches
 // everything again.
 void MpGameVehiclePass(int vehicle, int through);
@@ -158,6 +165,10 @@ void MpGameSkipCutscene(void);
 //                                            facing it
 //   shot <name>                              the next frame drawn, to <run's folder>/<player>-<name>.ppm (nothing
 //                                            with no window)
+//   hydraulics                               fits the vehicle the player is in with hydraulics
+//   nitro <boosts>                           fits it with that many nitro boosts (the pad's circle burns one)
+//   trailer <model>                          makes that vehicle behind the one the player drives, hooked to it
+//   unhitch                                  lets go of what the player's vehicle tows
 //   car <model>                              makes the vehicle in front of the player and sits the player in it
 //   passenger                                sits the player in the nearest vehicle's first free passenger seat
 //   look <x> <y> <z>                         while aiming, turns the camera until the crosshair is on that place

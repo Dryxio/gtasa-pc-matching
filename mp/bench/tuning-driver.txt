@@ -1,0 +1,28 @@
+# A lowrider (Blade) fitted with hydraulics and nitro on the Los Santos runway: it lifts itself, rocks on its
+# hydraulics, then drives off and burns a nitro boost. Run it with tuning-watcher.txt and
+#   --spawn "1600,-2494,13.6,4.71;1604,-2488,13.6,3.14"
+# With hydraulics the second stick lifts the car's sides and R3 all of it; the pad's circle burns the nitro.
+2.0  car 536
+3.0  warp 1600 -2494 13.6 4.71
+4.0  hydraulics
+4.0  nitro 5
+5.0  mark lift
+5.0  pad ShockButtonR 255
+6.0  pad ShockButtonR 0
+6.5  mark rock
+6.5  pad RightStickX 128
+7.2  pad RightStickX -128
+7.9  pad RightStickX 0
+7.9  pad RightStickY 128
+8.6  pad RightStickY -128
+9.3  pad RightStickY 0
+10.0 mark drive
+10.0 pad ButtonCross 255
+12.0 mark nitro
+12.0 pad ButtonCircle 255
+12.3 pad ButtonCircle 0
+17.0 mark brake
+17.0 pad ButtonCross 0
+17.0 pad ButtonSquare 255
+20.0 pad ButtonSquare 0
+21.0 quit

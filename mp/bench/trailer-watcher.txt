@@ -1,0 +1,2 @@
+# Watches trailer-driver.txt's vehicle from beside it.
+35.0 quit

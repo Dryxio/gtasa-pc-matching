@@ -1,0 +1,2 @@
+# Watches turret-driver.txt's vehicle from beside it.
+20.0 quit

@@ -1,0 +1,27 @@
+# An aeroplane (Rustler) on the Los Santos runway: it takes off, pulls its landing gear up, banks, lets its gear
+# down again and climbs away. Run it with plane-watcher.txt and
+#   --spawn "1600,-2494,13.6,4.71;1604,-2488,13.6,3.14"
+# In an aeroplane the pad's cross is the throttle; the left stick rolls it and lifts its nose (Y: 128 pulls up);
+# L2 and R2 are the rudder; R3 moves the landing gear once it's off the ground.
+2.0  car 476
+3.0  warp 1600 -2494 13.6 4.71
+5.0  mark roll
+5.0  pad ButtonCross 255
+11.0 mark take off
+11.0 pad LeftStickY 90
+13.5 pad LeftStickY 20
+14.0 mark gear up
+14.0 pad ShockButtonR 255
+14.2 pad ShockButtonR 0
+16.0 mark bank
+16.0 pad LeftStickX 80
+17.0 pad LeftStickX -80
+18.0 pad LeftStickX 0
+18.0 mark rudder
+18.0 pad RightShoulder2 255
+19.0 pad RightShoulder2 0
+19.0 mark gear down
+19.0 pad ShockButtonR 255
+19.2 pad ShockButtonR 0
+22.0 mark away
+24.0 quit

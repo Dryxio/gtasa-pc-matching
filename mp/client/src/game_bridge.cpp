@@ -46,6 +46,7 @@
 #include "Task/TaskJumpFall.h"
 #include "Task/TaskPlayer.h"
 #include "Task/TaskTypes.h"
+#include "Core/ModelIndices.h"
 #include "Vehicles/Automobile.h"
 #include "Vehicles/Bike.h"
 #include "Vehicles/Bmx.h"
@@ -53,6 +54,7 @@
 #include "Vehicles/Heli.h"
 #include "Vehicles/MonsterTruck.h"
 #include "Vehicles/Planes.h"
+#include "Vehicles/Trailer.h"
 #include "Vehicles/QuadBike.h"
 #include "Vehicles/Vehicle.h"
 #include "Core/ModelIds.h"
@@ -954,8 +956,8 @@ int MpGameTakeHurt(int *handle, uint8_t *weapon)
     return 1;
 }
 
-// Whether a vehicle of this class is one the world has. A train runs on its track and a trailer is towed: they
-// need more than a place and an orientation, and aren't synchronised yet.
+// Whether a vehicle of this class is one a player sits in. A train runs on its track: it needs more than a place
+// and an orientation, and isn't synchronised yet. (A trailer is the world's when it's towed: MpGameVehicleCreate.)
 static bool IsDrivableClass(int32 vehicleClass)
 {
     switch (vehicleClass) {
@@ -1126,6 +1128,12 @@ static int SeatOf(CVehicle *vehicle, CPed *ped)
 
 static void TurnCamera(CPlayerPed *ped);
 
+// a stick as the pad has it (-128 to 128) as the wire has it
+static int8_t StickToWire(int value)
+{
+    return (int8_t)(value < -128 ? -128 : value > 127 ? 127 : value);
+}
+
 int MpGameLocalPlayer(MpPlayerState *state, int *vehicleHandle)
 {
     *vehicleHandle = -1;
@@ -1196,6 +1204,18 @@ int MpGameLocalPlayer(MpPlayerState *state, int *vehicleHandle)
                 state->brake = (uint8_t)(brake < 0 ? 0 : brake > 255 ? 255 : brake);
                 if (pad->GetHandBrake())
                     state->flags |= MP_STATE_HANDBRAKE;
+                // the rest of what a vehicle reads off its driver's pad: the lean (a bike's rider, an aircraft's
+                // nose), the second stick (hydraulics, a turret, an arm, a jet's nozzles), the keys that turn an
+                // aircraft and the one under the second stick
+                state->lean = StickToWire(pad->GetSteeringUpDown());
+                state->stick[0] = StickToWire(pad->GetCarGunLeftRight());
+                state->stick[1] = StickToWire(pad->GetCarGunUpDown());
+                if (pad->NewState.LeftShoulder2)
+                    state->keys |= MP_DRIVE_TURN_LEFT;
+                if (pad->NewState.RightShoulder2)
+                    state->keys |= MP_DRIVE_TURN_RIGHT;
+                if (pad->NewState.ShockButtonR)
+                    state->keys |= MP_DRIVE_SPECIAL;
             }
         }
         state->flags |= MP_STATE_VEHICLE;
@@ -1680,6 +1700,16 @@ static void SetDrivingCommands(int slot, CVehicle *vehicle, const MpPlayerState 
     pad->NewState.ButtonSquare = state->brake;
     if (state->flags & MP_STATE_HANDBRAKE)
         pad->NewState.RightShoulder1 = kButtonDown;
+    pad->NewState.LeftStickY = state->lean;
+    pad->NewState.RightStickX = state->stick[0];
+    pad->NewState.RightStickY = state->stick[1];
+    if (state->keys & MP_DRIVE_TURN_LEFT)
+        pad->NewState.LeftShoulder2 = kButtonDown;
+    if (state->keys & MP_DRIVE_TURN_RIGHT)
+        pad->NewState.RightShoulder2 = kButtonDown;
+    // (an aeroplane's landing gear is put where its own game has it, not moved again by the key)
+    if ((state->keys & MP_DRIVE_SPECIAL) && vehicle->GetVehicleType() != VEHICLE_TYPE_PLANE)
+        pad->NewState.ShockButtonR = kButtonDown;
 }
 
 static void Place(CPlayerPed *ped, const MpPlayerState *state);
@@ -1726,6 +1756,116 @@ static void ReadDamage(CVehicle *vehicle, MpVehicleState *state)
     }
 }
 
+// how fast a rotor or a propeller turns (a step's turn, in radians) when the wire's spin is full
+static const float kSpinFull = 0.5f;
+// the wire's turret angles to a radian
+static const float kGunScale = 10000.0f;
+
+// A helicopter's rotor turns as the game's second "wheel" does (CHeli::ProcessControl).
+static float *SpinOf(CVehicle *vehicle)
+{
+    if (vehicle->GetVehicleType() == VEHICLE_TYPE_HELI)
+        return &((CHeli *)vehicle)->m_aWheelAngularVelocity[1];
+    if (vehicle->GetVehicleType() == VEHICLE_TYPE_PLANE)
+        return &((CPlane *)vehicle)->m_fEngineSpeed;
+    return NULL;
+}
+
+// A vehicle's moving parts, as the wire has them (mp_core.h). tow is the towed vehicle's handle plus one here: the
+// client makes it the server's id.
+static void ReadParts(CVehicle *vehicle, MpVehicleState *state)
+{
+    state->spin = 0;
+    state->gear = 0;
+    state->part = 0;
+    state->gun[0] = state->gun[1] = 0;
+    state->tow = 0;
+    if (float *spin = SpinOf(vehicle)) {
+        float turns = CMaths::Abs(*spin) / kSpinFull * 255.0f + 0.5f;
+        state->spin = (uint8_t)(turns > 255.0f ? 255.0f : turns);
+    }
+    if (vehicle->GetVehicleType() == VEHICLE_TYPE_PLANE) {
+        float gear = CMaths::Max(-1.0f, CMaths::Min(1.0f, ((CPlane *)vehicle)->m_fLGearAngle));
+        // on its way, it never reads as down or up
+        int wire = (int)(gear * 127.0f);
+        if (wire == 0 && gear != 0.0f)
+            wire = gear > 0.0f ? 1 : -1;
+        if (wire == 127 && gear != 1.0f)
+            wire = 126;
+        state->gear = (int8_t)wire;
+    }
+    if (vehicle->GetBaseVehicleType() == VEHICLE_TYPE_CAR) {
+        CAutomobile *car = (CAutomobile *)vehicle;
+        state->part = car->m_nSuspensionHydraulics;
+        state->gun[0] = (int16_t)(CMaths::Max(-3.2f, CMaths::Min(3.2f, car->GunOrientation)) * kGunScale);
+        state->gun[1] = (int16_t)(CMaths::Max(-3.2f, CMaths::Min(3.2f, car->GunElevation)) * kGunScale);
+        if (vehicle->hFlagsLocal & HF_HYDRAULICS_INSTALLED)
+            state->flags |= MP_VEHICLE_HYDRAULICS;
+        if ((vehicle->hFlagsLocal & HF_NOS_INSTALLED) && car->m_fTyreTemp < 0.0f)
+            state->flags |= MP_VEHICLE_NITRO;
+    }
+    if (vehicle->m_pVehicleBeingTowed != NULL)
+        state->tow = (uint32_t)CPools::GetVehiclePool().GetIndex(vehicle->m_pVehicleBeingTowed) + 1;
+}
+
+// Gives a vehicle another game simulates the moving parts that game says it has. Its rotor, its gear, its arm and
+// its turret are put where they are there; hydraulics are fitted as the garage fits them; its nitro burns as the
+// game burns it; and what it tows (tow: the handle plus one) is hooked up or let go by the game's own tow link.
+static void ShowParts(CVehicle *vehicle, const MpVehicleState *state)
+{
+    if (float *spin = SpinOf(vehicle))
+        *spin = (*spin < 0.0f ? -1.0f : 1.0f) * state->spin / 255.0f * kSpinFull;
+    if (vehicle->GetVehicleType() == VEHICLE_TYPE_PLANE) {
+        CPlane *plane = (CPlane *)vehicle;
+        float gear = state->gear / 127.0f;
+        if (gear == 0.0f) {
+            if (plane->m_fLGearAngle != 0.0f)
+                plane->SetGearDown();
+        } else {
+            if (plane->m_fLGearAngle == 0.0f)
+                plane->SetGearUp();  // its wheels are away from the moment it starts
+            plane->m_fLGearAngle = gear;
+        }
+    }
+    if (vehicle->GetBaseVehicleType() == VEHICLE_TYPE_CAR) {
+        CAutomobile *car = (CAutomobile *)vehicle;
+        car->m_nSuspensionHydraulics = state->part;
+        car->GunOrientation = state->gun[0] / kGunScale;
+        car->GunElevation = state->gun[1] / kGunScale;
+        bool fitted = (vehicle->hFlagsLocal & HF_HYDRAULICS_INSTALLED) != 0;
+        if (((state->flags & MP_VEHICLE_HYDRAULICS) != 0) != fitted) {
+            if (fitted) {
+                vehicle->RemoveVehicleUpgrade(MI_HYDRAULICS);
+            } else {
+                if (!CStreaming::HasModelLoaded(MI_HYDRAULICS)) {
+                    CStreaming::RequestModel(MI_HYDRAULICS, STRFLAG_FORCE_LOAD | STRFLAG_PRIORITY_LOAD);
+                    CStreaming::LoadAllRequestedModels(true);
+                }
+                if (CStreaming::HasModelLoaded(MI_HYDRAULICS))
+                    vehicle->AddVehicleUpgrade(MI_HYDRAULICS);
+            }
+        }
+        if (state->flags & MP_VEHICLE_NITRO) {
+            if (!(vehicle->hFlagsLocal & HF_NOS_INSTALLED))
+                car->NitrousControl(1);
+            if (car->m_fTyreTemp >= 0.0f)
+                car->m_fTyreTemp = -0.000001f;  // as CAutomobile::NitrousControl lights it
+        } else if ((vehicle->hFlagsLocal & HF_NOS_INSTALLED) && car->m_fTyreTemp < 0.0f) {
+            car->m_fTyreTemp = 0.000001f;  // as it leaves it burnt out
+        }
+    }
+    CVehicle *towed = state->tow != 0 ? VehicleAt((int)state->tow - 1) : NULL;
+    if (vehicle->m_pVehicleBeingTowed != towed) {
+        if (vehicle->m_pVehicleBeingTowed != NULL)
+            vehicle->m_pVehicleBeingTowed->BreakTowLink();
+        if (towed != NULL && towed != vehicle) {
+            if (towed->m_pTowingVehicle != NULL)
+                towed->BreakTowLink();
+            towed->SetTowLink(vehicle, true);
+        }
+    }
+}
+
 // What a vehicle is beyond its place and its damage: its colours, whether its engine runs, its lights, its horn
 // and its siren, and how far its doors stand open.
 static void ReadDetails(CVehicle *vehicle, MpVehicleState *state)
@@ -1753,6 +1893,7 @@ static void ReadDetails(CVehicle *vehicle, MpVehicleState *state)
             state->open |= (uint16_t)((open < 0 ? 0 : open > 3 ? 3 : open) << (door * 2));
         }
     }
+    ReadParts(vehicle, state);
 }
 
 // What ShowDetails last did to each vehicle another game simulates, by its handle: its doors as last put, and its
@@ -1777,6 +1918,7 @@ static void ShowDetails(int handle, CVehicle *vehicle, const MpVehicleState *sta
     if (vehicle->pDriver == NULL || !vehicle->pDriver->IsPlayer())
         vehicle->m_cHorn = state->flags & MP_VEHICLE_HORN ? 1 : 0;
     shownFlags[handle] = state->flags;
+    ShowParts(vehicle, state);
 
     if (vehicle->GetBaseVehicleType() != VEHICLE_TYPE_CAR)
         return;
@@ -1989,7 +2131,8 @@ int MpGameVehicleCreate(uint16_t modelNumber, const MpVehicleState *state)
     if (info == NULL || info->GetModelType() != MI_TYPE_VEHICLE)
         return -1;
     int32 vehicleClass = ((CVehicleModelInfo *)info)->GetVehicleClass();
-    if (!IsDrivableClass(vehicleClass) || CPools::GetVehiclePool().GetNoOfFreeSpaces() < 8)  // room left for the game's own
+    if ((!IsDrivableClass(vehicleClass) && vehicleClass != VEHICLE_TYPE_TRAILER) ||
+        CPools::GetVehiclePool().GetNoOfFreeSpaces() < 8)  // room left for the game's own
         return -1;
 
     uint32 flags = CStreaming::GetModelFlags(model);
@@ -2024,6 +2167,9 @@ int MpGameVehicleCreate(uint16_t modelNumber, const MpVehicleState *state)
         break;
     case VEHICLE_TYPE_BOAT:
         vehicle = new CBoat(model, MISSION_VEHICLE);
+        break;
+    case VEHICLE_TYPE_TRAILER:
+        vehicle = new CTrailer(model, MISSION_VEHICLE);
         break;
     default:
         vehicle = new CAutomobile(model, MISSION_VEHICLE, true);
@@ -2102,6 +2248,37 @@ float MpGameVehicleImpact(int handle, int *otherHandle)
     return vehicle->GetDamageImpulseMagnitude() / vehicle->GetMass() * kStepsPerSecond;
 }
 
+int MpGameVehicleTowedBy(int handle)
+{
+    CVehicle *vehicle = VehicleAt(handle);
+    if (vehicle == NULL || vehicle->m_pTowingVehicle == NULL)
+        return -1;
+    return CPools::GetVehiclePool().GetIndex(vehicle->m_pTowingVehicle);
+}
+
+void MpGameVehicleParts(int handle, float *parts)
+{
+    for (int i = 0; i < MP_VEHICLE_PARTS; i++)
+        parts[i] = 0.0f;
+    parts[6] = -1.0f;
+    CVehicle *vehicle = VehicleAt(handle);
+    if (vehicle == NULL)
+        return;
+    if (float *spin = SpinOf(vehicle))
+        parts[0] = *spin;
+    if (vehicle->GetVehicleType() == VEHICLE_TYPE_PLANE)
+        parts[1] = ((CPlane *)vehicle)->m_fLGearAngle;
+    if (vehicle->GetBaseVehicleType() == VEHICLE_TYPE_CAR) {
+        CAutomobile *car = (CAutomobile *)vehicle;
+        parts[2] = car->m_nSuspensionHydraulics;
+        parts[3] = car->GunOrientation;
+        parts[4] = car->GunElevation;
+        parts[5] = car->m_fTyreTemp < 0.0f ? 1.0f : 0.0f;
+    }
+    if (vehicle->m_pVehicleBeingTowed != NULL)
+        parts[6] = (float)CPools::GetVehiclePool().GetIndex(vehicle->m_pVehicleBeingTowed);
+}
+
 // The game's own way of having one thing go through another (CPhysical::m_pNOCollisionVehicle, which
 // CVehicle::SpecialEntityPreCollisionStuff reads for both of the two).
 void MpGameVehiclePass(int handle, int through)
@@ -2121,6 +2298,15 @@ void MpGameVehicleOrder(const int *handles, int count)
         CVehicle *vehicle = VehicleAt(handles[i]);
         if (vehicle == NULL || vehicle->m_pMovingListNode == NULL)
             continue;  // at rest: the game puts it back in the list when it moves
+        if (vehicle->m_pTowingVehicle != NULL)
+            continue;  // towed: it goes with the one that tows it
+        // what it tows is stepped right after it, as the game has the two when it hooks them up
+        // (CTrailer::SetTowLink)
+        CVehicle *towed = vehicle->m_pVehicleBeingTowed;
+        if (towed != NULL && towed->m_pMovingListNode != NULL) {
+            towed->RemoveFromMovingList();
+            towed->AddToMovingList();
+        }
         vehicle->RemoveFromMovingList();
         vehicle->AddToMovingList();  // at the head: the last put there is the first stepped
     }
@@ -2307,6 +2493,20 @@ static bool UpdateSeat(int slot, CPlayerPed *ped, const MpPlayerState *state, in
     // on foot, in its own game
     if (sat) {
         CVehicle *leaving = ped->m_pMyVehicle;
+        // Thrown off (a bike that fell, a quad that rolled): it didn't get out, so it isn't shown stepping off. It
+        // is where its own game has it at once, moving as it moves there, and down as that game says.
+        // (Its own game may have it a few frames in the task that knocks it off before it's down: by then it's
+        // stepping off here, which this cuts short.)
+        if ((state->flags & MP_STATE_BODY) && state->body == MP_BODY_DOWN) {
+            if (leaving->pDriver == ped)
+                leaving->SetCarDoorLocks(CARLOCK_UNLOCKED);
+            WarpOut(ped, leaving);
+            Place(ped, state);
+            ped->SetMoveSpeed(CVector(state->velocity[0], state->velocity[1], state->velocity[2]) / kStepsPerSecond);
+            SetStage(slot, STAGE_FOOT, -1, 0);
+            fprintf(stderr, "mp: player in slot %d was thrown off its vehicle\n", slot);
+            return true;
+        }
         if (remoteStage[slot] != STAGE_LEAVING) {
             if (leaving->pDriver == ped)
                 leaving->SetCarDoorLocks(CARLOCK_UNLOCKED);
@@ -2329,8 +2529,15 @@ static bool UpdateSeat(int slot, CPlayerPed *ped, const MpPlayerState *state, in
         ped->GetPedIntelligence()->AddTaskDefault(new CTaskSimplePlayerOnFoot(), false);
         SetStage(slot, STAGE_FOOT, -1, 0);
     } else if (remoteStage[slot] == STAGE_LEAVING) {
-        // out of the seat: the rest of getting out (closing the door) plays before it's moved again
-        if (ped->GetPedIntelligence()->FindTaskActiveByType(CTaskTypes::TASK_COMPLEX_LEAVE_CAR) != NULL &&
+        // out of the seat: the rest of getting out (closing the door) plays before it's moved again, unless it
+        // was thrown off and is down
+        bool down = (state->flags & MP_STATE_BODY) && state->body == MP_BODY_DOWN;
+        if (down) {
+            ped->GetPedIntelligence()->FlushImmediately(false);
+            ped->GetPedIntelligence()->AddTaskDefault(new CTaskSimplePlayerOnFoot(), false);
+            Place(ped, state);
+            fprintf(stderr, "mp: player in slot %d was thrown off its vehicle\n", slot);
+        } else if (ped->GetPedIntelligence()->FindTaskActiveByType(CTaskTypes::TASK_COMPLEX_LEAVE_CAR) != NULL &&
             now - remoteStageSince[slot] < kLeaveMs) {
             pad->OldState = pad->NewState;
             pad->NewState.Clear();
@@ -3603,6 +3810,42 @@ int MpGameTestCommand(const char *line)
             car->Damage.SetWheelStatus(REAR_LEFT_WHEEL, DT_WHEEL_BURST);
             vehicle->m_nHealth = 600.0f;
         }
+        return 1;
+    }
+    if (strncmp(line, "hydraulics", 10) == 0 || sscanf(line, "nitro %d", &value) == 1) {
+        // the vehicle the player is in, fitted as the garage fits it: hydraulics, or that many nitro boosts
+        CVehicle *vehicle = ped->m_nPedFlags.bInVehicle ? ped->m_pMyVehicle : NULL;
+        if (vehicle == NULL || vehicle->GetBaseVehicleType() != VEHICLE_TYPE_CAR)
+            return 0;
+        if (line[0] == 'n') {
+            ((CAutomobile *)vehicle)->NitrousControl((int8)value);
+            return 1;
+        }
+        if (!CStreaming::HasModelLoaded(MI_HYDRAULICS)) {
+            CStreaming::RequestModel(MI_HYDRAULICS, STRFLAG_FORCE_LOAD | STRFLAG_PRIORITY_LOAD);
+            CStreaming::LoadAllRequestedModels(true);
+        }
+        vehicle->AddVehicleUpgrade(MI_HYDRAULICS);
+        return 1;
+    }
+    if (sscanf(line, "trailer %d", &value) == 1) {
+        // a vehicle of that model made behind the one the player drives, and hooked to it as backing up to it does
+        CVehicle *tractor = ped->m_nPedFlags.bInVehicle ? ped->m_pMyVehicle : NULL;
+        if (tractor == NULL)
+            return 0;
+        CVehicle *trailer = CCheat::VehicleCheat(value);
+        if (trailer == NULL)
+            return 0;
+        trailer->Teleport(tractor->GetPosition() - tractor->GetMatrix().GetForward() * 9.0f, false);
+        trailer->SetHeading(tractor->GetHeading());
+        return trailer->SetTowLink(tractor, true) ? 1 : 0;
+    }
+    if (strncmp(line, "unhitch", 7) == 0) {
+        CVehicle *tractor = ped->m_nPedFlags.bInVehicle ? ped->m_pMyVehicle : NULL;
+        if (tractor == NULL)
+            return 0;
+        if (tractor->m_pVehicleBeingTowed != NULL)  // (the game may have let it go itself: braking hard does)
+            tractor->m_pVehicleBeingTowed->BreakTowLink();
         return 1;
     }
     if (sscanf(line, "car %d", &value) == 1) {

@@ -471,6 +471,62 @@ fn a_vehicle_outlives_its_owner() {
     server.stop();
 }
 
+/// A vehicle that tows another has it simulated by its own game; what it can't be towing isn't believed.
+#[test]
+fn a_towed_vehicle_goes_with_the_one_that_tows_it() {
+    let (server, mut driver, mut watcher, vehicle_id) = with_a_vehicle(Config::default());
+    watcher.register_vehicle(5, 435, vehicle_at(14.0, 10.0));
+    let trailer_id = loop {
+        if let VehicleEvent::Registered {
+            token: 5,
+            vehicle_id,
+        } = next_event(&mut [&mut driver, &mut watcher], 1)
+        {
+            break vehicle_id;
+        }
+    };
+    assert!(watcher.owns_vehicle(trailer_id));
+
+    // towing itself, or a vehicle that isn't there: passed on as towing nothing
+    driver.set_state(sat_in(vehicle_id, 0, 11.0, 10.0));
+    for tow in [vehicle_id, 9999] {
+        let state = VehicleState {
+            tow,
+            spin: tow as u8,
+            ..vehicle_at(11.0, 10.0)
+        };
+        driver.set_vehicle(vehicle_id, state);
+        assert!(pump(
+            &mut [&mut driver, &mut watcher],
+            Duration::from_secs(5),
+            |clients| seen_vehicle(clients[1], vehicle_id)
+                .map_or(false, |vehicle| vehicle.state.spin == tow as u8)
+        ));
+        assert_eq!(seen_vehicle(&watcher, vehicle_id).unwrap().state.tow, 0);
+        assert!(watcher.owns_vehicle(trailer_id));
+    }
+
+    // the trailer behind it: the others see the link, and the trailer is the driver's game's
+    driver.set_vehicle(
+        vehicle_id,
+        VehicleState {
+            tow: trailer_id,
+            ..vehicle_at(11.0, 10.0)
+        },
+    );
+    assert!(pump(
+        &mut [&mut driver, &mut watcher],
+        Duration::from_secs(5),
+        |clients| {
+            clients[0].owns_vehicle(trailer_id)
+                && !clients[1].owns_vehicle(trailer_id)
+                && seen_vehicle(clients[1], vehicle_id)
+                    .map_or(false, |vehicle| vehicle.state.tow == trailer_id)
+        }
+    ));
+    server.stop();
+}
+
 /// Vehicles no game has, and vehicles that aren't the sender's.
 #[test]
 fn a_cheats_vehicles_are_refused() {

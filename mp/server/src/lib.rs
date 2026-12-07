@@ -718,6 +718,8 @@ const STEALTH_REACH: f32 = 3.5;
 const STEALTH_TIME: Duration = Duration::from_millis(1800);
 /// How far from a vehicle's middle a hit on it can be.
 const VEHICLE_REACH: f32 = 12.0;
+/// how far behind a vehicle the one it tows can be, centre to centre: the longest trailer's, with room
+const TOW_REACH: f32 = 20.0;
 /// What a blast up close takes from a vehicle, as the game's does (a new one has 1000).
 const VEHICLE_BLAST_DAMAGE: f32 = 1100.0;
 /// The weapon a death in a vehicle that blew up is told as, the game's number for it.
@@ -1257,7 +1259,20 @@ impl Server {
                 }
                 Message::Vehicles(samples) => {
                     let mut violation = None;
-                    for (vehicle_id, state) in samples {
+                    for (vehicle_id, mut state) in samples {
+                        // what it says it tows is believed of another vehicle of the world, close behind it,
+                        // with nobody at its wheel
+                        if state.tow != 0 {
+                            let believed = state.tow != vehicle_id
+                                && self.vehicles.get(&state.tow).is_some_and(|towed| {
+                                    towed.seats[0] == 0
+                                        && distance(&towed.state.position, &state.position)
+                                            <= TOW_REACH
+                                });
+                            if !believed {
+                                state.tow = 0;
+                            }
+                        }
                         let Some(vehicle) = self.vehicles.get_mut(&vehicle_id) else {
                             continue; // gone since it was sent
                         };
@@ -2305,8 +2320,9 @@ impl Server {
         ));
     }
 
-    /// Gives each vehicle the owner it should have: its driver's game; or the owner it has, while that player is
-    /// near; or the nearest player's; or nobody's. The one that owned it and the one that does are told.
+    /// Gives each vehicle the owner it should have: its driver's game; or the game of the vehicle that tows it; or
+    /// the owner it has, while that player is near; or the nearest player's; or nobody's. The one that owned it
+    /// and the one that does are told.
     fn settle_owners(&mut self) {
         let places: Vec<(u16, [f32; 3])> = self
             .players
@@ -2318,6 +2334,13 @@ impl Server {
             })
             .collect();
         let keep = self.config.owner_distance;
+        // a towed vehicle is simulated with the one that tows it: the two are one thing to the game
+        let towed: HashMap<u32, u16> = self
+            .vehicles
+            .values()
+            .filter(|vehicle| vehicle.state.tow != 0 && vehicle.owner != 0)
+            .map(|vehicle| (vehicle.state.tow, vehicle.owner))
+            .collect();
         for vehicle in self.vehicles.values_mut() {
             let place = vehicle.state.position;
             let near = |player_id: u16| {
@@ -2329,6 +2352,8 @@ impl Server {
             let driver = vehicle.seats[0];
             let owner = if driver != 0 && places.iter().any(|&(id, _)| id == driver) {
                 driver
+            } else if let Some(&puller) = towed.get(&vehicle.id) {
+                puller
             } else if vehicle.owner != 0 && near(vehicle.owner) {
                 vehicle.owner
             } else {

@@ -422,6 +422,26 @@ void ForgetVehicle(uint32_t id)
     vehicles.erase(found);
 }
 
+// Asks the server to make a vehicle of this game's the world's.
+void AskForVehicle(int handle)
+{
+    // asked again after a while, as the server refuses a vehicle too far from where it has the player: with the
+    // same token, so that an answer that was only late doesn't make the server name the vehicle twice
+    auto asked = tokenByHandle.find(handle);
+    Clock::time_point now = Clock::now();
+    if (asked == tokenByHandle.end() || now - asked->second.when >= kRegisterAgain) {
+        MpVehicleState state = {};
+        uint16_t model = 0;
+        if (MpGameVehicleRead(handle, &state, &model)) {
+            state.tow = 0;
+            uint32_t token = asked == tokenByHandle.end() ? nextToken++ : asked->second.token;
+            tokenByHandle[handle] = {token, now};
+            handleByToken[token] = handle;
+            mp_core_client_register_vehicle(client, token, model, &state);
+        }
+    }
+}
+
 // The local player's vehicle, for its state: the server's id for it, asked for if the server doesn't know the
 // vehicle yet. Until the answer the player is sent as on foot.
 void NameOwnVehicle(MpPlayerState &own, int handle)
@@ -433,21 +453,33 @@ void NameOwnVehicle(MpPlayerState &own, int handle)
         own.vehicle_id = known->second;
         return;
     }
-    // asked again after a while, as the server refuses a vehicle too far from where it has the player: with the
-    // same token, so that an answer that was only late doesn't make the server name the vehicle twice
-    auto asked = tokenByHandle.find(handle);
-    Clock::time_point now = Clock::now();
-    if (asked == tokenByHandle.end() || now - asked->second.when >= kRegisterAgain) {
-        MpVehicleState state = {};
-        uint16_t model = 0;
-        if (MpGameVehicleRead(handle, &state, &model)) {
-            uint32_t token = asked == tokenByHandle.end() ? nextToken++ : asked->second.token;
-            tokenByHandle[handle] = {token, now};
-            handleByToken[token] = handle;
-            mp_core_client_register_vehicle(client, token, model, &state);
-        }
-    }
+    AskForVehicle(handle);
     own.flags &= ~(MP_STATE_VEHICLE | MP_STATE_ENTERING | MP_STATE_HANDBRAKE);
+}
+
+// What a vehicle tows is, to the game, the towed vehicle's handle plus one (game_bridge.cpp's ReadParts), and to
+// the server its id: 0 for none, or for one that isn't the world's.
+uint32_t TowedId(uint32_t handlePlusOne)
+{
+    auto found = vehicleIdByHandle.find((int)handlePlusOne - 1);
+    return handlePlusOne != 0 && found != vehicleIdByHandle.end() ? found->second : 0;
+}
+
+// Whether a vehicle another game simulates is towed by one this game simulates: until the server hands it over
+// (it goes with the one that tows it), it's this game's physics', not pulled back to where it was left.
+bool TowedHere(int handle)
+{
+    auto tractor = vehicleIdByHandle.find(MpGameVehicleTowedBy(handle));
+    if (tractor == vehicleIdByHandle.end())
+        return false;
+    auto found = vehicles.find(tractor->second);
+    return found != vehicles.end() && found->second.owned;
+}
+
+uint32_t TowedHandle(uint32_t id)
+{
+    auto found = id != 0 ? vehicles.find(id) : vehicles.end();
+    return found != vehicles.end() && found->second.handle >= 0 ? (uint32_t)found->second.handle + 1 : 0;
 }
 
 // Tells the core where the vehicles this game simulates are; one the game has deleted is no longer the world's.
@@ -462,6 +494,10 @@ void SendOwnVehicles()
         MpVehicleState state = {};
         uint16_t model = 0;
         if (MpGameVehicleRead(view.handle, &state, &model)) {
+            // what it tows becomes the world's too, if it isn't yet (a trailer nobody ever sat in)
+            if (state.tow != 0 && vehicleIdByHandle.find((int)state.tow - 1) == vehicleIdByHandle.end())
+                AskForVehicle((int)state.tow - 1);
+            state.tow = TowedId(state.tow);
             mp_core_client_set_vehicle(client, entry->first, &state);
             SayDamage(entry->first, view, state);
             ++entry;
@@ -511,7 +547,9 @@ void TakeVehicleEvents()
                 view.gap = -1.0f;
                 // handed a vehicle this game doesn't have yet: made where it was last heard to be
                 if (view.handle < 0 && !view.samples.empty()) {
-                    view.handle = MpGameVehicleCreate(view.model, &view.samples.back().state);
+                    MpVehicleState last = view.samples.back().state;
+                    last.tow = 0;
+                    view.handle = MpGameVehicleCreate(view.model, &last);
                     if (view.handle >= 0)
                         vehicleIdByHandle[view.handle] = event.vehicle_id;
                 }
@@ -782,6 +820,7 @@ void UpdateVehicles(bool haveOwn, const MpPlayerState &own)
             continue;
         uint32_t time = serverTime >= 0 ? (uint32_t)serverTime - vehicleDelayMs : view.samples.back().time;
         MpVehicleState state = VehicleStateAt(view.samples, time);
+        state.tow = TowedHandle(state.tow);
         float distance = Distance(state.position, own.position);
         if (view.handle >= 0) {
             float gap = 0.0f;
@@ -791,7 +830,9 @@ void UpdateVehicles(bool haveOwn, const MpPlayerState &own)
                 view.handle = -1;
                 view.gap = -1.0f;
             } else if (MpGameVehicleGap(view.handle, &state, &gap) &&
-                       MpGameVehicleUpdate(view.handle, &state, PullStrength(entry.first, view, serverTime, gap))) {
+                       MpGameVehicleUpdate(view.handle, &state,
+                                           TowedHere(view.handle) ? 0.0f
+                                                                  : PullStrength(entry.first, view, serverTime, gap))) {
                 view.gap = gap;
                 SayDamage(entry.first, view, state);
             } else {
@@ -1135,6 +1176,19 @@ void Trace(int playerId, const MpPlayerState &own)
         const float *q = state.rotation;
         fprintf(stderr, "mp: yaw %s v%u %lld %.2f\n", entry.second.owned ? "has" : "shows", (unsigned)entry.first, ms,
                 std::atan2(2.0f * (q[3] * q[2] + q[0] * q[1]), 1.0f - 2.0f * (q[1] * q[1] + q[2] * q[2])) * 57.29578f);
+        // and how it is tilted: its nose up (a wheelie) and leant to its right (a bike in a bend), in degrees
+        float noseUp = 2.0f * (q[1] * q[2] + q[3] * q[0]), rightUp = 2.0f * (q[0] * q[2] - q[3] * q[1]);
+        fprintf(stderr, "mp: tilt %s v%u %lld %.2f %.2f\n", entry.second.owned ? "has" : "shows", (unsigned)entry.first,
+                ms, std::asin(std::max(-1.0f, std::min(1.0f, noseUp))) * 57.29578f,
+                -std::asin(std::max(-1.0f, std::min(1.0f, rightUp))) * 57.29578f);
+        // and its moving parts (MpGameVehicleParts), the vehicle it tows by the server's id
+        float parts[MP_VEHICLE_PARTS];
+        MpGameVehicleParts(entry.second.handle, parts);
+        int towed = (int)parts[6];
+        auto found = towed >= 0 ? vehicleIdByHandle.find(towed) : vehicleIdByHandle.end();
+        fprintf(stderr, "mp: parts %s v%u %lld %.3f %.3f %.0f %.3f %.3f %.0f %u\n", entry.second.owned ? "has" : "shows",
+                (unsigned)entry.first, ms, parts[0], parts[1], parts[2], parts[3], parts[4], parts[5],
+                found != vehicleIdByHandle.end() ? (unsigned)found->second : 0u);
     }
 }
 

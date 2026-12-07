@@ -454,6 +454,78 @@ def main():
                     "   %s saw vehicle %s pointing %.1f degrees off (median), %.1f at 95%%, %.1f worst"
                     % (name, entity[1:], turned[len(turned) // 2], turned[int(len(turned) * 0.95)], turned[-1])
                 )
+    # and how they were tilted (a bike's lean, a wheelie): shown against real, at the same moment
+    tilts = {}
+    for name, _ in players:
+        text = open(os.path.join(run, name + ".log"), errors="replace").read()
+        for kind, entity, ms, pitch, roll in re.findall(
+            r"^mp: tilt (has|shows) (v\d+) (\d+) (-?[\d.]+) (-?[\d.]+)$", text, re.M
+        ):
+            tilts.setdefault((name, kind, entity), []).append((int(ms) / 1000.0, float(pitch), float(roll)))
+    for (name, kind, entity), shows in sorted(tilts.items()):
+        if kind != "shows":
+            continue
+        for (other, other_kind, other_entity), has in tilts.items():
+            if other == name or other_kind != "has" or other_entity != entity:
+                continue
+            times = [sample[0] for sample in has]
+            for axis, what in ((1, "nose up"), (2, "leant")):
+                off = []
+                for sample in shows:
+                    index = bisect.bisect_left(times, sample[0])
+                    if 0 < index < len(has) and has[index][0] - has[index - 1][0] < 0.25:
+                        off.append(abs(sample[axis] - has[index][axis]))
+                real = [abs(sample[axis]) for sample in has]
+                if off and max(real) > 3.0:
+                    off.sort()
+                    print(
+                        "   %s saw vehicle %s %s (to %.0f degrees in its own game) %.1f degrees off (median), %.1f at "
+                        "95%%, %.1f worst"
+                        % (name, entity[1:], what, max(real), off[len(off) // 2], off[int(len(off) * 0.95)], off[-1])
+                    )
+    # and their moving parts: shown against real at the same moment, for those that moved
+    parts = {}
+    for name, _ in players:
+        text = open(os.path.join(run, name + ".log"), errors="replace").read()
+        for kind, entity, ms, values in re.findall(r"^mp: parts (has|shows) (v\d+) (\d+) ([-\d. ]+)$", text, re.M):
+            parts.setdefault((name, kind, entity), []).append((int(ms) / 1000.0,) + tuple(map(float, values.split())))
+    names = (
+        ("engine speed", "", 1.0),
+        ("landing gear", " (0 down, 1 up)", 1.0),
+        ("moving part", " (of 1)", 1.0 / 20000.0),
+        ("turret turn", " degrees", 57.29578),
+        ("turret lift", " degrees", 57.29578),
+        ("nitro", " (0 off, 1 on)", 1.0),
+        ("towed vehicle", " (1 when not the same one)", 0.0),
+    )
+    for (name, kind, entity), shows in sorted(parts.items()):
+        if kind != "shows":
+            continue
+        for (other, other_kind, other_entity), has in parts.items():
+            if other == name or other_kind != "has" or other_entity != entity:
+                continue
+            times = [sample[0] for sample in has]
+            for axis, (what, unit, scale) in enumerate(names, 1):
+                off = []
+                for sample in shows:
+                    index = bisect.bisect_left(times, sample[0])
+                    if 0 < index < len(has) and has[index][0] - has[index - 1][0] < 0.25:
+                        if scale:
+                            off.append(abs(sample[axis] - has[index][axis]) * scale)
+                        else:
+                            off.append(float(sample[axis] != has[index][axis]))
+                real = [sample[axis] for sample in has]
+                if off and max(real) != min(real):
+                    mean = sum(off) / len(off)
+                    off.sort()
+                    print(
+                        "   %s saw vehicle %s's %s (%.2f to %.2f in its own game) %.2f%s off (mean), %.2f at 95%%, "
+                        "%.2f worst"
+                        % (
+                            name, entity[1:], what, min(real) * (scale or 1.0), max(real) * (scale or 1.0), mean, unit,
+                            off[int(len(off) * 0.95)], off[-1],
+                        )
+                    )
     met = contacts(traces)
     if met:
         print("== contacts")

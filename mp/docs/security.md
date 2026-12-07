@@ -54,6 +54,13 @@ each part is in a state the game has, that the health is one a vehicle can have,
 and passes it on. Nothing stops an owner saying its own vehicle whole again or blown up; what a vehicle's damage
 is worth (to others in it, to a gamemode's rules) isn't decided yet.
 
+**As built (2026-12-07), a vehicle's moving parts and what it tows.** A rotor's speed, a landing gear, an arm, a
+turret, hydraulics and nitro are their owner's word, as its damage is: they change what the others see, not where
+anything is. What a vehicle says it tows is checked: another vehicle of the world, within 20 m of it, with nobody
+at its wheel; anything else is passed on as towing nothing. A towed vehicle is given to the game of the one that
+tows it, which is how a cheat could take an empty vehicle's simulation from 20 m away: it could already, by
+standing nearest to it.
+
 **As built (2026-12-07), lives.** The server holds each player's health and the weapons it gave it. A state can
 lower its player's health, never raise it, and can't hold a weapon the server didn't give (the state is dropped).
 A hit is believed when the shooter is alive and in the world, holds the weapon it names in its last state, the
