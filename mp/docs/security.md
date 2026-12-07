@@ -49,6 +49,15 @@ checked, sample by sample:
   the instant is recent. The server keeps a second of everybody's positions for this.
 - **Ownership:** an update for a thing is accepted only from its current owner, with the current grant's number.
 
+**As built (2026-12-07), lives.** The server holds each player's health and the weapons it gave it. A state can
+lower its player's health, never raise it, and can't hold a weapon the server didn't give (the state is dropped).
+A hit is believed when the shooter is alive and in the world, holds the gun it names in its last state, the gun
+is one that fires bullets, the target is alive, the two are within the gun's range plus 20 m as the server has
+them now, and the shooter has sent fewer than 60 hits in the last second; the damage is the server's table, not
+the claim's. A dead player's states and hits count for nothing until the server has put it back and it says it is
+there (within 8 m of the place). Not checked yet: where the target was when the shot was fired (the second of
+history), the gun's own rate of fire, ammunition, the direction the shooter faced, and anything in between.
+
 A refused message costs the sender: violations are counted, logged with their evidence, and passed to the gamemode
 and to the server's own limits (correct, warn, kick).
 

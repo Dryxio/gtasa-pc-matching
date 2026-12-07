@@ -230,8 +230,14 @@ bool CWeapon::Fire(CEntity *pEntity, CVector *pStartPosn, CVector *pBarrelPosn, 
         bUseTimer = true;
         break;
     case WEAPONTYPE_SNIPERRIFLE:
+#if defined(GTA_MP)
+        // the camera's modes are the local player's: a remote player's shot goes where its own game aimed it
+        if (pThisPed && pThisPed->GetPedType() == PEDTYPE_PLAYER1 && !((CPlayerPed *)pThisPed)->IsRemote() &&
+            TheCamera.PlayerWeaponMode.Mode == CCam::MODE_SNIPER)
+#else
         if (pThisPed && pThisPed->GetPedType() == PEDTYPE_PLAYER1 &&
             TheCamera.PlayerWeaponMode.Mode == CCam::MODE_SNIPER)
+#endif
             bWeaponFired = FireSniper((CPed *)pEntity, pTargetEnt, pTargetPosn);
         else
             bWeaponFired = FireInstantHit(pEntity, pStartPosn, pBarrelPosn, pTargetEnt, pTargetPosn, NULL, false, true);
@@ -246,9 +252,15 @@ bool CWeapon::Fire(CEntity *pEntity, CVector *pStartPosn, CVector *pBarrelPosn, 
     case WEAPONTYPE_TEC9:
     case WEAPONTYPE_COUNTRYRIFLE:
     case WEAPONTYPE_MINIGUN:
+#if defined(GTA_MP)
+        if (pThisPed && pThisPed->GetPedType() == PEDTYPE_PLAYER1 && !((CPlayerPed *)pThisPed)->IsRemote() &&
+            (TheCamera.PlayerWeaponMode.Mode == CCam::MODE_M16_1STPERSON ||
+             TheCamera.PlayerWeaponMode.Mode == CCam::MODE_HELICANNON_1STPERSON))
+#else
         if (pThisPed && pThisPed->GetPedType() == PEDTYPE_PLAYER1 &&
             (TheCamera.PlayerWeaponMode.Mode == CCam::MODE_M16_1STPERSON ||
              TheCamera.PlayerWeaponMode.Mode == CCam::MODE_HELICANNON_1STPERSON))
+#endif
         {
             bWeaponFired = FireM16_1stPerson((CPed *)pEntity);
             bUseTimer = true;
@@ -1003,10 +1015,21 @@ void CWeapon::AddGunshell(CEntity *pEntity, const CVector &posGunshell, const CV
                                       FX_LIGHT_MULT_FULL, FX_LIGHT_MULT_LIMIT, 0);
 }
 
+#if defined(GTA_MP)
+bool MpGameDamageHook(CPed *pHitPed, CEntity *pInflictor, int nWeaponType);
+#endif
+
 bool8 CWeapon::GenerateDamageEvent(CPed *pHitPed, CEntity *pEntity, eWeaponType WeaponType, Int32 WeaponDamage,
                                    ePedPieceTypes PieceType, Int32 dir)
 {
     bool8 bReturnVal = true;
+
+#if defined(GTA_MP)
+    // Between players the server decides what a hit does (mp/docs/security.md): the client module takes the hit in,
+    // and it does nothing here but show (mp/client/src/game_bridge.cpp)
+    if (MpGameDamageHook(pHitPed, pEntity, (int)WeaponType))
+        return true;
+#endif
 
     CPedDamageResponseCalculator damageResponseCalculator(pEntity, (float)WeaponDamage, WeaponType, PieceType, false);
     CEventDamage event(pEntity, CTimer::GetTimeInMilliseconds(), WeaponType, PieceType, dir, false,

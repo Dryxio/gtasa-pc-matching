@@ -62,6 +62,28 @@ pub enum VehicleEvent {
     SeatRefused { vehicle_id: u32 },
 }
 
+/// What the server decided about players' lives, for the game to act on: read with `Client::poll_player_event`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PlayerEvent {
+    /// this client's player is put there, with that health and those weapons (the game's number, the ammunition)
+    /// (`placed` false: the server has no place for it, the position is its own and it stays where it is)
+    Spawn {
+        placed: bool,
+        position: [f32; 3],
+        heading: f32,
+        health: u8,
+        weapons: Vec<(u8, u16)>,
+    },
+    /// this client's player's health is now this, by `by`'s `weapon` (0 for nobody's)
+    Health { health: u8, by: u16, weapon: u8 },
+    /// a player died (this client's too), by `killer`'s `weapon` (0 for nobody's)
+    Death {
+        player_id: u16,
+        killer: u16,
+        weapon: u8,
+    },
+}
+
 /// A vehicle this client simulates: what the game last said of it, and what was last sent.
 #[derive(Default)]
 struct OwnedVehicle {
@@ -107,6 +129,7 @@ pub struct Client {
     vehicles: BTreeMap<u32, RemoteVehicle>,
     owned: BTreeMap<u32, OwnedVehicle>,
     events: VecDeque<VehicleEvent>,
+    player_events: VecDeque<PlayerEvent>,
     /// reliable messages asked for before the connection was up
     waiting: Vec<Message>,
     pub stats: ClientStats,
@@ -143,6 +166,7 @@ impl Client {
             vehicles: BTreeMap::new(),
             owned: BTreeMap::new(),
             events: VecDeque::new(),
+            player_events: VecDeque::new(),
             waiting: Vec::new(),
             stats: ClientStats::default(),
         })
@@ -204,6 +228,16 @@ impl Client {
     /// The next thing the server decided about vehicles, oldest first.
     pub fn poll_event(&mut self) -> Option<VehicleEvent> {
         self.events.pop_front()
+    }
+
+    /// The next thing the server decided about players' lives, oldest first.
+    pub fn poll_player_event(&mut self) -> Option<PlayerEvent> {
+        self.player_events.pop_front()
+    }
+
+    /// Tells the server a bullet of this client's player hit `target` in its game.
+    pub fn hit(&mut self, target: u16, weapon: u8) {
+        self.send_reliable(Message::Hit { target, weapon });
     }
 
     fn send_reliable(&mut self, message: Message) {
@@ -413,8 +447,36 @@ impl Client {
                 self.events
                     .push_back(VehicleEvent::SeatRefused { vehicle_id });
             }
+            Message::Spawn {
+                placed,
+                position,
+                heading,
+                health,
+                weapons,
+            } => self.player_events.push_back(PlayerEvent::Spawn {
+                placed,
+                position,
+                heading,
+                health,
+                weapons,
+            }),
+            Message::Health { health, by, weapon } => self
+                .player_events
+                .push_back(PlayerEvent::Health { health, by, weapon }),
+            Message::Death {
+                player_id,
+                killer,
+                weapon,
+            } => self.player_events.push_back(PlayerEvent::Death {
+                player_id,
+                killer,
+                weapon,
+            }),
             // a client doesn't receive these
-            Message::State(_) | Message::Vehicles(_) | Message::VehicleRegister { .. } => {}
+            Message::State(_)
+            | Message::Vehicles(_)
+            | Message::VehicleRegister { .. }
+            | Message::Hit { .. } => {}
         }
     }
 

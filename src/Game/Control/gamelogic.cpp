@@ -165,6 +165,10 @@ void CGameLogic::ResetStuffUponResurrection()
     TimeOfLastEvent = 0;
 }
 
+#if defined(GTA_MP)
+int MpGameRespawnHook(CVector *pPlace, float *pHeading);
+#endif
+
 void CGameLogic::Update()
 {
     CPlayerInfo *pPlayerInfo;
@@ -280,11 +284,27 @@ void CGameLogic::Update()
             TheCamera.Fade(RESTART_FADE_OUT_TIME, CCamera::FADE_OUT);
         }
 
+#if defined(GTA_MP)
+        // On a server the player comes back where and when the server says (mp/client/src/game_bridge.cpp): 0 while
+        // it hasn't said, 1 with the place, -1 with no server
+        CVector MpPlace;
+        float MpHeading = 0.0f;
+        int nMpRespawn = -1;
         if (TimeSinceEvent > RESTART_WAIT_BEFORE_FADE && !TheCamera.m_bFading)
+            nMpRespawn = MpGameRespawnHook(&MpPlace, &MpHeading);
+        if (TimeSinceEvent > RESTART_WAIT_BEFORE_FADE && !TheCamera.m_bFading && nMpRespawn != 0)
+#else
+        if (TimeSinceEvent > RESTART_WAIT_BEFORE_FADE && !TheCamera.m_bFading)
+#endif
         {
             CVector Temp;
 
+#if defined(GTA_MP)
+            // On a server, what dying costs is the server's to say: no hospital fee, no weapons taken here
+            if (!IsCoopGameGoingOn() && nMpRespawn < 0)
+#else
             if (!IsCoopGameGoingOn())
+#endif
             {
                 if (bPenaltyForDeathApplies)
                 {
@@ -338,6 +358,13 @@ void CGameLogic::Update()
             }
 
             CRestart::FindClosestHospitalRestartPoint(vCurrentPos, &Temp, &NewHeading);
+#if defined(GTA_MP)
+            if (nMpRespawn > 0)
+            {
+                Temp = MpPlace;
+                NewHeading = RADTODEG(MpHeading);
+            }
+#endif
 
             if (IsCoopGameGoingOn())
             {
@@ -347,7 +374,13 @@ void CGameLogic::Update()
             }
             Remove2ndPlayerIfPresent();
 
+#if defined(GTA_MP)
+            // The clock is everybody's on a server: one player's death doesn't move it
+            if (nMpRespawn < 0)
+                PassTime(RESTART_PASS_TIME_MINUTES);
+#else
             PassTime(RESTART_PASS_TIME_MINUTES);
+#endif
 
             CWorld::Players[CWorld::PlayerInFocus].TimeLastEaten = 0;
 

@@ -3,8 +3,8 @@
 
 use std::ffi::{c_char, CStr};
 
-use crate::client::{Client, RemoteVehicle, Status, VehicleEvent};
-use crate::proto::{PlayerState, VehicleState};
+use crate::client::{Client, PlayerEvent, RemoteVehicle, Status, VehicleEvent};
+use crate::proto::{PlayerState, VehicleState, MAX_LOADOUT};
 
 /// `MpStatus` in mp_core.h
 const STATUS_CONNECTING: i32 = 0;
@@ -257,6 +257,114 @@ pub unsafe extern "C" fn mp_core_client_poll_event(
         token,
     });
     1
+}
+
+/// `MpPlayerEvent`'s kinds in mp_core.h
+const PLAYER_EVENT_SPAWN: i32 = 1;
+const PLAYER_EVENT_HEALTH: i32 = 2;
+const PLAYER_EVENT_DEATH: i32 = 3;
+
+/// `MpPlayerEvent` in mp_core.h
+#[repr(C)]
+pub struct MpPlayerEvent {
+    pub kind: i32,
+    /// SPAWN: where, and which way
+    pub position: [f32; 3],
+    pub heading: f32,
+    /// SPAWN and HEALTH: the client's player's health. DEATH: 0
+    pub health: u8,
+    /// HEALTH and DEATH: the weapon that did it
+    pub weapon: u8,
+    /// SPAWN: 1 when the server puts the player at position, 0 when it stays where it is
+    pub placed: u8,
+    /// DEATH: who died
+    pub player_id: u16,
+    /// HEALTH and DEATH: who did it, 0 for nobody
+    pub by: u16,
+    /// SPAWN: the weapons given, and their ammunition
+    pub weapon_count: u16,
+    pub weapons: [u8; MAX_LOADOUT],
+    pub ammunition: [u16; MAX_LOADOUT],
+}
+
+/// Writes the next thing the server decided about players' lives to `out` and returns 1, or returns 0 when there
+/// is none.
+///
+/// # Safety
+/// As `mp_core_client_free`; `out` is null or points to an `MpPlayerEvent`.
+#[no_mangle]
+pub unsafe extern "C" fn mp_core_client_poll_player_event(
+    client: *mut Client,
+    out: *mut MpPlayerEvent,
+) -> i32 {
+    let (Some(client), false) = (client.as_mut(), out.is_null()) else {
+        return 0;
+    };
+    let Some(event) = client.poll_player_event() else {
+        return 0;
+    };
+    let mut written = MpPlayerEvent {
+        kind: 0,
+        placed: 0,
+        position: [0.0; 3],
+        heading: 0.0,
+        health: 0,
+        weapon: 0,
+        player_id: 0,
+        by: 0,
+        weapon_count: 0,
+        weapons: [0; MAX_LOADOUT],
+        ammunition: [0; MAX_LOADOUT],
+    };
+    match event {
+        PlayerEvent::Spawn {
+            placed,
+            position,
+            heading,
+            health,
+            weapons,
+        } => {
+            written.kind = PLAYER_EVENT_SPAWN;
+            written.placed = placed as u8;
+            written.position = position;
+            written.heading = heading;
+            written.health = health;
+            for (index, (weapon, ammunition)) in weapons.iter().take(MAX_LOADOUT).enumerate() {
+                written.weapons[index] = *weapon;
+                written.ammunition[index] = *ammunition;
+                written.weapon_count = index as u16 + 1;
+            }
+        }
+        PlayerEvent::Health { health, by, weapon } => {
+            written.kind = PLAYER_EVENT_HEALTH;
+            written.health = health;
+            written.by = by;
+            written.weapon = weapon;
+        }
+        PlayerEvent::Death {
+            player_id,
+            killer,
+            weapon,
+        } => {
+            written.kind = PLAYER_EVENT_DEATH;
+            written.player_id = player_id;
+            written.by = killer;
+            written.weapon = weapon;
+        }
+    }
+    out.write(written);
+    1
+}
+
+/// Tells the server a bullet of the client's player hit the player `target` in its game.
+///
+/// # Safety
+/// As `mp_core_client_free`.
+#[no_mangle]
+pub unsafe extern "C" fn mp_core_client_hit(client: *mut Client, target: u16, weapon: u8) {
+    if let Some(client) = client.as_mut() {
+        client.hit(target, weapon);
+    }
 }
 
 /// Copies up to `capacity` of the vehicles other games simulate into `out` and returns how many there are in

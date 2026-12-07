@@ -1,4 +1,9 @@
 //! The dedicated server's program: `sao-server [address]`, by default 0.0.0.0:7777.
+//!
+//! Until gamemodes decide them, two things come from the environment: `$SAO_SPAWN`, the places players are put in
+//! the world, in turn, as `x,y,z,heading;x,y,z,heading` (none: where each player's game has it), and
+//! `$SAO_LOADOUT`, the weapons a player is put there with, as `weapon:ammunition,weapon:ammunition` with the game's
+//! weapon numbers (none: no weapon).
 
 use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
@@ -9,11 +14,77 @@ use sao_server::{Config, Server};
 const DEFAULT_ADDRESS: &str = "0.0.0.0:7777";
 const REPORT_EVERY: Duration = Duration::from_secs(5);
 
+/// `x,y,z,heading;...`, or what's wrong with it.
+fn spawn_points(text: &str) -> Result<Vec<([f32; 3], f32)>, String> {
+    text.split(';')
+        .filter(|point| !point.trim().is_empty())
+        .map(|point| {
+            let numbers: Vec<f32> = point
+                .split(',')
+                .map(|number| number.trim().parse::<f32>())
+                .collect::<Result<_, _>>()
+                .map_err(|_| format!("not numbers: {point}"))?;
+            match numbers[..] {
+                [x, y, z, heading] => Ok(([x, y, z], heading)),
+                _ => Err(format!("not x,y,z,heading: {point}")),
+            }
+        })
+        .collect()
+}
+
+/// `weapon:ammunition,...`, or what's wrong with it.
+fn loadout(text: &str) -> Result<Vec<(u8, u16)>, String> {
+    text.split(',')
+        .filter(|entry| !entry.trim().is_empty())
+        .map(|entry| {
+            let (weapon, ammunition) = entry
+                .split_once(':')
+                .ok_or_else(|| format!("not weapon:ammunition: {entry}"))?;
+            match (
+                weapon.trim().parse::<u8>(),
+                ammunition.trim().parse::<u16>(),
+            ) {
+                (Ok(weapon), Ok(ammunition)) if weapon <= sao_core::proto::MAX_WEAPON => {
+                    Ok((weapon, ammunition))
+                }
+                _ => Err(format!("not a weapon and its ammunition: {entry}")),
+            }
+        })
+        .collect()
+}
+
 fn main() -> ExitCode {
     let address = std::env::args()
         .nth(1)
         .unwrap_or_else(|| DEFAULT_ADDRESS.to_string());
-    let mut server = match Server::bind(&address, Config::default()) {
+    let mut config = Config::default();
+    for (name, set) in [
+        (
+            "SAO_SPAWN",
+            (|config: &mut Config, text: &str| {
+                spawn_points(text).map(|points| config.spawn_points = points)
+            }) as fn(&mut Config, &str) -> Result<(), String>,
+        ),
+        ("SAO_LOADOUT", |config: &mut Config, text: &str| {
+            loadout(text).map(|weapons| {
+                config.loadout = weapons;
+                config.loadout.truncate(sao_core::proto::MAX_LOADOUT);
+            })
+        }),
+    ] {
+        if let Ok(text) = std::env::var(name) {
+            if let Err(error) = set(&mut config, &text) {
+                eprintln!("server: ${name}: {error}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    println!(
+        "server: {} spawn points, {} weapons given",
+        config.spawn_points.len(),
+        config.loadout.len()
+    );
+    let mut server = match Server::bind(&address, config) {
         Ok(server) => server,
         Err(error) => {
             eprintln!("server: can't bind {address}: {error}");

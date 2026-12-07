@@ -1,0 +1,19 @@
+# The other side of fight-first.txt: this player aims a Desert Eagle at the first one, is shot dead, comes back
+# where the server puts it, goes back to its place and shoots the first one dead.
+0.5  warp 1612 -2494 13.6 1.57
+3.0  weapon 24
+4.0  look player
+4.0  pad RightShoulder1 255
+8.5  pad RightShoulder1 0
+# dead by now, and back in the world about 6 s later
+20.0 warp 1612 -2494 13.6 1.57
+22.0 weapon 24
+23.0 mark aim
+23.0 look player
+23.0 pad RightShoulder1 255
+25.0 mark fire
+25.0 pad ButtonCircle 255
+29.0 pad ButtonCircle 0
+29.5 pad RightShoulder1 0
+29.5 look away
+36.0 quit

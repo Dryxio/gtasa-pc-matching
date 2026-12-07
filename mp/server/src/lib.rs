@@ -19,7 +19,7 @@ use sao_core::crypto::{derive_session_keys, Cipher, CookieSecret, Direction, Key
 use sao_core::handshake::{self, Cookie, COOKIE_LIFETIME};
 use sao_core::proto::{
     clean_name, packet, reject, state_flags, Message, PlayerState, SnapshotEntry, VehicleEntry,
-    VehicleState, MAX_DATAGRAM, MAX_SEATS, MAX_SNAPSHOT_ENTRIES, MAX_VEHICLE_ENTRIES,
+    VehicleState, FULL_HEALTH, MAX_DATAGRAM, MAX_SEATS, MAX_SNAPSHOT_ENTRIES, MAX_VEHICLE_ENTRIES,
     MESSAGE_HEADER_LENGTH, PROTOCOL_VERSION, SNAPSHOT_HEADER_LENGTH, TICK_RATE, TIMEOUT_MS,
     VEHICLE_MODELS,
 };
@@ -53,6 +53,19 @@ pub struct Config {
     pub owner_distance: f32,
     /// the most vehicles a client may register a second
     pub max_registers_per_second: u32,
+    /// where players are put when they join and after they died, and the heading they face: each in turn. With
+    /// none, a player stays where its game has it.
+    pub spawn_points: Vec<([f32; 3], f32)>,
+    /// the weapons a player is given each time it's put in the world: the game's number and the ammunition
+    pub loadout: Vec<(u8, u16)>,
+    /// how long a player stays dead
+    pub respawn_delay: Duration,
+    /// the most hits a client may report a second: the fastest gun's bullets, with room
+    pub max_hits_per_second: u32,
+    /// how much further than its gun's range a shooter may be from what it hit: the two have moved since
+    pub hit_slack: f32,
+    /// how near its spawn point a player's game has to say it is for the server to take it as there
+    pub spawn_distance: f32,
 }
 
 impl Default for Config {
@@ -72,6 +85,12 @@ impl Default for Config {
             max_sample_age_ms: 500,
             owner_distance: 200.0,
             max_registers_per_second: 4,
+            spawn_points: Vec::new(),
+            loadout: Vec::new(),
+            respawn_delay: Duration::from_secs(5),
+            max_hits_per_second: 60,
+            hit_slack: 20.0,
+            spawn_distance: 8.0,
         }
     }
 }
@@ -94,6 +113,32 @@ pub enum Violation {
     /// a vehicle no game sends: a model that isn't a vehicle's, an orientation that isn't one, a place too far
     /// from the player that registers it
     BadVehicle,
+    /// a weapon in its hands that the server didn't give it
+    BadWeapon,
+    /// a hit no game reports: by a dead player, with a weapon it doesn't hold or that isn't a gun, on nobody
+    BadHit,
+}
+
+/// What a gun's bullet takes from a player's health, and how far it carries: the game's weapon.dat. `None` for
+/// what isn't a gun whose bullets hit at once.
+fn gun(weapon: u8) -> Option<(u8, f32)> {
+    Some(match weapon {
+        22 => (25, 35.0),   // pistol
+        23 => (40, 35.0),   // silenced pistol
+        24 => (70, 35.0),   // desert eagle
+        25 => (10, 40.0),   // shotgun, a pellet
+        26 => (10, 35.0),   // sawn-off
+        27 => (15, 40.0),   // combat shotgun
+        28 => (20, 35.0),   // micro uzi
+        29 => (25, 45.0),   // mp5
+        30 => (30, 70.0),   // ak-47
+        31 => (30, 90.0),   // m4
+        32 => (20, 35.0),   // tec-9
+        33 => (75, 100.0),  // rifle
+        34 => (125, 100.0), // sniper rifle
+        38 => (140, 75.0),  // minigun
+        _ => return None,
+    })
 }
 
 #[derive(Default, Clone, Debug)]
@@ -119,6 +164,14 @@ pub struct Stats {
     pub too_many_messages: u64,
     pub not_a_client_message: u64,
     pub bad_vehicle: u64,
+    pub bad_weapon: u64,
+    pub bad_hit: u64,
+    /// hits that took health
+    pub hits: u64,
+    /// hits from too far, or on a player already dead: honest games report those too, as what they show is late
+    pub hits_refused: u64,
+    pub deaths: u64,
+    pub spawns: u64,
     pub vehicles_registered: u64,
     /// seats asked for that were somebody else's, or too far: a race between honest players counts here too
     pub seats_refused: u64,
@@ -140,6 +193,8 @@ impl Stats {
             + self.too_many_messages
             + self.not_a_client_message
             + self.bad_vehicle
+            + self.bad_weapon
+            + self.bad_hit
     }
 
     fn count(&mut self, violation: Violation) {
@@ -150,6 +205,8 @@ impl Stats {
             Violation::TooFast => self.too_fast += 1,
             Violation::TooManyMessages => self.too_many_messages += 1,
             Violation::NotAClientMessage => self.not_a_client_message += 1,
+            Violation::BadWeapon => self.bad_weapon += 1,
+            Violation::BadHit => self.bad_hit += 1,
             Violation::BadVehicle => self.bad_vehicle += 1,
         }
     }
@@ -175,6 +232,18 @@ struct Player {
     seat: Option<(u32, u8)>,
     last_refusal: Option<Instant>,
     registers_this_second: u32,
+    /// its health, which only the server raises
+    health: u8,
+    alive: bool,
+    /// when it's put back in the world, once dead
+    respawn_at: Option<Instant>,
+    /// it has been put in the world once
+    spawned: bool,
+    /// where it was last put: its samples count from when its game says it's there
+    awaiting: Option<[f32; 3]>,
+    /// the weapons it was given
+    weapons: Vec<u8>,
+    hits_this_second: u32,
 }
 
 struct Vehicle {
@@ -349,6 +418,32 @@ fn take_seat(
         }
     }
     true
+}
+
+/// Puts the player in the world: whole, with the server's weapons, at the next spawn point, or where it is (`at`)
+/// when the server has none. Its game is told, and its samples count again once it says it's there.
+fn spawn(config: &Config, player: &mut Player, at: Option<([f32; 3], f32)>, turn: u64) {
+    let (position, heading) = if config.spawn_points.is_empty() {
+        at.unwrap_or(([0.0; 3], 0.0))
+    } else {
+        config.spawn_points[turn as usize % config.spawn_points.len()]
+    };
+    // with no place of the server's, a player joining stays where it is: nothing to wait for
+    let placed = !config.spawn_points.is_empty() || player.spawned;
+    player.spawned = true;
+    player.alive = true;
+    player.health = FULL_HEALTH;
+    player.respawn_at = None;
+    player.awaiting = placed.then_some(position);
+    player.sample = None;
+    player.weapons = config.loadout.iter().map(|&(weapon, _)| weapon).collect();
+    player.connection.queue_reliable(&Message::Spawn {
+        placed,
+        position,
+        heading,
+        health: FULL_HEALTH,
+        weapons: config.loadout.clone(),
+    });
 }
 
 fn distance(a: &[f32; 3], b: &[f32; 3]) -> f32 {
@@ -591,6 +686,13 @@ impl Server {
                 seat: None,
                 last_refusal: None,
                 registers_this_second: 0,
+                health: FULL_HEALTH,
+                alive: true,
+                respawn_at: None,
+                spawned: false,
+                awaiting: None,
+                weapons: Vec::new(),
+                hits_this_second: 0,
             },
         );
         self.by_key.insert(connect.client_public, connection_id);
@@ -644,7 +746,10 @@ impl Server {
             player.second_started = now;
             player.states_this_second = 0;
             player.registers_this_second = 0;
+            player.hits_this_second = 0;
         }
+        let mut hits: Vec<(u16, u16, u8)> = Vec::new();
+        let mut died = false;
         // when the client sent this, on the server's clock: its samples are of then, not of when they arrive, so
         // that the way here being longer for one datagram than the next doesn't bend the path the others are shown
         let sent = player
@@ -661,6 +766,31 @@ impl Server {
                         let stale = player
                             .sample
                             .map_or(false, |(_, before, _)| is_before(sent, before));
+                        // put in the world when its game first says where it is; its samples count once its
+                        // game says it's where it was put, and alive
+                        if !player.spawned {
+                            spawn(
+                                &self.config,
+                                player,
+                                Some((state.position, state.heading)),
+                                self.stats.spawns,
+                            );
+                            self.stats.spawns += 1;
+                            continue;
+                        }
+                        if let Some(place) = player.awaiting {
+                            if state.health == 0
+                                || distance(&place, &state.position) > self.config.spawn_distance
+                            {
+                                continue;
+                            }
+                            player.awaiting = None;
+                        }
+                        if state.weapon != 0 && !player.weapons.contains(&state.weapon) {
+                            self.stats.count(Violation::BadWeapon);
+                            player.violations += 1;
+                            continue;
+                        }
                         match check_state(&self.config, player.sample.as_ref(), &state, now) {
                             // overtaken on the way by a datagram sent after it
                             Ok(()) if stale => {
@@ -678,6 +808,11 @@ impl Server {
                                 );
                                 if seat {
                                     player.sample = Some((state, sent, now));
+                                    // its own game can say it's hurt (a fall, a fire, a car), never healed
+                                    if player.alive && state.health < player.health {
+                                        player.health = state.health;
+                                        died = player.health == 0;
+                                    }
                                 } else {
                                     self.stats.seats_refused += 1;
                                     let told = player.last_refusal.map_or(false, |when| {
@@ -828,6 +963,25 @@ impl Server {
                     }
                     None
                 }
+                Message::Hit { target, weapon } => {
+                    player.hits_this_second += 1;
+                    let holds = player
+                        .sample
+                        .map_or(false, |(state, _, _)| state.weapon == weapon);
+                    if player.hits_this_second > self.config.max_hits_per_second {
+                        Some(Violation::TooManyMessages)
+                    } else if !player.alive
+                        || player.awaiting.is_some()
+                        || !holds
+                        || gun(weapon).is_none()
+                        || target == player.id
+                    {
+                        Some(Violation::BadHit)
+                    } else {
+                        hits.push((player.id, target, weapon));
+                        None
+                    }
+                }
                 _ => Some(Violation::NotAClientMessage),
             };
             if let Some(violation) = violation {
@@ -841,7 +995,82 @@ impl Server {
                 }
             }
         }
+        if died {
+            let player_id = player.id;
+            self.kill(player_id, 0, 0, now);
+        }
+        for (shooter, target, weapon) in hits {
+            self.hit(shooter, target, weapon, now);
+        }
         self.flush_outbox();
+    }
+
+    fn player_by_id(&mut self, player_id: u16) -> Option<&mut Player> {
+        self.players
+            .values_mut()
+            .find(|player| player.id == player_id)
+    }
+
+    /// A bullet of `shooter`'s hit `target` in the shooter's game: the target loses what that gun takes, if the
+    /// two are within the gun's range of each other as the server has them and the target is alive.
+    fn hit(&mut self, shooter: u16, target: u16, weapon: u8, now: Instant) {
+        let Some((damage, range)) = gun(weapon) else {
+            return;
+        };
+        let from = self
+            .player_by_id(shooter)
+            .and_then(|player| player.sample)
+            .map(|(state, _, _)| state.position);
+        let reach = range + self.config.hit_slack;
+        let Some(victim) = self.player_by_id(target) else {
+            self.stats.hits_refused += 1;
+            return;
+        };
+        let near = match (from, victim.sample) {
+            (Some(from), Some((state, _, _))) => distance(&from, &state.position) <= reach,
+            _ => false,
+        };
+        if !victim.alive || victim.awaiting.is_some() || !near {
+            self.stats.hits_refused += 1;
+            return;
+        }
+        victim.health = victim.health.saturating_sub(damage);
+        let health = victim.health;
+        victim.connection.queue_reliable(&Message::Health {
+            health,
+            by: shooter,
+            weapon,
+        });
+        self.stats.hits += 1;
+        if health == 0 {
+            self.kill(target, shooter, weapon, now);
+        }
+    }
+
+    /// The player is dead from now, and put back in the world after the delay. Everybody is told.
+    fn kill(&mut self, player_id: u16, killer: u16, weapon: u8, now: Instant) {
+        let delay = self.config.respawn_delay;
+        let Some(player) = self.player_by_id(player_id) else {
+            return;
+        };
+        if !player.alive {
+            return;
+        }
+        player.alive = false;
+        player.health = 0;
+        player.respawn_at = Some(now + delay);
+        self.stats.deaths += 1;
+        if self.verbose {
+            println!("server: player {player_id} died, by player {killer}'s weapon {weapon}");
+        }
+        self.outbox.push((
+            EVERYBODY,
+            Message::Death {
+                player_id,
+                killer,
+                weapon,
+            },
+        ));
     }
 
     /// Gives each vehicle the owner it should have: its driver's game; or the owner it has, while that player is
@@ -949,6 +1178,16 @@ impl Server {
         for (connection_id, why) in gone {
             self.remove_player(connection_id, why);
         }
+        // the dead whose time has come are put back in the world
+        for player in self.players.values_mut() {
+            if player.respawn_at.map_or(false, |when| now >= when) {
+                let at = player
+                    .sample
+                    .map(|(state, _, _)| (state.position, state.heading));
+                spawn(&self.config, player, at, self.stats.spawns);
+                self.stats.spawns += 1;
+            }
+        }
         self.settle_owners();
         self.flush_outbox();
         let vehicles: Vec<&Vehicle> = self.vehicles.values().collect();
@@ -961,10 +1200,14 @@ impl Server {
             .players
             .values()
             .filter_map(|player| {
-                player.sample.map(|(state, time_ms, _)| SnapshotEntry {
-                    player_id: player.id,
-                    time_ms,
-                    state,
+                player.sample.map(|(mut state, time_ms, _)| {
+                    // a player's health is the server's to say, not its game's
+                    state.health = player.health;
+                    SnapshotEntry {
+                        player_id: player.id,
+                        time_ms,
+                        state,
+                    }
                 })
             })
             .collect();

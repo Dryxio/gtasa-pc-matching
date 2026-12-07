@@ -529,6 +529,11 @@ public:
     bool ControlGun(CPed *pPed, CEntity *pTargetEntity, int8 nCommand);
     bool PlayerPassiveControlGun();
     bool ControlGunMove(CVector2D *pMoveVec);
+#if defined(GTA_MP)
+    // The place the gun points at: a remote player's, as its own game has it, every frame (mp/README.md, "Changes
+    // outside mp/"). The arm is pointed again once the place has moved.
+    void MpSetTarget(const CVector &vecTarget);
+#endif
     void SetBurstLength(int16 nBurstLength) { m_nBurstLength = nBurstLength; }
     virtual bool SetPedPosition(CPed *pPed);
     // libGTASA's DWARF declares this (TaskAttack.h:332); no libGTASA unit defines it

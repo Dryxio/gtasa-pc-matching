@@ -1,0 +1,22 @@
+# A gunfight on the runway, with weapons given by the server (run it with fight-second.txt and
+#   --spawn "1600,-2494,13.6,4.71;1612,-2494,13.6,1.57;1606,-2486,13.6,3.14" --loadout "24:500,31:500"):
+# the two players stand face to face, 12 m apart. This one hurts itself a little (as a fall does), raises an M4 at
+# the other, walks sideways while aiming, and fires until the other is dead. Then the other, back in the world,
+# shoots this one dead. Aiming is the pad's R1 and firing its circle, as a player does; "look" is the mouse.
+0.5  warp 1600 -2494 13.6 4.71
+2.0  hurt 15
+3.0  weapon 31
+4.0  mark aim
+4.0  look player
+4.0  pad RightShoulder1 255
+6.0  mark sidestep
+6.0  pad LeftStickX -128
+7.0  pad LeftStickX 128
+8.0  pad LeftStickX 0
+9.0  mark fire
+9.0  pad ButtonCircle 255
+12.0 pad ButtonCircle 0
+12.5 pad RightShoulder1 0
+12.5 look away
+13.0 weapon 0
+36.0 quit

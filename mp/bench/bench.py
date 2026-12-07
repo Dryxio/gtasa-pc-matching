@@ -2,7 +2,7 @@
 """The bench: a server and games played by test scripts, and what each game measured.
 
     bench.py <game data folder> <name>=<script> [<name>=<script> ...] [--windowed] [--seconds N] [--keep]
-             [--ping MS] [--jitter MS] [--loss PERCENT]
+             [--ping MS] [--jitter MS] [--loss PERCENT] [--spawn POINTS] [--loadout WEAPONS]
 
 Each <name>=<script> starts a game whose player has that name and is played by that script (mp/client/src/client.cpp,
 $GTASA_MP_SCRIPT). The games run with no window (the headless build, build/headless-mp) unless --windowed (the
@@ -12,6 +12,9 @@ own games had them is printed, grouped by what the other player was doing (the m
 
 --ping, --jitter and --loss put a bad network between the games and the server: every datagram, each way, is held
 for half the ping plus up to the jitter (so datagrams overtake each other), or lost, PERCENT of them.
+
+--spawn and --loadout are the server's $SAO_SPAWN and $SAO_LOADOUT (mp/server/src/main.rs): where players are put
+in the world and with which weapons.
 
 Then what a player would have seen: each game also traces, every frame and with the computer's clock, where it
 has what it simulates and where it shows what the others simulate ($GTASA_MP_TRACE). One game's "shows" against
@@ -195,7 +198,13 @@ def main():
     port = free_port()
     address = "127.0.0.1:%d" % port
     server_log = open(os.path.join(run, "server.log"), "w")
-    processes = [subprocess.Popen([server, address], stdout=server_log, stderr=subprocess.STDOUT)]
+    server_environment = dict(os.environ)
+    for name, variable in (("--spawn", "SAO_SPAWN"), ("--loadout", "SAO_LOADOUT")):
+        if name in arguments:
+            server_environment[variable] = arguments[arguments.index(name) + 1]
+    processes = [
+        subprocess.Popen([server, address], env=server_environment, stdout=server_log, stderr=subprocess.STDOUT)
+    ]
     time.sleep(0.3)
     network = None
     if ping or jitter or loss:
@@ -255,6 +264,18 @@ def main():
             )
         if not groups:
             print("   no gap reported")
+        # weapons, health and death: what this game was told and what it reported
+        fights = [
+            ("put in the world", r"^mp: put in the world"),
+            ("bullets that hit a player", r"^mp: hit player"),
+            ("times hurt by a player", r"^mp: health \d+, by player [1-9]"),
+            ("deaths it was told of", r"^mp: player \d+ died"),
+        ]
+        counts = [(what, len(re.findall(pattern, text, re.M))) for what, pattern in fights]
+        if any(count for what, count in counts[1:]):
+            print("   " + ";  ".join("%s: %d" % entry for entry in counts))
+            healths = re.findall(r"^mp: own health (\d+), weapon (\d+)$", text, re.M)
+            print("   own health, weapon: " + " ".join("%s/%s" % entry for entry in healths[:40]))
     # what a player would have seen: each game's "shows" against the "has" of the game that had it
     traces = {name: read_trace(open(os.path.join(run, name + ".log"), errors="replace").read()) for name, _ in players}
     for name, _ in players:

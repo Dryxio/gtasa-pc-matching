@@ -28,6 +28,8 @@ enum {
     MP_STATE_HANDBRAKE = 1 << 4,
     MP_STATE_ENTERING = 1 << 5,   // on foot, getting into vehicle_id by seat's door
     MP_STATE_LEAVING = 1 << 6,    // with MP_STATE_VEHICLE: still in its seat, getting out of it
+    MP_STATE_AIMING = 1 << 7,     // its gun is up: aim is the place it points at
+    MP_STATE_FIRING = 1 << 8,     // with MP_STATE_AIMING: it's firing
 };
 #define MP_MOVE_AMOUNT_FULL 128
 
@@ -48,7 +50,14 @@ typedef struct MpPlayerState {
     int8_t steer;         // the driver's commands: -128 (left) to 127
     uint8_t gas;          // 0 to 255
     uint8_t brake;
+    uint8_t weapon;       // the weapon in its hands, as the game numbers them (0 for none)
+    // sent: the health the player's own game has left it. Received: its health as the server has it. 0 to
+    // MP_FULL_HEALTH, 0 is dead.
+    uint8_t health;
+    float aim[3];         // with MP_STATE_AIMING: the place in the world its gun points at
 } MpPlayerState;
+#define MP_FULL_HEALTH 100
+#define MP_MAX_LOADOUT 13
 
 typedef struct MpRemotePlayer {
     uint16_t id;
@@ -90,6 +99,27 @@ typedef struct MpVehicleEvent {
     uint32_t token;  // with MP_VEHICLE_REGISTERED
 } MpVehicleEvent;
 
+// What the server decided about players' lives.
+enum {
+    MP_PLAYER_SPAWN = 1,   // this game's player is put at position, facing heading, with health and the weapons
+    MP_PLAYER_HEALTH = 2,  // this game's player's health is now health, by the player by's weapon (0: nobody's)
+    MP_PLAYER_DEATH = 3,   // player_id died, by the player by's weapon (0: nobody's)
+};
+
+typedef struct MpPlayerEvent {
+    int32_t kind;
+    float position[3];
+    float heading;
+    uint8_t health;
+    uint8_t weapon;
+    uint8_t placed;  // with MP_PLAYER_SPAWN: 1 when the server puts the player at position, 0 when it stays where it is
+    uint16_t player_id;
+    uint16_t by;
+    uint16_t weapon_count;
+    uint8_t weapons[MP_MAX_LOADOUT];      // the game's numbers
+    uint16_t ammunition[MP_MAX_LOADOUT];
+} MpPlayerEvent;
+
 // A client for the server at "host:port", or NULL if no socket could be opened. Nothing is sent until the first
 // update.
 MpCoreClient *mp_core_client_new(const char *address, const char *name);
@@ -121,6 +151,13 @@ void mp_core_client_drop_vehicle(MpCoreClient *client, uint32_t vehicle_id);
 int32_t mp_core_client_poll_event(MpCoreClient *client, MpVehicleEvent *out);
 // Copies up to capacity of the vehicles other games simulate into out and returns how many there are in all.
 size_t mp_core_client_vehicles(const MpCoreClient *client, MpRemoteVehicle *out, size_t capacity);
+
+// Writes the next thing the server decided about players' lives to out and returns 1, or returns 0 when there is
+// none.
+int32_t mp_core_client_poll_player_event(MpCoreClient *client, MpPlayerEvent *out);
+// Tells the server a bullet of this game's player hit the player target in this game. What that does is the
+// server's to decide.
+void mp_core_client_hit(MpCoreClient *client, uint16_t target, uint8_t weapon);
 
 #ifdef __cplusplus
 }

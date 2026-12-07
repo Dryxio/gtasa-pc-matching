@@ -10,7 +10,10 @@
 #include "Core/Pools.h"
 #include "Core/Timer.h"
 #include "Core/World.h"
+#include "Core/Wanted.h"
 #include "Core/player.h"
+#include "Event/Events.h"
+#include "FrontEnd/hud.h"
 #include "Maths/Maths.h"
 #include "ModelInfo/ModelInfo.h"
 #include "ModelInfo/VehicleModelInfo.h"
@@ -19,6 +22,8 @@
 #include "Peds/PlayerPed.h"
 #include "Peds/copped.h"
 #include "Renderer/Streaming.h"
+#include "Task/TaskAttack.h"
+#include "Task/TaskBasic.h"
 #include "Task/TaskCar.h"
 #include "Task/TaskCarAccessories.h"
 #include "Task/TaskCarUtils.h"
@@ -33,6 +38,8 @@
 #include "Vehicles/Planes.h"
 #include "Vehicles/QuadBike.h"
 #include "Vehicles/Vehicle.h"
+#include "Weapons/Weapon.h"
+#include "Weapons/WeaponInfo.h"
 #include "skeleton/skeleton.h"
 
 #include <stdio.h>
@@ -76,6 +83,200 @@ static const uint32 kLeaveMs = 3000;
 static const float kVehicleJumpDistance = 8.0f;
 static const float kStickFull = 128.0f;
 static const float kSteerFull = 127.0f;
+
+// ---- weapons, health and death (mp/docs/architecture.md) ----
+
+// there is a server: what happens between players is its to decide
+static bool online;
+// The local player's health as the server has it: the game can lower it (a fall, a fire), never raise it.
+static float serverHealth = MP_FULL_HEALTH;
+// the server killed the local player, or its own game did: said dead until it's put back in the world
+static bool localDead;
+// where the server puts the local player back, kept until the game has played its death (CGameLogic::Update)
+static bool spawnPending;
+static CVector spawnPlace;
+static float spawnHeading;
+// the weapons the server gave, given once the player is back
+static bool loadoutPending;
+static int loadoutCount;
+static uint8_t loadoutWeapons[MP_MAX_LOADOUT];
+static uint16_t loadoutAmmunition[MP_MAX_LOADOUT];
+// the local player's bullets that hit remote players in this game, until the client module takes them
+struct Hit {
+    int slot;
+    uint8_t weapon;
+};
+static Hit hits[64];
+static int hitCount;
+// a remote player this game has shown dying
+static bool remoteDead[WORLD_MAX_PLAYERS];
+// a remote player never runs out: its own game decides when it fires
+static const uint32 kRemoteAmmunition = 30000;
+static const int32 kRemoteClip = 50;
+
+// A gun as the game fires one: a bullet that hits at once.
+static bool IsGun(int weapon)
+{
+    if (weapon <= WEAPONTYPE_UNARMED || weapon >= WEAPONTYPE_LAST_WEAPONTYPE)
+        return false;
+    return CWeaponInfo::GetWeaponInfo((eWeaponType)weapon, WEAPONSKILL_STD)->GetWeaponFireType() == FIRETYPE_INSTANT_HIT;
+}
+
+// Has the weapon's models in memory, and keeps them there.
+static bool LoadWeapon(int weapon)
+{
+    CWeaponInfo *info = CWeaponInfo::GetWeaponInfo((eWeaponType)weapon, WEAPONSKILL_STD);
+    int32 models[2] = {info->GetModelId(), info->GetModelId2()};
+    bool asked = false;
+    for (int i = 0; i < 2; i++) {
+        if (models[i] > 0 && !CStreaming::HasModelLoaded(models[i])) {
+            CStreaming::RequestModel(models[i], STRFLAG_DONTDELETE);
+            asked = true;
+        }
+    }
+    if (asked)
+        CStreaming::LoadAllRequestedModels(false);
+    for (int i = 0; i < 2; i++) {
+        if (models[i] > 0 && !CStreaming::HasModelLoaded(models[i]))
+            return false;
+    }
+    return true;
+}
+
+// Dies as the script's SET_CHAR_HEALTH 0 has a character die (Control/script3.cpp).
+static void Die(CPed *ped, int weapon)
+{
+    CTask *task = new CTaskComplexDie((eWeaponType)weapon, ANIM_STD_PED, ANIM_STD_KO_FRONT, 4.0f, 0.0f, false, false, 0,
+                                      false);
+    CEventScriptCommand event(TASK_PRIORITY_PRIMARY, task, false);
+    ped->GetPedIntelligence()->AddEvent(event, false);
+}
+
+static bool IsDying(CPed *ped)
+{
+    return ped->GetPedState() == PED_DIE || ped->GetPedState() == PED_DEAD;
+}
+
+// Called by CWeapon::GenerateDamageEvent, with a bullet's hit on a ped. Between players the server decides: a hit
+// of the local player's on a remote player is kept for the server, a remote player's on the local player is the
+// other game's to report, and neither does anything in this game but show. Says whether the hit was taken in.
+bool MpGameDamageHook(CPed *hit, CEntity *by, int weapon)
+{
+    if (!online)
+        return false;
+    CPlayerPed *local = FindPlayerPed();
+    bool hitRemote = hit->IsPlayer() && ((CPlayerPed *)hit)->IsRemote();
+    bool byRemote = by != NULL && by->GetIsTypePed() && ((CPed *)by)->IsPlayer() && ((CPlayerPed *)by)->IsRemote();
+    if (hitRemote) {
+        if (by == local && IsGun(weapon) && hitCount < (int)(sizeof(hits) / sizeof(hits[0]))) {
+            hits[hitCount].slot = ((CPlayerPed *)hit)->GetPadNumber();
+            hits[hitCount].weapon = (uint8_t)weapon;
+            hitCount++;
+        }
+        return true;
+    }
+    return hit == local && byRemote;
+}
+
+// Called by CGameLogic::Update when the dead local player is to be put back in the world: -1 with no server (the
+// game's own hospital), 0 while the server hasn't said where, 1 with the place.
+int MpGameRespawnHook(CVector *place, float *heading)
+{
+    if (!online)
+        return -1;
+    if (!spawnPending)
+        return 0;
+    *place = spawnPlace;
+    *heading = spawnHeading;
+    spawnPending = false;
+    loadoutPending = true;
+    localDead = false;
+    return 1;
+}
+
+static void GiveLoadout(CPlayerPed *ped)
+{
+    ped->ClearWeapons();
+    for (int i = 0; i < loadoutCount; i++) {
+        int weapon = loadoutWeapons[i];
+        if (weapon > WEAPONTYPE_UNARMED && weapon < WEAPONTYPE_LAST_WEAPONTYPE && LoadWeapon(weapon))
+            ped->GiveWeapon((eWeaponType)weapon, loadoutAmmunition[i], false);
+    }
+    ped->SetCurrentWeapon(WEAPONTYPE_UNARMED);
+    ped->m_nHealth = serverHealth;
+    ped->m_nArmour = 0.0f;
+    loadoutPending = false;
+}
+
+void MpGameSetOnline(int connected)
+{
+    // Crimes and the police are the server's to decide, and it has none yet. Said again whenever the story's script
+    // has raised it.
+    if (connected && CWanted::MaximumWantedLevel != WANTED_CLEAN)
+        CWanted::SetMaximumWantedLevel(0);
+    // What the story tells its player isn't for a server. (The story's script still runs under it: that goes when
+    // gamemodes come.)
+    if (connected && CHud::m_HelpMessage[0] != '\0')
+        CHud::SetHelpMessage(NULL, true, false, false);
+    online = connected != 0;
+}
+
+void MpGameLocalSpawn(int placed, const float *position, float heading, uint8_t health, const uint8_t *weapons,
+                      const uint16_t *ammunition, int count)
+{
+    CPlayerPed *ped = FindPlayerPed();
+    serverHealth = health;
+    loadoutCount = count > MP_MAX_LOADOUT ? MP_MAX_LOADOUT : count;
+    for (int i = 0; i < loadoutCount; i++) {
+        loadoutWeapons[i] = weapons[i];
+        loadoutAmmunition[i] = ammunition[i];
+    }
+    spawnPlace = CVector(position[0], position[1], position[2]);
+    spawnHeading = heading;
+    // dead, or dying: the game puts it there when it has played its death
+    if (ped == NULL || localDead || IsDying(ped) ||
+        CWorld::Players[0].PlayerState != CPlayerInfo::PLAYERSTATE_PLAYING) {
+        spawnPending = true;
+        return;
+    }
+    // in play: there now, unless that's where it is or the server has no place for it
+    if (placed && (ped->GetPosition() - spawnPlace).Magnitude() > 2.0f) {
+        if (ped->m_nPedFlags.bInVehicle)
+            MpGameLocalLeaveVehicle();
+        ped->Teleport(spawnPlace + CVector(0.0f, 0.0f, 1.0f), false);
+        ped->SetHeading(heading);
+        ped->SetCurrentHeading(heading);
+        ped->SetDesiredHeading(heading);
+        ped->SetMoveSpeed(0.0f, 0.0f, 0.0f);
+        TheCamera.SetCameraDirectlyBehindForFollowPed_CamOnAString();
+    }
+    GiveLoadout(ped);
+}
+
+void MpGameLocalHealth(uint8_t health, int weapon)
+{
+    CPlayerPed *ped = FindPlayerPed();
+    serverHealth = health;
+    if (ped == NULL || localDead)
+        return;
+    if (health == 0) {
+        localDead = true;
+        if (!IsDying(ped))
+            Die(ped, weapon);
+    } else if (ped->m_nHealth > (float)health) {
+        ped->m_nHealth = health;
+    }
+}
+
+int MpGameTakeHit(int *handle, uint8_t *weapon)
+{
+    if (hitCount == 0)
+        return 0;
+    hitCount--;
+    *handle = hits[hitCount].slot;
+    *weapon = hits[hitCount].weapon;
+    return 1;
+}
 
 // Whether a vehicle of this class is one the world has. A train runs on its track and a trailer is towed: they
 // need more than a place and an orientation, and aren't synchronised yet.
@@ -173,6 +374,8 @@ static int SeatOf(CVehicle *vehicle, CPed *ped)
     return -1;
 }
 
+static void TurnCamera(CPlayerPed *ped);
+
 int MpGameLocalPlayer(MpPlayerState *state, int *vehicleHandle)
 {
     *vehicleHandle = -1;
@@ -188,6 +391,7 @@ int MpGameLocalPlayer(MpPlayerState *state, int *vehicleHandle)
     state->velocity[1] = speed.y * kStepsPerSecond;
     state->velocity[2] = speed.z * kStepsPerSecond;
     state->heading = ped->GetCurrentHeading();
+    TurnCamera(ped);
 
     // The commands, as CTaskSimplePlayerOnFoot::PlayerControlZelda reads them: the stick, turned by the camera into
     // a heading in the world, and how far it's pushed (the walk key holds it to a walk).
@@ -264,6 +468,55 @@ int MpGameLocalPlayer(MpPlayerState *state, int *vehicleHandle)
             *vehicleHandle = CPools::GetVehiclePool().GetIndex(target);
         }
     }
+
+    // Its health: what its own game has left it of what the server gave it. Dead from the moment it starts dying
+    // until the server has put it back.
+    bool dying = IsDying(ped) || ped->m_nHealth <= 0.0f ||
+                 CWorld::Players[0].PlayerState != CPlayerInfo::PLAYERSTATE_PLAYING;
+    if (online) {
+        if (dying) {
+            localDead = true;
+            if (ped->m_nHealth > 0.0f && IsDying(ped))
+                ped->m_nHealth = 0.0f;
+        } else if (loadoutPending) {
+            GiveLoadout(ped);
+        } else if (!localDead) {
+            if (ped->m_nHealth > serverHealth)
+                ped->m_nHealth = serverHealth;  // only the server heals
+            else
+                serverHealth = ped->m_nHealth;
+        }
+    }
+    float health = localDead || dying ? 0.0f : CMaths::Min((float)MP_FULL_HEALTH, ped->m_nHealth);
+    state->health = (uint8_t)(health + 0.999f);  // rounded up: a breath of health isn't death
+
+    // The weapon in its hands, and with a gun up, the place it points at.
+    int weapon = ped->GetWeapon()->GetWeaponType();
+    state->weapon = (uint8_t)(weapon > WEAPONTYPE_UNARMED && weapon < WEAPONTYPE_LAST_WEAPONTYPE ? weapon : 0);
+    CTaskSimpleUseGun *gun = ped->GetPedIntelligence()->GetTaskUseGun();
+    if (gun != NULL && !gun->GetIsFinished() && gun->GetWeaponInfo() != NULL && !ped->m_nPedFlags.bInVehicle &&
+        !dying && IsGun(weapon)) {
+        int command = gun->GetCurrentCommand();
+        if (command == GCOMMAND_AIM || command == GCOMMAND_FIRE || command == GCOMMAND_FIREBURST ||
+            command == GCOMMAND_RELOAD) {
+            float range = gun->GetWeaponInfo()->GetWeaponRange();
+            CVector from = ped->GetPosition() + CVector(0.0f, 0.0f, ATTACK_GUN_HEIGHT);
+            CVector start, target;
+            CEntity *locked = ped->GetWeaponLockOnTarget();
+            if (locked != NULL)
+                target = locked->GetPosition();
+            else if (TheCamera.Cams[0].Mode == CCam::MODE_AIMWEAPON)
+                TheCamera.Find3rdPersonCamTargetVector(range, from, start, target);
+            else
+                target = from + ped->GetMatrix().GetForward() * range;
+            state->aim[0] = target.x;
+            state->aim[1] = target.y;
+            state->aim[2] = target.z;
+            state->flags |= MP_STATE_AIMING;
+            if (gun->GetIsFiring())
+                state->flags |= MP_STATE_FIRING;
+        }
+    }
     return 1;
 }
 
@@ -302,6 +555,18 @@ static void SetCommands(int slot, CPlayerPed *ped, const MpPlayerState *state)
     float amount = (float)state->move_amount;
     pad->NewState.LeftStickX = (int16)(-amount * CMaths::Sin(state->move_heading));
     pad->NewState.LeftStickY = (int16)(-amount * CMaths::Cos(state->move_heading));
+    if (state->flags & MP_STATE_AIMING) {
+        // Its gun is up: it steps sideways and backwards, facing where it aims. The target button has
+        // PlayerControlZelda do that with a gun held in one hand; with one held in both,
+        // PlayerControlZeldaWeapon reads the stick in the player's own frame
+        pad->NewState.RightShoulder1 = kButtonDown;
+        CTaskSimpleUseGun *gun = ped->GetPedIntelligence()->GetTaskUseGun();
+        if (gun != NULL && gun->GetWeaponInfo() != NULL && !gun->GetWeaponInfo()->IsWeaponFlagSet(WEAPONINFO_AIMWITHARM)) {
+            CVector steered(-CMaths::Sin(state->move_heading), CMaths::Cos(state->move_heading), 0.0f);
+            pad->NewState.LeftStickX = (int16)(amount * DotProduct(steered, ped->GetMatrix().GetRight()));
+            pad->NewState.LeftStickY = (int16)(-amount * DotProduct(steered, ped->GetMatrix().GetForward()));
+        }
+    }
     if (state->flags & MP_STATE_SPRINT)
         pad->NewState.ButtonCross = kButtonDown;  // held: CPlayerPed::ControlButtonSprint takes it as the decision
 
@@ -321,9 +586,55 @@ static void SetCommands(int slot, CPlayerPed *ped, const MpPlayerState *state)
         lastJumpPress[slot] = now;
     }
 
-    // standing still, it faces where its own game has it facing
-    if (state->move_amount == 0)
+    // standing still or aiming, it faces where its own game has it facing
+    if (state->move_amount == 0 || (state->flags & MP_STATE_AIMING))
         ped->SetDesiredHeading(state->heading);
+}
+
+// Puts in the remote player's hands the weapon its own game says it holds.
+static void SetWeapon(CPlayerPed *ped, const MpPlayerState *state)
+{
+    int weapon = state->weapon;
+    if (weapon >= WEAPONTYPE_LAST_WEAPONTYPE)
+        weapon = WEAPONTYPE_UNARMED;
+    if (ped->GetWeapon()->GetWeaponType() != weapon) {
+        if (weapon == WEAPONTYPE_UNARMED) {
+            ped->SetCurrentWeapon(WEAPONTYPE_UNARMED);
+        } else if (LoadWeapon(weapon)) {
+            ped->GiveWeapon((eWeaponType)weapon, kRemoteAmmunition, false);
+            ped->SetCurrentWeapon((eWeaponType)weapon);
+        }
+    }
+    if (weapon != WEAPONTYPE_UNARMED && ped->GetWeapon()->GetWeaponType() == weapon) {
+        CWeapon *held = ped->GetWeapon();
+        held->m_nAmmoTotal = kRemoteAmmunition;
+        if (held->m_nAmmoInClip < kRemoteClip)
+            held->m_nAmmoInClip = kRemoteClip;
+    }
+}
+
+// Has the remote player raise its gun at the place its own game aims at, and fire while that game fires: the
+// game's own gun task, told every frame as CTaskSimplePlayerOnFoot::ProcessPlayerWeapon tells the local player's.
+// What its bullets hit here is its own game's to report.
+static void SetGun(CPlayerPed *ped, const MpPlayerState *state)
+{
+    CPedIntelligence *intelligence = ped->GetPedIntelligence();
+    CTaskSimpleUseGun *gun = intelligence->GetTaskUseGun();
+    int weapon = ped->GetWeapon()->GetWeaponType();
+    bool aiming = (state->flags & MP_STATE_AIMING) && weapon == state->weapon && IsGun(weapon);
+    if (!aiming) {
+        if (gun != NULL)
+            gun->PlayerPassiveControlGun();
+        return;
+    }
+    CVector target(state->aim[0], state->aim[1], state->aim[2]);
+    int8 command = state->flags & MP_STATE_FIRING ? GCOMMAND_FIRE : GCOMMAND_AIM;
+    if (intelligence->GetTaskSecondaryAttack() == NULL) {
+        intelligence->AddTaskSecondaryAttack(new CTaskSimpleUseGun(NULL, target, command, 1, false));
+    } else if (gun != NULL) {
+        gun->MpSetTarget(target);
+        gun->ControlGun(ped, NULL, command);
+    }
 }
 
 // The driving commands on the slot's pad, as the keys of pad mode 0 that CVehicle::ProcessControlInputs reads:
@@ -708,6 +1019,7 @@ int MpGameRemoteCreate(const MpPlayerState *state)
     remoteStage[slot] = STAGE_FOOT;
     remoteVehicle[slot] = -1;
     remoteSeat[slot] = 0;
+    remoteDead[slot] = false;
 
     CPlayerPed::SetupPlayerPed(slot);
     CPlayerPed *ped = CWorld::Players[slot].pPed;
@@ -735,9 +1047,30 @@ int MpGameRemoteUpdate(int slot, const MpPlayerState *state, int vehicleHandle)
     CPlayerPed *ped = RemotePed(slot);
     if (ped == NULL)
         return 0;
+    // Dead, as the server has it: it dies here, where it is, and stays down. Alive again, it's made anew.
+    if (state->health == 0) {
+        if (!remoteDead[slot]) {
+            remoteDead[slot] = true;
+            CPad::GetPad(slot)->NewState.Clear();
+            if (ped->m_nPedFlags.bInVehicle && ped->m_pMyVehicle != NULL) {
+                if (ped->m_pMyVehicle->pDriver == ped)
+                    ped->m_pMyVehicle->SetCarDoorLocks(CARLOCK_UNLOCKED);
+                WarpOut(ped, ped->m_pMyVehicle);
+                SetStage(slot, STAGE_FOOT, -1, 0);
+            }
+            Die(ped, WEAPONTYPE_UNARMED);
+        }
+        return 1;
+    }
+    if (remoteDead[slot]) {
+        MpGameRemoteRemove(slot);
+        return 0;
+    }
     if (!UpdateSeat(slot, ped, state, vehicleHandle))
         return 1;
+    SetWeapon(ped, state);
     SetCommands(slot, ped, state);
+    SetGun(ped, state);
 
     // The commands move it as the game moves a player; this closes what gap is left to where its own game has it.
     CVector gap = CVector(state->position[0], state->position[1], state->position[2]) - ped->GetPosition();
@@ -771,6 +1104,7 @@ void MpGameRemoteRemove(int slot)
     }
     remoteStage[slot] = STAGE_FOOT;
     remoteVehicle[slot] = -1;
+    remoteDead[slot] = false;
     CPlayerPed::RemovePlayerPed(slot);
     CWorld::Players[slot].PlayerPedData.m_bMpRemote = false;
     CPad::GetPad(slot)->NewState.Clear();
@@ -823,6 +1157,44 @@ static const int kPadFields = sizeof(padFields) / sizeof(padFields[0]);
 static bool padHeld[kPadFields];
 static int16 padValue[kPadFields];
 static bool padPressCross;
+// a script's "look": the place the aiming camera is turned to, as a player's mouse turns it
+static bool lookHeld;
+static bool lookAtPlayer;  // at the nearest other player, wherever it goes
+static CVector lookPlace;
+
+// Turns the aiming camera a share of the way to the place looked at, from where its crosshair points now.
+static void TurnCamera(CPlayerPed *ped)
+{
+    CCam &cam = TheCamera.Cams[0];
+    if (!lookHeld || cam.Mode != CCam::MODE_AIMWEAPON)
+        return;
+    if (lookAtPlayer) {
+        float nearest = 1.0e9f;
+        for (int slot = MP_FIRST_REMOTE_PLAYER; slot < WORLD_MAX_PLAYERS; slot++) {
+            CPlayerPed *other = CWorld::Players[slot].pPed;
+            if (other == NULL)
+                continue;
+            float distance = (other->GetPosition() - ped->GetPosition()).Magnitude();
+            if (distance < nearest) {
+                nearest = distance;
+                lookPlace = other->GetPosition() + CVector(0.0f, 0.0f, 0.3f);
+            }
+        }
+        if (nearest > 1.0e8f)
+            return;
+    }
+    CVector start, target;
+    TheCamera.Find3rdPersonCamTargetVector(50.0f, ped->GetPosition() + CVector(0.0f, 0.0f, ATTACK_GUN_HEIGHT), start,
+                                           target);
+    CVector points = target - start;
+    CVector wanted = lookPlace - start;
+    if (points.Magnitude() < 0.01f || wanted.Magnitude() < 0.01f)
+        return;
+    float turn = CGeneral::LimitRadianAngle(CMaths::ATan2(wanted.y, wanted.x) - CMaths::ATan2(points.y, points.x));
+    float rise = CMaths::ASin(wanted.z / wanted.Magnitude()) - CMaths::ASin(points.z / points.Magnitude());
+    cam.Beta += 0.5f * turn;
+    cam.Alpha += 0.5f * rise;
+}
 
 extern "C" void MpGamePadHook(CControllerState *state);
 
@@ -935,6 +1307,35 @@ int MpGameTestCommand(const char *line)
             }
         }
         return 0;
+    }
+    if (sscanf(line, "look %f %f %f", &x, &y, &z) == 3) {
+        lookHeld = true;
+        lookAtPlayer = false;
+        lookPlace = CVector(x, y, z);
+        return 1;
+    }
+    if (strncmp(line, "look player", 11) == 0) {
+        lookHeld = true;
+        lookAtPlayer = true;
+        return 1;
+    }
+    if (strncmp(line, "look away", 9) == 0) {
+        lookHeld = false;
+        return 1;
+    }
+    if (sscanf(line, "weapon %d", &value) == 1) {
+        // one of the weapons the player has, in its hands
+        if (value != WEAPONTYPE_UNARMED &&
+            (value < 0 || value >= WEAPONTYPE_LAST_WEAPONTYPE || ped->GetWeaponSlot((eWeaponType)value) < 0 ||
+             ped->m_WeaponSlots[ped->GetWeaponSlot((eWeaponType)value)].GetWeaponType() != value))
+            return 0;
+        ped->SetCurrentWeapon((eWeaponType)value);
+        return 1;
+    }
+    if (sscanf(line, "hurt %d", &value) == 1) {
+        // as a fall hurts it: by its own game
+        ped->m_nHealth = CMaths::Max(1.0f, ped->m_nHealth - (float)value);
+        return 1;
     }
     if (sscanf(line, "car %d", &value) == 1) {
         // a vehicle in front of the player, as the vehicle cheats make one, and the player sat in it as the script's

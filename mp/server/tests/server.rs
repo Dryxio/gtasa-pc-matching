@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::thread::{sleep, spawn, JoinHandle};
 use std::time::{Duration, Instant};
 
-use sao_core::client::{Client, RemoteVehicle, Status, VehicleEvent};
+use sao_core::client::{Client, PlayerEvent, RemoteVehicle, Status, VehicleEvent};
 use sao_core::conn::Connection;
 use sao_core::crypto::{derive_session_keys, Cipher, Direction, KeyPair};
 use sao_core::handshake;
@@ -697,4 +697,225 @@ fn a_flood_of_states_is_cut_at_the_limit() {
         "{} were refused",
         stats.too_many_messages
     );
+}
+
+/// Updates the clients until the client `of` is told something about players' lives.
+fn next_player_event(clients: &mut [&mut Client], of: usize) -> PlayerEvent {
+    let mut event = None;
+    let started = Instant::now();
+    while event.is_none() && started.elapsed() < Duration::from_secs(5) {
+        for client in clients.iter_mut() {
+            client.update();
+        }
+        event = clients[of].poll_player_event();
+        sleep(Duration::from_millis(10));
+    }
+    event.expect("the server said something about a player's life")
+}
+
+/// A server that puts players at (0, 0) then (10, 0) with a pistol and an M4, respawns them after 300 ms, and two
+/// clients put in the world there: the shooter `a` holding the M4 and `b`.
+fn with_two_armed(mut config: Config) -> (Running, Client, Client) {
+    config.spawn_points = vec![([0.0, 0.0, 13.0], 0.0), ([10.0, 0.0, 13.0], 0.0)];
+    config.loadout = vec![(22, 100), (31, 100)];
+    config.respawn_delay = Duration::from_millis(300);
+    let server = Running::start(config);
+    let (mut a, mut b) = (server.client("a"), server.client("b"));
+    // one at a time, so that a is the first put in the world
+    a.set_state(at(500.0, 500.0));
+    let spawn = next_player_event(&mut [&mut a, &mut b], 0);
+    match spawn {
+        PlayerEvent::Spawn {
+            position,
+            health,
+            ref weapons,
+            ..
+        } => {
+            assert_eq!(position, [0.0, 0.0, 13.0]);
+            assert_eq!(health, 100);
+            assert_eq!(weapons, &vec![(22, 100), (31, 100)]);
+        }
+        other => panic!("not put in the world: {other:?}"),
+    }
+    a.set_state(PlayerState {
+        weapon: 31,
+        ..at(0.0, 0.0)
+    });
+    b.set_state(at(-500.0, 500.0));
+    let spawn = next_player_event(&mut [&mut a, &mut b], 1);
+    assert!(matches!(spawn, PlayerEvent::Spawn { position, .. } if position == [10.0, 0.0, 13.0]));
+    b.set_state(at(10.0, 0.0));
+    let seen = pump(&mut [&mut a, &mut b], Duration::from_secs(5), |clients| {
+        position_of(clients[0], "b") == Some([10.0, 0.0, 13.0])
+            && position_of(clients[1], "a") == Some([0.0, 0.0, 13.0])
+    });
+    assert!(seen, "each has the other where the server put it");
+    (server, a, b)
+}
+
+#[test]
+fn a_server_with_no_place_for_players_leaves_them_where_they_are() {
+    let server = Running::start(Config::default());
+    let (mut a, mut b) = (server.client("a"), server.client("b"));
+    a.set_state(at(500.0, 500.0));
+    b.set_state(at(0.0, 0.0));
+    let spawn = next_player_event(&mut [&mut a, &mut b], 0);
+    assert!(
+        matches!(
+            spawn,
+            PlayerEvent::Spawn {
+                placed: false,
+                health: 100,
+                ..
+            }
+        ),
+        "put in the world where it is: {spawn:?}"
+    );
+    // it had gone elsewhere before it was told, and that is where it is seen
+    a.set_state(at(-900.0, 40.0));
+    let seen = pump(&mut [&mut a, &mut b], Duration::from_secs(5), |clients| {
+        position_of(clients[1], "a") == Some([-900.0, 40.0, 13.0])
+    });
+    assert!(seen, "a is seen where it went");
+}
+
+fn health_of(client: &Client, name: &str) -> Option<u8> {
+    client
+        .remotes()
+        .find(|remote| remote.name == name)
+        .and_then(|remote| remote.sample)
+        .map(|(state, _)| state.health)
+}
+
+#[test]
+fn bullets_hurt_kill_and_the_dead_come_back() {
+    let (server, mut a, mut b) = with_two_armed(Config::default());
+    let target = b.player_id().unwrap();
+    let shooter = a.player_id().unwrap();
+
+    // an M4's bullet takes 30
+    a.hit(target, 31);
+    let hurt = next_player_event(&mut [&mut a, &mut b], 1);
+    assert!(
+        matches!(hurt, PlayerEvent::Health { health: 70, by, weapon: 31 } if by == shooter),
+        "{hurt:?}"
+    );
+    let seen = pump(&mut [&mut a, &mut b], Duration::from_secs(5), |clients| {
+        health_of(clients[0], "b") == Some(70)
+    });
+    assert!(seen, "the others are told its health");
+
+    // its own game can lower its health, not raise it
+    b.set_state(PlayerState {
+        health: 100,
+        ..at(10.0, 0.0)
+    });
+    pump(&mut [&mut a, &mut b], Duration::from_millis(300), |_| false);
+    assert_eq!(health_of(&a, "b"), Some(70));
+    b.set_state(PlayerState {
+        health: 55,
+        ..at(10.0, 0.0)
+    });
+    let seen = pump(&mut [&mut a, &mut b], Duration::from_secs(5), |clients| {
+        health_of(clients[0], "b") == Some(55)
+    });
+    assert!(seen, "a fall counts");
+
+    // two more bullets kill it: everybody is told, and it's put back in the world after the delay
+    a.hit(target, 31);
+    a.hit(target, 31);
+    let mut died = [false, false];
+    let mut back = None;
+    let started = Instant::now();
+    while !(died[0] && died[1] && back.is_some()) && started.elapsed() < Duration::from_secs(5) {
+        for (index, client) in [&mut a, &mut b].into_iter().enumerate() {
+            client.update();
+            while let Some(event) = client.poll_player_event() {
+                match event {
+                    PlayerEvent::Death {
+                        player_id, killer, ..
+                    } if player_id == target && killer == shooter => died[index] = true,
+                    PlayerEvent::Spawn {
+                        health, position, ..
+                    } if index == 1 => back = Some((health, position)),
+                    _ => {}
+                }
+            }
+        }
+        sleep(Duration::from_millis(10));
+    }
+    let done = died[0] && died[1] && back.is_some();
+    assert!(done, "died: {died:?}, back: {back:?}");
+    // the next spawn point in turn
+    assert_eq!(back, Some((100, [0.0, 0.0, 13.0])));
+
+    // where it died it counts for nothing; alive where the server put it, it does
+    b.set_state(at(10.0, 0.0));
+    pump(&mut [&mut a, &mut b], Duration::from_millis(300), |_| false);
+    assert_ne!(health_of(&a, "b"), Some(100));
+    b.set_state(at(1.0, 0.0));
+    let seen = pump(&mut [&mut a, &mut b], Duration::from_secs(5), |clients| {
+        health_of(clients[0], "b") == Some(100)
+            && position_of(clients[0], "b") == Some([1.0, 0.0, 13.0])
+    });
+    assert!(seen, "it's back with its health");
+    let stats = server.stop();
+    assert_eq!((stats.hits, stats.deaths), (3, 1));
+    assert_eq!(stats.violations(), 0);
+}
+
+#[test]
+fn a_cheats_bullets_and_weapons_are_refused() {
+    let mut config = Config::default();
+    config.max_hits_per_second = 5;
+    let (server, mut a, mut b) = with_two_armed(config);
+    let target = b.player_id().unwrap();
+
+    // a weapon it doesn't hold, a weapon that isn't a gun, itself, a player that doesn't exist
+    a.hit(target, 22);
+    a.hit(target, 4);
+    a.hit(a.player_id().unwrap(), 31);
+    a.hit(999, 31);
+    // a player out of the gun's reach
+    b.set_state(at(10.0, 60.0));
+    pump(&mut [&mut a, &mut b], Duration::from_millis(1500), |_| {
+        false
+    });
+    b.set_state(at(10.0, 120.0));
+    pump(&mut [&mut a, &mut b], Duration::from_millis(1500), |_| {
+        false
+    });
+    b.set_state(at(10.0, 180.0));
+    let far = pump(&mut [&mut a, &mut b], Duration::from_secs(5), |clients| {
+        position_of(clients[0], "b") == Some([10.0, 180.0, 13.0])
+    });
+    assert!(far, "it ran out of reach");
+    a.hit(target, 31);
+    pump(&mut [&mut a, &mut b], Duration::from_millis(300), |_| false);
+    assert_eq!(health_of(&a, "b"), Some(100), "none of them hurt");
+
+    // a weapon the server didn't give: its states don't count
+    a.set_state(PlayerState {
+        weapon: 38,
+        ..at(3.0, 0.0)
+    });
+    pump(&mut [&mut a, &mut b], Duration::from_millis(300), |_| false);
+    assert_eq!(position_of(&b, "a"), Some([0.0, 0.0, 13.0]));
+
+    // more bullets than a gun fires
+    a.set_state(PlayerState {
+        weapon: 31,
+        ..at(0.0, 0.0)
+    });
+    pump(&mut [&mut a, &mut b], Duration::from_millis(300), |_| false);
+    for _ in 0..40 {
+        a.hit(target, 31);
+    }
+    pump(&mut [&mut a, &mut b], Duration::from_millis(300), |_| false);
+    let stats = server.stop();
+    assert_eq!(stats.hits, 0);
+    assert!(stats.bad_hit >= 3, "{}", stats.bad_hit);
+    assert!(stats.hits_refused >= 2, "{}", stats.hits_refused);
+    assert!(stats.bad_weapon >= 1);
+    assert!(stats.too_many_messages >= 30, "{}", stats.too_many_messages);
 }

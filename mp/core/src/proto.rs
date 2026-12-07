@@ -43,7 +43,12 @@ pub mod state_flags {
     /// with VEHICLE: still in its seat and getting out of it. The seat is the player's until it's on foot.
     pub const LEAVING: u16 = 1 << 6;
     /// every bit that means something: a sample with another set is refused
-    pub const ALL: u16 = SPRINT | DUCK | JUMP | VEHICLE | HANDBRAKE | ENTERING | LEAVING;
+    /// its gun is up: `aim` is the place it points at
+    pub const AIMING: u16 = 1 << 7;
+    /// with AIMING: it's firing
+    pub const FIRING: u16 = 1 << 8;
+    pub const ALL: u16 =
+        SPRINT | DUCK | JUMP | VEHICLE | HANDBRAKE | ENTERING | LEAVING | AIMING | FIRING;
 }
 
 /// `PlayerState::move_amount` at a stick pushed all the way.
@@ -60,7 +65,7 @@ pub const MAX_SEATS: u8 = 9;
 /// own so that it's animated as the game animates a player. They change what a player looks like to the others,
 /// never where it is.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlayerState {
     pub position: [f32; 3],
     pub velocity: [f32; 3],
@@ -80,16 +85,58 @@ pub struct PlayerState {
     pub steer: i8,
     pub gas: u8,
     pub brake: u8,
+    /// the weapon in its hands, as the game numbers them (0 for none)
+    pub weapon: u8,
+    /// from a client, the health its own game has left it (it can say it's hurt, never that it's healed); from
+    /// the server, the player's health as the server has it. 0 is dead.
+    pub health: u8,
+    /// the place in the world its gun points at, when `flags` has AIMING; not on the wire otherwise
+    pub aim: [f32; 3],
 }
+
+/// Standing at the origin, unarmed and whole.
+impl Default for PlayerState {
+    fn default() -> Self {
+        Self {
+            position: [0.0; 3],
+            velocity: [0.0; 3],
+            heading: 0.0,
+            move_heading: 0.0,
+            flags: 0,
+            move_amount: 0,
+            vehicle_id: 0,
+            seat: 0,
+            steer: 0,
+            gas: 0,
+            brake: 0,
+            weapon: 0,
+            health: FULL_HEALTH,
+            aim: [0.0; 3],
+        }
+    }
+}
+
+/// A player's health when it's whole.
+pub const FULL_HEALTH: u8 = 100;
+/// The weapons the game has, by its numbers.
+pub const MAX_WEAPON: u8 = 46;
+/// The most weapons a spawn gives.
+pub const MAX_LOADOUT: usize = 13;
 
 /// The game's vehicle models.
 pub const VEHICLE_MODELS: std::ops::RangeInclusive<u16> = 400..=611;
 
 impl PlayerState {
     /// on foot
-    pub const WIRE_LENGTH: usize = 36;
+    pub const WIRE_LENGTH: usize = 38;
     /// what a vehicle adds
     pub const VEHICLE_WIRE_LENGTH: usize = 4 + 1 + 3;
+    /// what aiming adds
+    pub const AIM_WIRE_LENGTH: usize = 12;
+
+    pub fn is_aiming(&self) -> bool {
+        self.flags & state_flags::AIMING != 0
+    }
 
     /// in a vehicle or getting into one: the vehicle fields are on the wire
     pub fn has_vehicle(&self) -> bool {
@@ -97,11 +144,17 @@ impl PlayerState {
     }
 
     pub fn wire_length(&self) -> usize {
-        if self.has_vehicle() {
-            Self::WIRE_LENGTH + Self::VEHICLE_WIRE_LENGTH
-        } else {
-            Self::WIRE_LENGTH
-        }
+        Self::WIRE_LENGTH
+            + if self.has_vehicle() {
+                Self::VEHICLE_WIRE_LENGTH
+            } else {
+                0
+            }
+            + if self.is_aiming() {
+                Self::AIM_WIRE_LENGTH
+            } else {
+                0
+            }
     }
 
     pub fn write(&self, writer: &mut Writer) {
@@ -112,6 +165,13 @@ impl PlayerState {
         writer.f32(self.move_heading);
         writer.u16(self.flags);
         writer.u16(self.move_amount);
+        writer.u8(self.weapon);
+        writer.u8(self.health);
+        if self.is_aiming() {
+            for value in self.aim.iter() {
+                writer.f32(*value);
+            }
+        }
         if self.has_vehicle() {
             writer.u32(self.vehicle_id);
             writer.u8(self.seat);
@@ -130,6 +190,13 @@ impl PlayerState {
         state.move_heading = reader.f32()?;
         state.flags = reader.u16()?;
         state.move_amount = reader.u16()?;
+        state.weapon = reader.u8()?;
+        state.health = reader.u8()?;
+        if state.is_aiming() {
+            for value in state.aim.iter_mut() {
+                *value = reader.f32()?;
+            }
+        }
         if state.has_vehicle() {
             state.vehicle_id = reader.u32()?;
             state.seat = reader.u8()?;
@@ -147,6 +214,7 @@ impl PlayerState {
             .all(|value| value.is_finite())
             && self.heading.is_finite()
             && self.move_heading.is_finite()
+            && self.aim.iter().all(|value| value.is_finite())
     }
 
     /// Whether the commands are ones a game can send: no unknown flag, a stick no further than all the way, a
@@ -157,6 +225,9 @@ impl PlayerState {
             && self.move_amount <= MOVE_AMOUNT_FULL
             && self.flags & both != both
             && (self.flags & state_flags::LEAVING == 0 || self.flags & state_flags::VEHICLE != 0)
+            && (self.flags & state_flags::FIRING == 0 || self.is_aiming())
+            && self.weapon <= MAX_WEAPON
+            && self.health <= FULL_HEALTH
             && (!self.has_vehicle() || (self.seat < MAX_SEATS && self.vehicle_id != 0))
     }
 }
@@ -280,6 +351,28 @@ pub enum Message {
     VehicleGone { vehicle_id: u32 },
     /// server to client: the seat the client's player took or asked for isn't its: it gets out
     SeatRefused { vehicle_id: u32 },
+    /// client to server: a bullet of the client's player hit `target` in its game. The server decides what that
+    /// does.
+    Hit { target: u16, weapon: u8 },
+    /// server to client: the client's player is put there, whole or as hurt as `health` says, with those weapons
+    /// (the game's number and the ammunition) and no others. When it joins, and after it died. `placed` is false
+    /// when the server has no place of its own for it: the position is the player's own, as the server last knew
+    /// it, and the player stays where it is.
+    Spawn {
+        placed: bool,
+        position: [f32; 3],
+        heading: f32,
+        health: u8,
+        weapons: Vec<(u8, u16)>,
+    },
+    /// server to client: the client's player's health is now this, by `by`'s `weapon` (0 for nobody's)
+    Health { health: u8, by: u16, weapon: u8 },
+    /// server to client: a player died, by `killer`'s `weapon` (0 for nobody's)
+    Death {
+        player_id: u16,
+        killer: u16,
+        weapon: u8,
+    },
 }
 
 const TYPE_STATE: u8 = 1;
@@ -296,6 +389,10 @@ const TYPE_VEHICLE_REGISTERED: u8 = 20;
 const TYPE_VEHICLE_OWNER: u8 = 21;
 const TYPE_VEHICLE_GONE: u8 = 22;
 const TYPE_SEAT_REFUSED: u8 = 23;
+const TYPE_HIT: u8 = 24;
+const TYPE_SPAWN: u8 = 25;
+const TYPE_HEALTH: u8 = 26;
+const TYPE_DEATH: u8 = 27;
 
 /// type and length
 pub const MESSAGE_HEADER_LENGTH: usize = 3;
@@ -323,6 +420,10 @@ impl Message {
             Message::VehicleOwner { .. } => TYPE_VEHICLE_OWNER,
             Message::VehicleGone { .. } => TYPE_VEHICLE_GONE,
             Message::SeatRefused { .. } => TYPE_SEAT_REFUSED,
+            Message::Hit { .. } => TYPE_HIT,
+            Message::Spawn { .. } => TYPE_SPAWN,
+            Message::Health { .. } => TYPE_HEALTH,
+            Message::Death { .. } => TYPE_DEATH,
         }
     }
 
@@ -394,6 +495,44 @@ impl Message {
             }
             Message::VehicleGone { vehicle_id } | Message::SeatRefused { vehicle_id } => {
                 writer.u32(*vehicle_id)
+            }
+            Message::Hit { target, weapon } => {
+                writer.u16(*target);
+                writer.u8(*weapon);
+            }
+            Message::Spawn {
+                placed,
+                position,
+                heading,
+                health,
+                weapons,
+            } => {
+                writer.u8(*placed as u8);
+                for value in position.iter() {
+                    writer.f32(*value);
+                }
+                writer.f32(*heading);
+                writer.u8(*health);
+                let count = weapons.len().min(MAX_LOADOUT);
+                writer.u8(count as u8);
+                for (weapon, ammunition) in &weapons[..count] {
+                    writer.u8(*weapon);
+                    writer.u16(*ammunition);
+                }
+            }
+            Message::Health { health, by, weapon } => {
+                writer.u8(*health);
+                writer.u16(*by);
+                writer.u8(*weapon);
+            }
+            Message::Death {
+                player_id,
+                killer,
+                weapon,
+            } => {
+                writer.u16(*player_id);
+                writer.u16(*killer);
+                writer.u8(*weapon);
             }
         }
         writer.into_vec()
@@ -467,6 +606,42 @@ impl Message {
             },
             TYPE_SEAT_REFUSED => Message::SeatRefused {
                 vehicle_id: reader.u32()?,
+            },
+            TYPE_HIT => Message::Hit {
+                target: reader.u16()?,
+                weapon: reader.u8()?,
+            },
+            TYPE_SPAWN => {
+                let placed = match reader.u8()? {
+                    0 => false,
+                    1 => true,
+                    _ => return Err(WireError::Invalid),
+                };
+                let position = [reader.f32()?, reader.f32()?, reader.f32()?];
+                let heading = reader.f32()?;
+                let health = reader.u8()?;
+                let count = reader.u8()? as usize;
+                let mut weapons = Vec::with_capacity(count.min(MAX_LOADOUT));
+                for _ in 0..count {
+                    weapons.push((reader.u8()?, reader.u16()?));
+                }
+                Message::Spawn {
+                    placed,
+                    position,
+                    heading,
+                    health,
+                    weapons,
+                }
+            }
+            TYPE_HEALTH => Message::Health {
+                health: reader.u8()?,
+                by: reader.u16()?,
+                weapon: reader.u8()?,
+            },
+            TYPE_DEATH => Message::Death {
+                player_id: reader.u16()?,
+                killer: reader.u16()?,
+                weapon: reader.u8()?,
             },
             _ => return Ok(None),
         };

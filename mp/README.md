@@ -45,6 +45,8 @@ This folder is not part of the upstream project (Almamu/gtasa-pc-matching). It l
 | `port/linux/platform/osw_linux.cpp` | `main`, before `CGame::Shutdown()` | `MpClientStop()` |
 | `src/Game/Core/Pad.cpp` | `CPad::UpdatePads`, after the pads' update | `MpGamePadHook()`: a test script's hold on the local pad |
 | `port/linux/platform/window_sdl2.cpp`, `platform.h` | beside `PortTakeScreenshotRequest` | `PortRequestScreenshot()`: a test script's `shot` |
+| `src/Game/Weapons/Weapon.cpp` | the top of `CWeapon::GenerateDamageEvent` | `MpGameDamageHook()`: a bullet on a remote player, or a remote player's bullet, does nothing here; the local player's is told to the server |
+| `src/Game/Control/gamelogic.cpp` | `CGameLogic::Update`, `GAMESTATE_DEATH` | `MpGameRespawnHook()`: on a server the dead player waits for the server's word and comes back where it says, with no hospital fee, no weapons taken and the clock left alone |
 
 In the engine, for remote players that are players of the game (docs/architecture.md, decision 5):
 
@@ -61,6 +63,8 @@ In the engine, for remote players that are players of the game (docs/architectur
 | `src/Game/Peds/PlayerPed.h` | `GetPadNumber`: the pad of the player's slot, for the vehicle it drives |
 | `src/Game/Vehicles/Automobile.cpp`, `Bike.cpp`, `Bmx.cpp`, `QuadBike.cpp`, `boat.cpp` | a vehicle a player drives reads its driver's pad (`ProcessControlInputs(GetPadNumber())`), where it took the ped type or the first two slots for the pad's number; a bike looks at its own rider, not the local player |
 | `src/Game/Vehicles/Vehicle.h` | `GetSteer`, `SetSteer`: the steering smoothed from the stick, which a remote driver's vehicle is given |
+| `src/Game/Task/TaskAttack.h`, `.cpp` | `CTaskSimpleUseGun::MpSetTarget`: where a remote player aims, said every frame; a remote player's gun task doesn't read the local camera |
+| `src/Game/Weapons/Weapon.cpp` | `CWeapon::Fire`: a remote player's sniper rifle and first-person M16 don't shoot from the local camera |
 
 ## Building
 
@@ -113,7 +117,14 @@ skipped, and holds the local pad's buttons and sticks as a player would (`pad Le
 test needs done at once: `warp`, `car <model>`, `shot <name>`, `mark <text>`, `report`, `quit`
 (mp/client/src/game_bridge.h). The scripts so far, in pairs: `onfoot-walker.txt` with `watcher.txt`,
 `driving-driver.txt` with `driving-watcher.txt`, `swap-first.txt` with `swap-second.txt`, `passenger-driver.txt`
-with `passenger-rider.txt`.
+with `passenger-rider.txt`, `fight-first.txt` with `fight-second.txt`.
+
+`--spawn "x,y,z,heading;..."` and `--loadout "weapon:ammunition,..."` are the server's `$SAO_SPAWN` and
+`$SAO_LOADOUT`: where it puts players, each in turn, and the weapons it gives them. The fight scripts need both
+(`--spawn "1600,-2494,13.6,4.71;1612,-2494,13.6,1.57;1606,-2486,13.6,3.14" --loadout "24:500,31:500"`); for a
+game with weapons the bench also prints its bullets that hit, the times it was hurt, the deaths it was told of and
+its health as the server had it. A script holds a weapon with `weapon <n>`, points its camera with `look player`
+(at the nearest other player), `look <x> <y> <z>` or `look away`, and hurts itself with `hurt <n>`.
 
 ## Status
 
@@ -138,6 +149,15 @@ Phase 2, first step. What works:
   local player's. Getting in and out are the game's own tasks on the remote player, so they're animated: the walk
   to the door, the door, the seat.
 
+- **Weapons, aiming, health, death and coming back.** A player's state carries the weapon it holds, where it
+  aims and whether it fires; the other games give its ped that gun and run the game's own gun task on it, told
+  where to point, so it aims, strafes and fires as the local player does. The server holds every player's health
+  and weapons. A bullet does nothing to another player in the game that fired it: the game tells the server it
+  hit, the server checks the claim (docs/security.md), takes the weapon's damage off and tells the victim; at 0
+  it tells everybody, each game plays the death, and 5 s later the server puts the player back whole at its next
+  spawn point with its weapons. A player can only lower its own health (a fall, a crash). No police, no hospital
+  fee, and one player's death doesn't move the clock.
+
 Measured on one Mac over the loopback, bots and server together (2026-12-06): 1000 bots, 9.8 ms mean tick of the
 33 ms a tick has, 18 kB/s sent to each. Not measured: a real network, several machines, 1000 bots with delay and loss.
 
@@ -154,6 +174,7 @@ Measured the same way with the bench (2026-12-07), headless:
 | `driving-*` | an Infernus to 180 km/h on the Los Santos runway, a swerve, braking, reversing, a handbrake turn | 1 cm mean, 4 cm for 95% of the reports, 1.1 m worst (the moment it's made) |
 | `swap-*` | a player gets out and walks away, the other gets in and drives off | 0 cm standing, 0 to 4 cm driven by its new owner |
 | `passenger-*` | a driver and a passenger, 140 m down the runway | 5 cm mean seen from the passenger's game |
+| `fight-*` | 12 m apart: one aims, sidesteps and kills the other with an M4 (4 bullets), who comes back and kills it with a Desert Eagle (2) | 4 cm; each death and return told to both games, also at 120 ms, 30 ms, 5% |
 
 With a bad network (2026-12-07), a car another game drives to 180 km/h (`driving-*`), as the watcher's game
 showed it against where the driver's game had it at that moment:
@@ -205,7 +226,14 @@ Known gaps, next:
 - **A jump of the player's place** (a script's `warp`, the game's own after the intro) is refused by the server as
   too fast until it has caught up at top speed, and a vehicle can't be registered until then: the bench's scripts
   wait 14 s after their warp. Places the server itself decides come with spawning.
-- **Weapons, aiming, health, the player's own model and clothes** come with their synchronisation.
+- **Of weapons, only bullets from on foot**: fists and blades, thrown and fired explosives, fire, the sniper's
+  scope, drive-bys, reloading and armour aren't synchronised. A remote player never runs out: ammunition isn't
+  counted by the server yet, and neither is the gun's own rate of fire (60 hits a second at most, any gun). The
+  server has no map, so a hit through a wall counts. Bullets don't damage a vehicle another game simulates. A
+  death by anything but a player's bullet (a fall, a fire) is the player's own game saying its health is 0.
+- **The story's script still runs under a server**: its help boxes are hidden and its wanted level kept at 0,
+  but its missions, markers and money are there. It goes when gamemodes come.
+- **The player's own model and clothes** come with their synchronisation.
 - **The bots** walk a circle at one height, through walls and slopes: fine for load, not for judging movement.
 - The client is only updated while a game is being played, so a long load would time it out; a new game or a
   loaded save while connected isn't handled; no grid yet (the server looks at every pair of players each tick);

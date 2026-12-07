@@ -2196,7 +2196,13 @@ bool CTaskSimpleUseGun::ProcessPed(CPed *pPed)
                 else
                     vecTempTarget = m_pTargetEntity->GetPosition();
             }
+#if defined(GTA_MP)
+            // the camera is the local player's: a remote player aims at the place its own game says
+            else if (pPed->IsPlayer() && !((CPlayerPed *)pPed)->IsRemote() &&
+                     TheCamera.Cams[0].Mode == CCam::MODE_AIMWEAPON)
+#else
             else if (pPed->IsPlayer() && TheCamera.Cams[0].Mode == CCam::MODE_AIMWEAPON)
+#endif
                 TheCamera.Find3rdPersonCamTargetVector(ATTACK_CAM_TARGET_RANGE,
                                                        pPed->GetPosition() + CVector(0.0f, 0.0f, ATTACK_GUN_HEIGHT),
                                                        vecTempStart, vecTempTarget);
@@ -2264,6 +2270,19 @@ bool CTaskSimpleUseGun::ControlGun(CPed *pPed, CEntity *pTargetEntity, int8 nCom
         m_nNextCommand = nCommand;
     return true;
 }
+
+#if defined(GTA_MP)
+void CTaskSimpleUseGun::MpSetTarget(const CVector &vecTarget)
+{
+    // the arm and the head are pointed at a copy of the place: pointed again when it has moved by this much
+    if ((vecTarget - m_vecCoords).MagnitudeSqr() > 0.2f * 0.2f)
+    {
+        m_armIkInUse = false;
+        m_lookIkInUse = false;
+    }
+    m_vecCoords = vecTarget;
+}
+#endif
 
 bool CTaskSimpleUseGun::PlayerPassiveControlGun()
 {

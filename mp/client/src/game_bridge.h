@@ -48,6 +48,25 @@ int MpGameRemoteGap(int handle, const MpPlayerState *state, float *gap);
 // Where the game has it now, whatever it's doing. Returns 0 if the game no longer has it.
 int MpGameRemotePlace(int handle, float *position);
 
+// ---- weapons, health and death ----
+
+// A remote player holds the weapon in its state, raises its gun at the state's aim and fires while its own game
+// does (MpGameRemoteUpdate); with the state's health at 0 it dies where it is, and MpGameRemoteUpdate returns 0
+// when it's alive again, the player taken out of the game: it's made anew.
+
+// Whether there is a server: with one, what a bullet does to a player is the server's to decide, and so is where
+// and when the local player comes back from its death.
+void MpGameSetOnline(int connected);
+// The next bullet of the local player's that hit a remote player in this game: its handle and the weapon, and 1;
+// or 0 when there is none left.
+int MpGameTakeHit(int *handle, uint8_t *weapon);
+// The server put the local player in the world: there (or, when placed is 0, where it is), with this health and
+// these weapons and no others. If the player is dead it comes back there once the game has played its death.
+void MpGameLocalSpawn(int placed, const float *position, float heading, uint8_t health, const uint8_t *weapons,
+                      const uint16_t *ammunition, int count);
+// The local player's health is this now, as the server has it, by this weapon: at 0 it dies.
+void MpGameLocalHealth(uint8_t health, int weapon);
+
 // ---- test scripts ($GTASA_MP_SCRIPT, client.cpp) ----
 
 // Whether the local player is being played: it exists, no cutscene runs, its controls aren't taken away and the
@@ -64,6 +83,11 @@ void MpGameSkipCutscene(void);
 //                                            with no window)
 //   car <model>                              makes the vehicle in front of the player and sits the player in it
 //   passenger                                sits the player in the nearest vehicle's first free passenger seat
+//   look <x> <y> <z>                         while aiming, turns the camera until the crosshair is on that place
+//   look player                              the same, on the nearest other player, wherever it goes
+//   look away                                leaves the camera alone again
+//   weapon <number>                          one of the player's weapons in its hands (0 for none)
+//   hurt <health>                            takes that much of the player's health, as a fall does
 //   quit                                     ends the game as its window's close button does
 int MpGameTestCommand(const char *line);
 

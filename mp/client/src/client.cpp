@@ -74,6 +74,7 @@ struct RemoteView {
     bool listed = false;
     // how far the game had it, the last frame, from where its own game had it at the instant shown; -1 before
     float gap = -1.0f;
+    int health = -1;  // as last said to stderr
 };
 
 struct VehicleSample {
@@ -448,6 +449,45 @@ void TakeVehicleEvents()
     }
 }
 
+// What the server decided about the players' lives since the last frame, and what this game's bullets hit.
+void TakePlayerEvents(int playerId)
+{
+    MpPlayerEvent event;
+    while (mp_core_client_poll_player_event(client, &event)) {
+        switch (event.kind) {
+        case MP_PLAYER_SPAWN:
+            fprintf(stderr, "mp: put in the world %s (%.1f, %.1f, %.1f), health %u, %u weapons\n",
+                    event.placed ? "at" : "where it is, near", event.position[0], event.position[1],
+                    event.position[2], (unsigned)event.health, (unsigned)event.weapon_count);
+            MpGameLocalSpawn(event.placed, event.position, event.heading, event.health, event.weapons,
+                             event.ammunition, event.weapon_count);
+            break;
+        case MP_PLAYER_HEALTH:
+            fprintf(stderr, "mp: health %u, by player %u's weapon %u\n", (unsigned)event.health, (unsigned)event.by,
+                    (unsigned)event.weapon);
+            MpGameLocalHealth(event.health, event.weapon);
+            break;
+        case MP_PLAYER_DEATH:
+            fprintf(stderr, "mp: player %u died, by player %u's weapon %u\n", (unsigned)event.player_id,
+                    (unsigned)event.by, (unsigned)event.weapon);
+            if ((int)event.player_id == playerId)
+                MpGameLocalHealth(0, event.weapon);
+            break;
+        }
+    }
+    int handle = -1;
+    uint8_t weapon = 0;
+    while (MpGameTakeHit(&handle, &weapon)) {
+        for (auto &entry : views) {
+            if (entry.second.shown == handle) {
+                mp_core_client_hit(client, entry.first, weapon);
+                fprintf(stderr, "mp: hit player %u with weapon %u\n", (unsigned)entry.first, (unsigned)weapon);
+                break;
+            }
+        }
+    }
+}
+
 // Takes in the vehicles' samples, and makes, moves and removes the ones other games simulate.
 void UpdateVehicles(bool haveOwn, const MpPlayerState &own)
 {
@@ -524,6 +564,10 @@ void UpdateRemotes(size_t count, bool haveOwn, const MpPlayerState &own)
         RemoteView &view = views[remote.id];
         view.listed = true;
         if (remote.has_state && (view.samples.empty() || After(remote.time_ms, view.samples.back().time))) {
+            if (remote.state.health != view.health) {
+                view.health = remote.state.health;
+                fprintf(stderr, "mp: player %u has health %u\n", (unsigned)remote.id, (unsigned)remote.state.health);
+            }
             view.samples.push_back({remote.time_ms, remote.state});
             if (view.samples.size() > kMaxSamples)
                 view.samples.pop_front();
@@ -707,6 +751,9 @@ void Trace(int playerId, const MpPlayerState &own)
     const char *in = own.flags & MP_STATE_VEHICLE ? "car" : own.flags & MP_STATE_ENTERING ? "door" : "foot";
     fprintf(stderr, "mp: has p%d %lld %.3f %.3f %.3f %s\n", playerId, ms, own.position[0], own.position[1],
             own.position[2], in);
+    if (own.flags & MP_STATE_AIMING)
+        fprintf(stderr, "mp: aims p%d %lld %.2f %.2f %.2f %s\n", playerId, ms, own.aim[0], own.aim[1], own.aim[2],
+                own.flags & MP_STATE_FIRING ? "firing" : "held");
     for (auto &entry : views) {
         float place[3];
         if (entry.second.shown >= 0 && MpGameRemotePlace(entry.second.shown, place))
@@ -734,9 +781,14 @@ void MpClientFrame(void)
     if (client == nullptr)
         return;
 
+    // The player joins the world once its game is being played: the server puts it in the world at its first
+    // state, and a game still in its opening would take it away again.
+    static bool joined = false;
+    if (!joined)
+        joined = script.empty() ? MpGameInPlay() != 0 : scriptPlaying;
     MpPlayerState own = {};
     int ownVehicle = -1;
-    bool haveOwn = MpGameLocalPlayer(&own, &ownVehicle) != 0;
+    bool haveOwn = joined && MpGameLocalPlayer(&own, &ownVehicle) != 0;
     if (haveOwn) {
         NameOwnVehicle(own, ownVehicle);
         mp_core_client_set_state(client, &own);
@@ -760,6 +812,15 @@ void MpClientFrame(void)
     TakeVehicleEvents();
 
     int status = mp_core_client_status(client);
+    MpGameSetOnline(status == MP_STATUS_CONNECTED);
+    TakePlayerEvents(mp_core_client_player_id(client));
+    // the local player's health and weapon, said when they change
+    static int saidHealth = -1, saidWeapon = -1;
+    if (haveOwn && status == MP_STATUS_CONNECTED && (own.health != saidHealth || own.weapon != saidWeapon)) {
+        saidHealth = own.health;
+        saidWeapon = own.weapon;
+        fprintf(stderr, "mp: own health %u, weapon %u\n", (unsigned)own.health, (unsigned)own.weapon);
+    }
     if (status != lastStatus) {
         lastStatus = status;
         fprintf(stderr, "mp: %s\n", StatusName(status));
@@ -832,6 +893,7 @@ void MpClientStop(void)
     for (auto &entry : views)
         HideRemote(entry.second);
     views.clear();
+    MpGameSetOnline(0);
     // the vehicles made here for the world go with the connection; the game's own stay
     for (auto &entry : vehicles) {
         if (entry.second.handle >= 0 && !entry.second.owned)

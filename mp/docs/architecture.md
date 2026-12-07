@@ -237,3 +237,12 @@ when it has them. It shows a vehicle at now: always past its newest sample, carr
 speed and its change of speed, for 500 ms at most. `mp/bench/bench.py --ping --jitter --loss` measures both
 against where the other game really had them.
 
+## As built (2026-12-07), weapons and lives
+
+A remote player's gun is the game's own: its ped is given the weapon its state names and runs
+`CTaskSimpleUseGun`, told every frame where its own game aims (the lock-on target, or the point the camera looks
+at) and whether the trigger is held. Its bullets are drawn and heard, and do nothing: damage between players is
+the server's. The shooter's game claims each bullet that hit a player (`Hit`), the server answers the victim
+(`Health`) and, at 0, everybody (`Death`), then puts the player back (`Spawn`: the place, the health, the
+weapons; with no place of the server's, the player stays where it is). The game plays the death and the return
+with its own code (`CTaskComplexDie`, `CGameLogic`'s resurrection), which waits for the server's word.
