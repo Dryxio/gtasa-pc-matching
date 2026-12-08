@@ -442,11 +442,13 @@ server.command("heal", (player) => { player.setHealth(100); return "healed"; }, 
 Phase 2, first step. What works:
 
 - **Locked doors, and a passenger pulled out** (protocol 25). Both are the game's own, found in its source and
-  let through rather than written again. **L locks the doors of the vehicle a player drives**, and unlocks them:
-  the lock is the server's (`VehicleLock`), which gives nobody else a seat in it, at a door or by force, and
-  tells every other game, where it is the game's own lock (`CARLOCK_LOCKED`: the story's parked cars'): its own
-  task finds the door locked and gives up. The player that locked it still gets in, and it stays locked when it
-  walks away; it opens when that player unlocks it or leaves the server. **G on a vehicle whose passenger seats
+  let through rather than written again. **A vehicle's doors can be locked**: the lock is the server's
+  (`lock_vehicle` in mp/server/src/lib.rs, for everybody or for everybody but one player), which gives nobody
+  it is locked for a seat, at a door or by force, and tells their games (`VehicleLock`), where it is the game's
+  own lock (`CARLOCK_LOCKED`: the story's parked cars'): its own task finds the door locked and gives up. It
+  stays locked when its keeper walks away, and opens when the keeper leaves the server. **No key locks a
+  vehicle, and by default nothing does**: who may lock what, and how, isn't every game's rule but a gamemode's
+  (a roleplay's car keys; BUST wants none). `$SAO_DRIVER_LOCKS=1` lets a driver's own game ask, for the bench. **G on a vehicle whose passenger seats
   are all taken goes for the seat of the nearest door**: the game's enter task drags out whoever sits in the seat
   it goes for (`CTaskComplexEnterCar`, a passenger as it does a driver), in every game, and the server settles
   the seat as it does the driver's (a second at the door). Run with the bench: `lock-*` (the thief refused at the
@@ -751,8 +753,8 @@ Known gaps, next:
   deleted by its game, and so from the world. Hooking a trailer by backing up to it is the game's own and wasn't
   run (the bench hooks it by a command). The bike's wheelie in the bench ends on its back: a held lean flips a
   PCJ, which may be the script's doing.
-- **Seats, what's left.** A gamemode can't lock a vehicle yet (only its driver, with L), and the driver can't
-  lock it from outside. Pulling somebody out takes 6 to 12 s from the key to the seat in the bench (the walk
+- **Seats, what's left.** The lock isn't in the gamemodes' API yet (`lock_vehicle` is there for it to call),
+  so no gamemode locks anything; nor can a gamemode forbid pulling players out. Pulling somebody out takes 6 to 12 s from the key to the seat in the bench (the walk
   round the car, the game's task starting twice), the same for a driver: not looked into. A bus's passengers
   and a bike's weren't run. The second it takes is one number for every vehicle, a bike included. The passenger's key isn't in a
   settings screen.

@@ -68,8 +68,6 @@ typedef struct MpUiScore {
     int kills, deaths, ping;
 } MpUiScore;
 void MpUiSetScores(const MpUiScore *rows, int count, int total, unsigned own);
-// Whether the interface speaks French (the system's language)
-int MpUiFrench(void);
 int MpUiScoresShown(void);
 void MpUiKeyUp(int key);
 // A key went down. 1 if the chat took it and the game doesn't get it.

@@ -77,6 +77,9 @@ pub struct Config {
     /// whether a line of chat that starts with a slash is a command any player may give (a weapon, a place, the
     /// clock): for trying things by hand, until gamemodes decide who may do what
     pub commands: bool,
+    /// whether a driver's own game may ask for its vehicle's doors to be locked. Off: who locks what, and with
+    /// which key, is a gamemode's to decide (`lock_vehicle`), and no game has a key for it
+    pub driver_locks: bool,
     /// the most hits a client may report a second, whatever it holds: more is no game's doing. What each weapon
     /// can do in a second is the weapon's (`weapon`).
     pub max_hits_per_second: u32,
@@ -131,6 +134,7 @@ impl Default for Config {
             weather_length: Duration::from_secs(600),
             armour: 0,
             commands: false,
+            driver_locks: false,
             max_hits_per_second: 150,
             chat_lines: 5,
             chat_window: Duration::from_secs(5),
@@ -725,6 +729,41 @@ fn take_seat(
 
 /// Puts the player in the world: whole, with the server's weapons, at the next spawn point, or where it is (`at`)
 /// when the server has none. Its game is told, and its samples count again once it says it's there.
+/// Locks a vehicle's doors for everybody but `keeper` (`Some(0)`: for everybody), or unlocks them (`None`), and
+/// tells the players: nobody it is locked for is given a seat in it (`take_seat`), and their games make it the
+/// game's own lock. What a gamemode calls; a driver's own game only where `Config::driver_locks` is set. False
+/// for a vehicle that isn't the world's.
+fn lock_vehicle(
+    vehicles: &mut HashMap<u32, Vehicle>,
+    outbox: &mut Vec<(u16, Message)>,
+    vehicle_id: u32,
+    keeper: Option<u16>,
+) -> bool {
+    let Some(vehicle) = vehicles.get_mut(&vehicle_id) else {
+        return false;
+    };
+    vehicle.locked_by = match keeper {
+        Some(0) => LOCKED_FOR_ALL,
+        Some(keeper) => keeper,
+        None => 0,
+    };
+    let locked = keeper.is_some();
+    outbox.push((EVERYBODY, Message::VehicleLock { vehicle_id, locked }));
+    if let Some(keeper) = keeper.filter(|&keeper| keeper != 0) {
+        outbox.push((
+            keeper,
+            Message::VehicleLock {
+                vehicle_id,
+                locked: false,
+            },
+        ));
+    }
+    true
+}
+
+/// `Vehicle::locked_by` of a vehicle locked for every player (no player has this id: `EVERYBODY` is 0)
+const LOCKED_FOR_ALL: u16 = u16::MAX;
+
 /// A place near `position` with no vehicle on it: a player put into a car, or a wreck that burns, is crushed or
 /// burnt by its own game at once (the car a player died in is where it comes back, with one spawn point). The
 /// place itself when it is free, or when nothing near is.
@@ -1586,26 +1625,22 @@ impl Server {
                 Message::VehicleLock { vehicle_id, locked } => {
                     // the driver's to ask, and to undo wherever it is; everybody else is told it is locked,
                     // which is what their own games then make of its doors
-                    if let Some(vehicle) = self.vehicles.get_mut(&vehicle_id) {
-                        let may = if locked {
-                            vehicle.seats[0] == player.id && vehicle.locked_by == 0
-                        } else {
-                            vehicle.locked_by == player.id
-                        };
-                        if may {
-                            vehicle.locked_by = if locked { player.id } else { 0 };
-                            self.outbox
-                                .push((EVERYBODY, Message::VehicleLock { vehicle_id, locked }));
+                    // (only where the server lets a driver's game ask: `Config::driver_locks`)
+                    let may = self.config.driver_locks
+                        && self.vehicles.get(&vehicle_id).is_some_and(|vehicle| {
                             if locked {
-                                self.outbox.push((
-                                    player.id,
-                                    Message::VehicleLock {
-                                        vehicle_id,
-                                        locked: false,
-                                    },
-                                ));
+                                vehicle.seats[0] == player.id && vehicle.locked_by == 0
+                            } else {
+                                vehicle.locked_by == player.id
                             }
-                        }
+                        });
+                    if may {
+                        lock_vehicle(
+                            &mut self.vehicles,
+                            &mut self.outbox,
+                            vehicle_id,
+                            locked.then_some(player.id),
+                        );
                     }
                     None
                 }

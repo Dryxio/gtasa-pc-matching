@@ -562,11 +562,6 @@ void MpUiSetScores(const MpUiScore *rows, int count, int total, unsigned own)
     scoresOwn = own;
 }
 
-int MpUiFrench(void)
-{
-    return french ? 1 : 0;
-}
-
 int MpUiScoresShown(void)
 {
     return scoresShown ? 1 : 0;

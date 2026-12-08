@@ -1668,6 +1668,7 @@ fn next_event_where(
 #[test]
 fn a_locked_vehicle_gives_no_seat_but_to_who_locked_it() {
     let config = Config {
+        driver_locks: true,
         jack_time: Duration::from_millis(300),
         ..Config::default()
     };
@@ -1710,6 +1711,30 @@ fn a_locked_vehicle_gives_no_seat_but_to_who_locked_it() {
         }
     );
     assert!(driver.owns_vehicle(vehicle_id));
+    server.stop();
+}
+
+/// With no word from the server's owner or its gamemode, a game can't lock a vehicle: it is not every game's rule.
+#[test]
+fn a_drivers_game_locks_nothing_unless_the_server_lets_it() {
+    let (server, mut driver, mut thief, vehicle_id) = with_a_vehicle(Config::default());
+    driver.set_state(sat_in(vehicle_id, 0, 11.0, 10.0));
+    pump(&mut [&mut driver, &mut thief], Duration::from_millis(300), |_| false);
+    driver.lock_vehicle(vehicle_id, true);
+    pump(&mut [&mut driver, &mut thief], Duration::from_millis(300), |_| false);
+    // the free seat is still given
+    thief.set_state(sat_in(vehicle_id, 1, 11.0, 10.0));
+    assert!(pump(
+        &mut [&mut driver, &mut thief],
+        Duration::from_secs(5),
+        |clients| {
+            clients[0].remotes().any(|remote| {
+                remote
+                    .sample
+                    .map_or(false, |(state, _)| state.flags & state_flags::VEHICLE != 0 && state.seat == 1)
+            })
+        }
+    ));
     server.stop();
 }
 

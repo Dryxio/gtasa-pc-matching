@@ -116,6 +116,7 @@ const float kMaxCrashShift = 2.0f;
 // the vehicle the local player is in, as the game names it, or -1
 int ownVehicleHandle = -1;
 bool ownDriving = false;  // the local player is at its wheel
+void ToggleLock();
 const float kPi = 3.14159265f;
 
 struct Sample {
@@ -1479,8 +1480,8 @@ void RunScript()
         const std::string &command = script[scriptNext++].command;
         if (command == "report")
             reportNow = true;
-        else if (command == "lock")  // the driver's key for its doors
-            MpClientKeyDown(MP_KEY_LOCK);
+        else if (command == "lock")  // locks the doors of the vehicle the player drives, or unlocks them
+            ToggleLock();
         else if (command.compare(0, 5, "mark ") == 0)
             fprintf(stderr, "mp: mark %s\n", command.c_str() + 5);
         else if (command.compare(0, 5, "film ") == 0)
@@ -1545,8 +1546,11 @@ void MpClientStart(void)
         fprintf(stderr, "mp: no fonts in %s: no chat on the screen\n", assets != nullptr ? assets : MP_ASSETS_DIR);
 }
 
-// The driver's key for its doors: locks the vehicle it drives for everybody else, or unlocks it.
-static void ToggleLock()
+// Asks the server to lock the vehicle the local player drives for everybody else, or to unlock it. No key does
+// this: who locks what, and how, is a gamemode's to say; this is a test script's `lock`, on a server that lets a
+// driver's game ask ($SAO_DRIVER_LOCKS).
+namespace {
+void ToggleLock()
 {
     if (!ownDriving)
         return;
@@ -1556,24 +1560,16 @@ static void ToggleLock()
             continue;
         view.lockedHere = !view.lockedHere;
         mp_core_client_lock_vehicle(client, entry.first, view.lockedHere ? 1 : 0);
-        bool french = MpUiFrench() != 0;
-        MpUiSystemLine(view.lockedHere ? (french ? "Portes verrouillées" : "Doors locked")
-                                       : (french ? "Portes déverrouillées" : "Doors unlocked"));
         fprintf(stderr, "mp: asks for vehicle %u to be %s\n", (unsigned)entry.first,
                 view.lockedHere ? "locked" : "unlocked");
     }
 }
+}  // namespace
 
 int MpClientKeyDown(int key)
 {
     if (client == nullptr)
         return 0;
-    if (key == MP_KEY_LOCK) {
-        if (MpUiTyping())
-            return MpUiKeyDown(MP_KEY_OTHER);
-        ToggleLock();
-        return 0;
-    }
     if (key == MP_KEY_PASSENGER) {
         // a letter like the others while a line is typed; otherwise the game keeps the key too
         if (MpUiTyping())

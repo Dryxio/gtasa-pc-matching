@@ -6,7 +6,8 @@
 //! weapon numbers (none: no weapon). `$SAO_TIME` is the world's clock when the server starts, as `22:30` (none:
 //! noon); `$SAO_WEATHER` its weathers, as the game numbers them, each in turn for `$SAO_WEATHER_SECONDS` (none:
 //! sunny, 600). `$SAO_ARMOUR` is the armour they're put there with, 0 to 100 (none: 0). `$SAO_COMMANDS=1` lets
-//! any player give the test commands in the chat (`/help`): weapons, places, the clock. `$SAO_DIRECTORY`,
+//! any player give the test commands in the chat (`/help`): weapons, places, the clock. `$SAO_DRIVER_LOCKS=1`
+//! lets a driver's own game ask for its doors to be locked (a test's: no game has a key for it). `$SAO_DIRECTORY`,
 //! `$SAO_GAME` and `$SAO_GAME_KEY` list the server in a directory of games (src/announce.rs).
 
 mod announce;
@@ -123,6 +124,10 @@ fn main() -> ExitCode {
         ),
         ("SAO_COMMANDS", |config: &mut Config, text: &str| {
             config.commands = text.trim() != "0";
+            Ok(())
+        }),
+        ("SAO_DRIVER_LOCKS", |config: &mut Config, text: &str| {
+            config.driver_locks = text.trim() != "0";
             Ok(())
         }),
         ("SAO_ARMOUR", |config: &mut Config, text: &str| {
