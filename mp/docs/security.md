@@ -136,7 +136,8 @@ Scripts follow the same rule: a server script's source, and data a script marks 
   (Rust) where a mistake there is an error and not memory corruption.
 
 Not done yet, and needed before a public server: proving the server is the one the player chose (its key pinned
-through the server list), accounts, bans that survive a new address, and limits on connection attempts per address.
+through the server list), bans that survive a new address or a new identity (a player's identity, a key its game
+proves at the connection, tells who comes back; making a new one is free), and limits on connection attempts per address.
 
 ## What reaches the client's machine
 

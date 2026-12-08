@@ -10,7 +10,7 @@
 //!
 //! Both encrypted parts use datagram number 0 of their direction; data starts at 1.
 
-use crate::crypto::{Cipher, COOKIE_LENGTH, PUBLIC_KEY_LENGTH};
+use crate::crypto::{Cipher, COOKIE_LENGTH, IDENTITY_PROOF_LENGTH, PUBLIC_KEY_LENGTH};
 use crate::proto::{packet, MAX_DATAGRAM, PROTOCOL_VERSION};
 use crate::wire::{Reader, WireResult, Writer};
 
@@ -80,6 +80,7 @@ pub fn build_connect(
     cookie: &[u8; COOKIE_LENGTH],
     cipher: &Cipher,
     name: &str,
+    identity: Option<&Identity>,
 ) -> Vec<u8> {
     let mut writer = Writer::new();
     writer.u8(packet::CONNECT);
@@ -88,9 +89,29 @@ pub fn build_connect(
     writer.bytes(cookie);
     let mut plain = Writer::new();
     plain.short_string(name);
+    if let Some(identity) = identity {
+        plain.bytes(&identity.public);
+        plain.bytes(&identity.proof);
+    }
     let sealed = cipher.seal(0, writer.as_slice(), plain.as_slice());
     writer.bytes(&sealed);
     writer.into_vec()
+}
+
+/// The identity a `CONNECT` claims: its public key, and the proof for this connection (crypto::identity_proof over
+/// `identity_context`).
+pub struct Identity {
+    pub public: [u8; PUBLIC_KEY_LENGTH],
+    pub proof: [u8; IDENTITY_PROOF_LENGTH],
+}
+
+/// What an identity's proof is made for: this client key, this server, this cookie.
+pub fn identity_context(
+    client_public: &[u8; PUBLIC_KEY_LENGTH],
+    server_public: &[u8; PUBLIC_KEY_LENGTH],
+    cookie: &[u8; COOKIE_LENGTH],
+) -> Vec<u8> {
+    [&client_public[..], &server_public[..], &cookie[..]].concat()
 }
 
 /// A `CONNECT` before anything is checked: the server checks the cookie first, and only then derives keys and
@@ -122,12 +143,21 @@ pub fn parse_connect(datagram: &[u8]) -> Option<Connect<'_>> {
 }
 
 impl Connect<'_> {
-    /// the player's name, if the encrypted part was made with the keys this exchange gives
-    pub fn open(&self, cipher: &Cipher) -> Option<String> {
+    /// the player's name and the identity it claims (not checked here), if the encrypted part was made with the
+    /// keys this exchange gives
+    pub fn open(&self, cipher: &Cipher) -> Option<(String, Option<Identity>)> {
         let plain = cipher.open(0, self.header, self.sealed)?;
         let mut reader = Reader::new(&plain);
         let name: WireResult<String> = reader.short_string();
-        name.ok().filter(|_| reader.is_empty())
+        let name = name.ok()?;
+        if reader.is_empty() {
+            return Some((name, None));
+        }
+        let identity = Identity {
+            public: reader.array().ok()?,
+            proof: reader.array().ok()?,
+        };
+        reader.is_empty().then_some((name, Some(identity)))
     }
 }
 
@@ -200,13 +230,43 @@ mod tests {
         let client_cipher = Cipher::new(&keys, Direction::ClientToServer);
         let server_cipher = Cipher::new(&keys, Direction::ServerToClient);
 
-        let datagram = build_connect(&client.public, 77, &[3; 32], &client_cipher, "Ryder");
+        let datagram = build_connect(&client.public, 77, &[3; 32], &client_cipher, "Ryder", None);
         let connect = parse_connect(&datagram).unwrap();
         assert_eq!(
             (connect.client_public, connect.time, connect.cookie),
             (client.public, 77, [3; 32])
         );
-        assert_eq!(connect.open(&server_cipher).as_deref(), Some("Ryder"));
+        assert_eq!(
+            connect
+                .open(&server_cipher)
+                .map(|(name, _)| name)
+                .as_deref(),
+            Some("Ryder")
+        );
+
+        // an identity: the proof the client makes is the one the server makes, for this connection only
+        let identity = KeyPair::generate();
+        let context = identity_context(&client.public, &server.public, &[3; 32]);
+        let proof = crate::crypto::identity_proof(&identity, &server.public, &context).unwrap();
+        let claimed = Identity {
+            public: identity.public,
+            proof,
+        };
+        let with = build_connect(
+            &client.public,
+            77,
+            &[3; 32],
+            &client_cipher,
+            "Ryder",
+            Some(&claimed),
+        );
+        let (_, opened) = parse_connect(&with).unwrap().open(&server_cipher).unwrap();
+        let opened = opened.unwrap();
+        let expected = crate::crypto::identity_proof(&server, &opened.public, &context).unwrap();
+        assert!(crate::crypto::same_proof(&expected, &opened.proof));
+        let elsewhere = identity_context(&client.public, &server.public, &[4; 32]);
+        let other = crate::crypto::identity_proof(&server, &opened.public, &elsewhere).unwrap();
+        assert!(!crate::crypto::same_proof(&other, &opened.proof));
 
         let mut changed = datagram.clone();
         changed[40] ^= 1; // the time, which is authenticated though in clear

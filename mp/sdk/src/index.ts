@@ -52,6 +52,12 @@ export interface AnimationOptions {
 export class Player {
   readonly id: number;
   name: string;
+  /**
+   * Who it is, from one connection to the next and whatever name it takes: what to keep a player's things under
+   * (an account, a rating, a ban). 32 letters, the same on every server, which the server has checked its game
+   * holds the key of: nobody else can come as it. Empty for a client that has none (a bot).
+   */
+  identity = "";
   skin = 0;
   alive = true;
   /** false once it has left: asks about it are refused by the server from then on */
@@ -613,6 +619,7 @@ function receive(message: Record<string, unknown>) {
       server.players.clear();
       for (const entry of event.players) {
         const player = new Player(entry.id, entry.name);
+        player.identity = entry.identity ?? "";
         player.skin = entry.skin;
         player.alive = entry.alive;
         server.players.set(entry.id, player);
@@ -623,6 +630,7 @@ function receive(message: Record<string, unknown>) {
     case "playerJoin": {
       const event = message as unknown as Events["playerJoin"];
       const player = new Player(event.player, event.name);
+      player.identity = event.identity ?? "";
       server.players.set(event.player, player);
       server.emit("playerJoin", player);
       break;

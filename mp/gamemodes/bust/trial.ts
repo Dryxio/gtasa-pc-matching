@@ -8,7 +8,7 @@ import { Mark, server } from "../../sdk/src/index.ts";
 import type { Player, Vec3 } from "../../sdk/src/index.ts";
 import { courses } from "./courses.ts";
 import type { Course } from "./courses.ts";
-import { storage } from "./storage.ts";
+import { keyOf, storage } from "./storage.ts";
 import type { Run } from "./storage.ts";
 import { actions, enterLobby, leaveLobby } from "./lobby.ts";
 
@@ -43,7 +43,7 @@ if (process.env.BUST_DEV) {
 }
 
 /** The run a player is set against on a course. */
-interface Target { name: string; timeMs: number; rank: number | null; splits: number[]; hasGhost: boolean }
+interface Target { player: string; name: string; timeMs: number; rank: number | null; splits: number[]; hasGhost: boolean }
 /** who doesn't want the ghost shown (kept while the server runs) */
 const ghostOff = new Set<string>();
 const carNames: Record<number, string> = { 560: "Sultan", 562: "Elegy", 559: "Jester", 415: "Cheetah", 411: "Infernus" };
@@ -54,13 +54,13 @@ const carNames: Record<number, string> = { 560: "Sultan", 562: "Elegy", 559: "Je
  */
 function targetOf(course: Course, player: Player): Target {
   const table = storage.top(course.id, course.version, 100000);
-  const own = table.findIndex((row) => row.player === player.name);
+  const own = table.findIndex((row) => row.player === keyOf(player));
   const index = own > 0 ? own - 1 : own === 0 ? 0 : table.length - 1;
   const row = table[index];
-  if (!row) return { name: "BUST Rookie", timeMs: course.medals.bronze, rank: null, splits: [], hasGhost: false };
+  if (!row) return { player: "", name: "BUST Rookie", timeMs: course.medals.bronze, rank: null, splits: [], hasGhost: false };
   const run = storage.best(course.id, course.version, row.player);
   return {
-    name: row.player, timeMs: row.timeMs, rank: index + 1, splits: run?.splits ?? [],
+    player: row.player, name: row.name, timeMs: row.timeMs, rank: index + 1, splits: run?.splits ?? [],
     hasGhost: storage.ghost(course.id, course.version, row.player) !== undefined,
   };
 }
@@ -126,7 +126,7 @@ async function start(player: Player, session: Session) {
   session.state = "starting";
   session.next = 0;
   session.splits = [];
-  session.best = storage.best(course.id, course.version, player.name);
+  session.best = storage.best(course.id, course.version, keyOf(player));
   session.target = targetOf(course, player);
   player.unwatch();
   await player.setWorld(worldOf(player));
@@ -141,7 +141,7 @@ async function start(player: Player, session: Session) {
   // the car is let go at a moment of the server's clock, the same in the player's game whatever its ping
   session.startedAt = await player.release(course.countdownMs);
   // the rival's drive beside it, unless it doesn't want it
-  const ghost = ghostOff.has(player.name) ? undefined : storage.ghost(course.id, course.version, session.target.name);
+  const ghost = ghostOff.has(keyOf(player)) ? undefined : storage.ghost(course.id, course.version, session.target.player);
   if (ghost) player.showGhost(GHOST, course.model, ghost, session.startedAt);
   else player.hideGhost(GHOST);
   session.state = "countdown";
@@ -169,7 +169,7 @@ function begin(player: Player, course: Course) {
     leaveLobby(player);
   }
   session.course = course;
-  const best = storage.best(course.id, course.version, player.name);
+  const best = storage.best(course.id, course.version, keyOf(player));
   player.message(`${course.name}: ${course.checkpoints.length} checkpoints. /restart starts again, /exit leaves.`);
   player.message(best ? `Your best: ${clock(best.timeMs)}` : `No time yet. Bronze is ${clock(course.medals.bronze)}.`);
   return start(player, session);
@@ -220,12 +220,12 @@ server.on("playerReached", (player, id, time) => {
   player.unmark(NEXT);
   player.hold();
   const previous = session.best;
-  const run = storage.save(course.id, course.version, player.name, elapsed, session.splits);
+  const run = storage.save(course.id, course.version, keyOf(player), elapsed, session.splits);
   // a best's drive is kept, to race against next time
   if (!previous || elapsed < previous.timeMs) {
     const { id: courseId, version } = course;
     player.stopRecording(session.startedAt).then((drive) => {
-      if (drive) storage.saveGhost(run, courseId, version, player.name, drive);
+      if (drive) storage.saveGhost(run, courseId, version, keyOf(player), drive);
     }, () => {});
   }
   const rank = storage.rank(course.id, course.version, Math.min(elapsed, previous?.timeMs ?? elapsed));
@@ -275,9 +275,9 @@ server.on("playerSpawn", (player) => {
 // The courses' menu (menu.ts): each course with the player's best on it.
 function showMenu(player: Player) {
   player.tell("menu:courses", {
-    ghost: !ghostOff.has(player.name),
+    ghost: !ghostOff.has(keyOf(player)),
     courses: courses.map((course) => {
-      const best = storage.best(course.id, course.version, player.name);
+      const best = storage.best(course.id, course.version, keyOf(player));
       const table = storage.top(course.id, course.version, 100000);
       const target = targetOf(course, player);
       return {
@@ -288,15 +288,15 @@ function showMenu(player: Player) {
         best: best ? { timeMs: best.timeMs, rank: rankOf(course, best) } : null,
         competitors: table.length,
         target: { name: target.name, timeMs: target.timeMs, hasGhost: target.hasGhost },
-        top: table.slice(0, 10).map((row) => ({ name: row.player, timeMs: row.timeMs })),
+        top: table.slice(0, 10).map((row) => ({ name: row.name, timeMs: row.timeMs })),
       };
     }),
   });
 }
 // the menu's switch: the rival's ghost shown or not
 server.onSignal("trial:ghost", (player) => {
-  if (!ghostOff.delete(player.name)) ghostOff.add(player.name);
-  player.tell("menu:ghost", !ghostOff.has(player.name));
+  if (!ghostOff.delete(keyOf(player))) ghostOff.add(keyOf(player));
+  player.tell("menu:ghost", !ghostOff.has(keyOf(player)));
 });
 // F6 and F9 on the trial's screen: again, and out
 server.onSignal("trial:restart", (player) => {
@@ -342,7 +342,7 @@ server.command(["exit", "leave"], async (player) => {
 
 server.command("courses", (player) => {
   courses.forEach((course, index) => {
-    const best = storage.best(course.id, course.version, player.name);
+    const best = storage.best(course.id, course.version, keyOf(player));
     const yours = best ? `your best ${clock(best.timeMs)}` : "no time yet";
     player.message(`${index + 1}. ${course.name} (${course.checkpoints.length} checkpoints, ${yours})`);
   });
@@ -354,5 +354,5 @@ server.command("top", (player, [wanted]) => {
   const rows = storage.top(course.id, course.version);
   if (rows.length === 0) return `${course.name}: nobody has a time yet.`;
   player.message(`${course.name}:`);
-  rows.forEach((row, index) => player.message(`${index + 1}. ${clock(row.timeMs)}  ${row.player}`));
+  rows.forEach((row, index) => player.message(`${index + 1}. ${clock(row.timeMs)}  ${row.name}`));
 }, "[course] the course's ten fastest players");

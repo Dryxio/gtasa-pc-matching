@@ -9,18 +9,21 @@
           "doc": "the network protocol's version"
         },
         "players": {
-          "type": "{id: player, name: text, skin: int, alive: bool}[]",
+          "type": "{id: player, name: text, identity: text, skin: int, alive: bool}[]",
           "doc": "who is connected"
         }
       }
     },
     "playerJoin": {
-      "doc": "A player connected.",
+      "doc": "A player connected. Its identity is who it is from one connection to the next, whatever name it takes: 32 letters the server has checked its game holds the key of, the same on every server; empty for a client that has none (a bot).",
       "fields": {
         "player": {
           "type": "player"
         },
         "name": {
+          "type": "text"
+        },
+        "identity": {
           "type": "text"
         }
       }

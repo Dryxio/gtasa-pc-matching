@@ -11,6 +11,7 @@ import { server } from "../../sdk/src/index.ts";
 import type { Player, Vec3 } from "../../sdk/src/index.ts";
 import { guards, inTrial, leave as leaveTrial } from "./trial.ts";
 import { actions, enterLobby, leaveLobby } from "./lobby.ts";
+import { rating, storage } from "./storage.ts";
 
 /** What decides a round. */
 export const rules = {
@@ -109,24 +110,21 @@ const duels = new Map<number, Duel>();
 const invites = new Map<number, { from: number; until: number }>();
 /** who looks for an opponent, and since when (the computer's clock) */
 const queue = new Map<number, number>();
-/** what each name did since the server started: there are no accounts yet */
-const records = new Map<string, { games: number; wins: number; losses: number }>();
 
 const duelOf = (player: Player) => duels.get(player.id);
 export const inDuel = (player: Player) => duels.has(player.id);
 const other = (duel: Duel, player: Player) => (player === duel.fugitive ? duel.chaser : duel.fugitive);
 const roleOf = (duel: Duel, player: Player): Role => (player === duel.fugitive ? "fugitive" : "chaser");
-const recordOf = (player: Player) => {
-  let record = records.get(player.name);
-  if (!record) records.set(player.name, (record = { games: 0, wins: 0, losses: 0 }));
-  return record;
-};
 
 guards.push((player) => (inDuel(player) ? "Not during a chase. /forfeit gives it up." : undefined));
 
 /** What a player's screen shows of itself (BUST's card at the top right). */
 function tellProfile(player: Player) {
-  player.tell("bust:profile", { name: player.name, id: player.id, ...recordOf(player) });
+  const account = storage.account(player);
+  player.tell("bust:profile", {
+    name: player.name, id: account.number, games: account.games, wins: account.wins, losses: account.losses,
+    rating: Math.round(account.rating), placementGames: rating.placementGames,
+  });
 }
 function tellQueue(player: Player) {
   const since = queue.get(player.id);
@@ -215,11 +213,10 @@ function end(duel: Duel, winner: Player, cause: Cause) {
   duel.state = "over";
   const loser = other(duel, winner);
   duel.score.set(winner.id, (duel.score.get(winner.id) ?? 0) + 1);
-  recordOf(winner).wins++;
-  recordOf(loser).losses++;
+  // both accounts count it, and their ratings move
+  const moved = storage.played(winner, loser);
   const elapsedMs = Math.max(0, Math.min(rules.roundMs, duel.lastTick - duel.startedAt));
   for (const player of [duel.fugitive, duel.chaser]) {
-    recordOf(player).games++;
     if (!player.connected) continue;
     const against = other(duel, player);
     player.hold();
@@ -230,6 +227,7 @@ function end(duel: Duel, winner: Player, cause: Cause) {
       id: duel.id, won: player === winner, cause, elapsedMs, vehicleName: duel.car.name, forMs: rules.resultMs,
       opponent: against.connected ? { name: against.name } : null,
       ownScore: duel.score.get(player.id) ?? 0, opponentScore: duel.score.get(against.id) ?? 0,
+      ratingMoved: Math.round(player === winner ? moved.won : moved.lost),
     });
     player.message(`${player === winner ? "You won" : "You lost"}: ${cause.replace("_", " ")}. F6 asks for a rematch.`);
   }

@@ -73,6 +73,7 @@
 #include "Weapons/explosion.h"
 #include "Weapons/WeaponInfo.h"
 #include "skeleton/skeleton.h"
+#include "win/osw.h"
 
 #include <stdio.h>
 #include <map>
@@ -715,6 +716,13 @@ int MpGameRespawnHook(CVector *place, float *heading)
     loadoutPending = true;
     localDead = false;
     return 1;
+}
+
+// The player's own folder (its settings and saves), where its identity is kept; NULL if the game has none.
+const char *MpGameUserFolder(void)
+{
+    const char *folder = InitUserDirectories();
+    return folder != NULL && folder[0] != '\0' ? folder : NULL;
 }
 
 // Called by CGameLogic::Update for the dead local player: 1 when the server has said where it comes back, which is

@@ -320,8 +320,10 @@ impl Server {
         }
     }
 
-    pub(crate) fn gamemode_joined(&self, player_id: u16, name: &str) {
-        self.tell_gamemode(json!({"event": "playerJoin", "player": player_id, "name": name}));
+    pub(crate) fn gamemode_joined(&self, player_id: u16, name: &str, identity: &str) {
+        self.tell_gamemode(
+            json!({"event": "playerJoin", "player": player_id, "name": name, "identity": identity}),
+        );
     }
 
     pub(crate) fn gamemode_left(&self, player_id: u16, why: &str) {
@@ -404,7 +406,7 @@ impl Server {
         let players: Vec<Value> = self
             .players
             .values()
-            .map(|player| json!({"id": player.id, "name": player.name, "skin": player.skin, "alive": player.alive}))
+            .map(|player| json!({"id": player.id, "name": player.name, "identity": player.identity, "skin": player.skin, "alive": player.alive}))
             .collect();
         json!({"event": "start", "protocol": PROTOCOL_VERSION, "players": players})
     }

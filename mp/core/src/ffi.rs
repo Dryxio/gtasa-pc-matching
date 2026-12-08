@@ -134,6 +134,40 @@ pub unsafe extern "C" fn mp_core_client_new(
     }
 }
 
+/// As `mp_core_client_new`, as the player whose identity is kept in the file `identity` (made there the first
+/// time). Null, too, if the file can't be read or written.
+///
+/// # Safety
+/// `address`, `name` and `identity` are null or valid C strings.
+#[no_mangle]
+pub unsafe extern "C" fn mp_core_client_new_as(
+    address: *const c_char,
+    name: *const c_char,
+    identity: *const c_char,
+) -> *mut Client {
+    if address.is_null() || identity.is_null() {
+        return std::ptr::null_mut();
+    }
+    let (Ok(address), Ok(identity)) = (
+        CStr::from_ptr(address).to_str(),
+        CStr::from_ptr(identity).to_str(),
+    ) else {
+        return std::ptr::null_mut();
+    };
+    let name = if name.is_null() {
+        ""
+    } else {
+        CStr::from_ptr(name).to_str().unwrap_or("")
+    };
+    let Ok(identity) = crate::crypto::load_identity(std::path::Path::new(identity)) else {
+        return std::ptr::null_mut();
+    };
+    match Client::connect_as(address, name, Some(identity)) {
+        Ok(client) => Box::into_raw(Box::new(client)),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
 /// # Safety
 /// `client` is null or came from `mp_core_client_new` and hasn't been freed.
 #[no_mangle]

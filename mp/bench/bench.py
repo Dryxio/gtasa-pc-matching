@@ -313,6 +313,10 @@ def main():
             ALSOFT_DRIVERS="null",
             SDL_VIDEO_WINDOW_POS="%d,40" % (index * 820),
         )
+        # the games' identities, kept from one run to the next ($SAO_BENCH_IDENTITIES, a folder): without it each
+        # run's games are new players
+        if os.environ.get("SAO_BENCH_IDENTITIES"):
+            environment["GTASA_MP_IDENTITY"] = os.path.join(os.environ["SAO_BENCH_IDENTITIES"], name + ".key")
         log = open(os.path.join(run, name + ".log"), "w")
         games.append(subprocess.Popen([game, "--data", data], env=environment, stdout=log, stderr=subprocess.STDOUT))
     deadline = time.time() + seconds

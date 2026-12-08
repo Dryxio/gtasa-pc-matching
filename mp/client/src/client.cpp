@@ -1539,7 +1539,14 @@ void MpClientStart(void)
         return;
     }
     const char *name = getenv("GTASA_MP_NAME");
-    client = mp_core_client_new(server, name != nullptr ? name : "Player");
+    // who the player is to a server: a key kept in its own folder, or where $GTASA_MP_IDENTITY says (a launcher's)
+    std::string identity;
+    if (const char *given = getenv("GTASA_MP_IDENTITY"))
+        identity = given;
+    else if (const char *folder = MpGameUserFolder())
+        identity = std::string(folder) + "/sao-identity.key";
+    client = identity.empty() ? mp_core_client_new(server, name != nullptr ? name : "Player")
+                              : mp_core_client_new_as(server, name != nullptr ? name : "Player", identity.c_str());
     if (client == nullptr) {
         fprintf(stderr, "mp: can't open a connection to %s\n", server);
         return;

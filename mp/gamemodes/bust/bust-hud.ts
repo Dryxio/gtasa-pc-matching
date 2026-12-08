@@ -64,7 +64,9 @@ const causes: Record<string, string> = {
   vehicle_fire: "Vehicle on fire", water: "Vehicle submerged", rollover: "Vehicle rolled over",
 };
 
-interface Profile { name: string; id: number; games: number; wins: number; losses: number }
+interface Profile {
+  name: string; id: number; games: number; wins: number; losses: number; rating: number; placementGames: number;
+}
 interface Round {
   id: number; role: "fugitive" | "chaser"; opponent: { name: string }; vehicleName: string;
   startAt: number; endsAt: number; ownScore: number; opponentScore: number;
@@ -73,6 +75,8 @@ interface Progress { kind: "escape" | "arrest"; at: number; elapsedMs: number; r
 interface Result {
   id: number; won: boolean; cause: string; elapsedMs: number; vehicleName: string; forMs: number;
   opponent: { name: string } | null; ownScore: number; opponentScore: number;
+  /** how much the chase moved its rating */
+  ratingMoved: number;
   ownRematch: boolean; opponentRematch: boolean;
   /** when it was told and when it goes, on this game's reading of the server's clock */
   startedAt: number; expiresAt: number;
@@ -162,8 +166,10 @@ function drawAccountCard(now: number, width: number, s: number) {
   write(`${profile.games} GAMES`, headerSplit, y + 4 * s, x + w - inset, y + 18 * s, "gray", 0.28 * s, "bankgothic", "right");
   write(profile.name, x + inset, y + 18 * s, x + w - inset, y + 35 * s, "white", 0.38 * s, "bankgothic", "left");
   const recordLeft = x + w - 70 * s;
-  // no accounts yet: nothing is rated
-  write("UNRATED", x + inset, y + 35 * s, recordLeft - 3 * s, y + 52 * s, "cream", 0.28 * s, "bankgothic", "left");
+  // its rating shows once it is placed: before, how far it is
+  const rated = profile.games >= profile.placementGames
+    ? `${profile.rating} ELO` : `PLACEMENT ${profile.games}/${profile.placementGames}`;
+  write(rated, x + inset, y + 35 * s, recordLeft - 3 * s, y + 52 * s, "cream", 0.28 * s, "bankgothic", "left");
   write(`${profile.wins}W - ${profile.losses}L`, recordLeft, y + 35 * s, x + w - inset, y + 52 * s, "gray", 0.25 * s, "bankgothic", "right");
   if (queuedSince !== null) {
     const queueY = y + baseHeight;
@@ -266,7 +272,7 @@ function drawResult(shown: Result, now: number, width: number, s: number) {
     [["Result: ", "gray"], [causes[shown.cause] ?? shown.cause, mark]],
     [["Time: ", "gray"], [clock(shown.elapsedMs), "cream"]],
     [["Score: (You) ", "gray"], [`${shown.ownScore}`, "cream"], [" - ", "gray"], [`${shown.opponentScore}`, "white"]],
-    [["Rating: Unrated round", "gray"]],
+    [["Rating: ", "gray"], [`${shown.ratingMoved >= 0 ? "+" : ""}${shown.ratingMoved}`, mark]],
   ];
   const rematch = !shown.opponent ? ""
     : shown.ownRematch && shown.opponentRematch ? "Rematch accepted - preparing..."

@@ -645,11 +645,71 @@ impl Raw {
             &cookie.cookie,
             &cipher,
             name,
+            None,
         ));
         let id = handshake::parse_accept(&self.receive().expect("an accept"), &cipher)
             .expect("an accept");
         Connection::new(id, &keys, Direction::ClientToServer, Instant::now())
     }
+}
+
+#[test]
+fn an_identity_is_one_player_and_cannot_be_claimed() {
+    let server = Running::start(Config::default());
+    let address = server.address.to_string();
+    let mut a = Client::connect_as(&address, "a", Some(KeyPair::from_secret([5; 32]))).unwrap();
+    let mut b = server.client("b");
+    a.set_state(at(10.0, 0.0));
+    b.set_state(at(20.0, 0.0));
+    let met = pump(&mut [&mut a, &mut b], Duration::from_secs(5), |clients| {
+        clients.iter().all(|client| client.remote_count() == 1)
+    });
+    assert!(met, "the two see each other");
+
+    // the same identity comes in again: it takes the place of the one that was here
+    let mut again =
+        Client::connect_as(&address, "a again", Some(KeyPair::from_secret([5; 32]))).unwrap();
+    again.set_state(at(10.0, 0.0));
+    let replaced = pump(
+        &mut [&mut again, &mut b],
+        Duration::from_secs(5),
+        |clients| {
+            clients[0].status() == Status::Connected
+                && clients[1].remote_count() == 1
+                && clients[1].remotes().all(|remote| remote.name == "a again")
+        },
+    );
+    assert!(replaced, "one player for the identity, the last to come");
+
+    // somebody else's identity, without its key: nobody
+    let raw = Raw::new(server.address);
+    let cookie = raw.cookie();
+    let keys = derive_session_keys(
+        &raw.keys,
+        &cookie.server_public,
+        &raw.keys.public,
+        &cookie.server_public,
+    )
+    .unwrap();
+    let cipher = Cipher::new(&keys, Direction::ClientToServer);
+    raw.send(&handshake::build_connect(
+        &raw.keys.public,
+        cookie.time,
+        &cookie.cookie,
+        &cipher,
+        "thief",
+        Some(&handshake::Identity {
+            public: KeyPair::from_secret([5; 32]).public,
+            proof: [9; 32],
+        }),
+    ));
+    assert_eq!(
+        raw.receive(),
+        None,
+        "an identity that isn't proven opens nothing"
+    );
+    let stats = server.stop();
+    assert_eq!(stats.connections_accepted, 3);
 }
 
 #[test]
@@ -688,6 +748,7 @@ fn hostile_datagrams_get_nothing() {
         &cookie.cookie,
         &cipher,
         "thief",
+        None,
     );
     let elsewhere = Raw::new(server.address);
     elsewhere.send(&connect);
@@ -700,6 +761,7 @@ fn hostile_datagrams_get_nothing() {
         &[7; 32],
         &cipher,
         "forger",
+        None,
     ));
     assert_eq!(raw.receive(), None);
 
@@ -762,6 +824,7 @@ fn a_full_server_says_so_and_asking_twice_makes_one_player() {
         &cookie.cookie,
         &cipher,
         "one",
+        None,
     );
     first.send(&connect);
     let id = handshake::parse_accept(&first.receive().unwrap(), &cipher).unwrap();

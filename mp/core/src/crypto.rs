@@ -27,6 +27,86 @@ impl KeyPair {
         let public = PublicKey::from(&secret).to_bytes();
         Self { secret, public }
     }
+
+    /// The pair a kept secret gives (a player's identity).
+    pub fn from_secret(secret: [u8; 32]) -> Self {
+        let secret = StaticSecret::from(secret);
+        let public = PublicKey::from(&secret).to_bytes();
+        Self { secret, public }
+    }
+
+    pub fn secret_bytes(&self) -> [u8; 32] {
+        self.secret.to_bytes()
+    }
+}
+
+/// A player's identity: a key pair its machine keeps, whose public half a server knows the player by. Nothing is
+/// typed and nothing is sent that somebody else could use: what a connection carries is the public key and a proof
+/// that only the secret's holder can make for that connection and that server.
+pub const IDENTITY_PROOF_LENGTH: usize = 32;
+
+/// The proof that the holder of one key of the exchange is talking, for `context` (the connection: the client's
+/// key for it, the server's, the cookie). Each side makes it from its own secret and the other's public key; `None`
+/// for a public key that gives a known secret.
+pub fn identity_proof(
+    own: &KeyPair,
+    their_public: &[u8; PUBLIC_KEY_LENGTH],
+    context: &[u8],
+) -> Option<[u8; IDENTITY_PROOF_LENGTH]> {
+    let shared = own.secret.diffie_hellman(&PublicKey::from(*their_public));
+    if !shared.was_contributory() {
+        return None;
+    }
+    let mut proof = [0u8; IDENTITY_PROOF_LENGTH];
+    Hkdf::<Sha256>::new(Some(context), shared.as_bytes())
+        .expand(b"sao identity proof", &mut proof)
+        .ok()?;
+    Some(proof)
+}
+
+/// Two proofs compared without telling, by the time it takes, where they differ.
+pub fn same_proof(a: &[u8; IDENTITY_PROOF_LENGTH], b: &[u8; IDENTITY_PROOF_LENGTH]) -> bool {
+    a.iter().zip(b).fold(0u8, |all, (x, y)| all | (x ^ y)) == 0
+}
+
+/// What a server calls an identity: 32 hex letters of its public key's hash, the same on every server.
+pub fn identity_text(public: &[u8; PUBLIC_KEY_LENGTH]) -> String {
+    use sha2::Digest;
+    let mut hash = Sha256::new();
+    hash.update(b"sao identity");
+    hash.update(public);
+    hash.finalize()[..16]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// The identity kept in a file (its 32 secret bytes), made and written there the first time. The file is the
+/// player: who copies it is that player, and one that is lost can't be made again.
+pub fn load_identity(path: &std::path::Path) -> std::io::Result<KeyPair> {
+    if let Ok(bytes) = std::fs::read(path) {
+        if let Ok(secret) = <[u8; 32]>::try_from(bytes.as_slice()) {
+            return Ok(KeyPair::from_secret(secret));
+        }
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "the identity file isn't 32 bytes",
+        ));
+    }
+    let keys = KeyPair::generate();
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    use std::io::Write;
+    options.open(path)?.write_all(&keys.secret_bytes())?;
+    Ok(keys)
 }
 
 /// The two keys of a connection: one for what the client sends, one for what the server sends.

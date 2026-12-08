@@ -221,6 +221,8 @@ pub struct ClientStats {
 pub struct Client {
     socket: UdpSocket,
     keys: KeyPair,
+    /// who the player is, from one connection to the next and one server to another (crypto::load_identity)
+    identity: Option<KeyPair>,
     name: String,
     stage: Stage,
     status: Status,
@@ -265,6 +267,11 @@ pub struct Client {
 impl Client {
     /// Opens a socket to `address` ("host:port"). Nothing is sent until `update`.
     pub fn connect(address: &str, name: &str) -> io::Result<Self> {
+        Self::connect_as(address, name, None)
+    }
+
+    /// As `connect`, as the player `identity` is: the server knows it by that key whatever its name.
+    pub fn connect_as(address: &str, name: &str, identity: Option<KeyPair>) -> io::Result<Self> {
         let target = address.to_socket_addrs()?.next().ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotFound, "the address resolves to nothing")
         })?;
@@ -280,6 +287,7 @@ impl Client {
         Ok(Self {
             socket,
             keys: KeyPair::generate(),
+            identity,
             name: clean_name(name),
             stage: Stage::Hello,
             status: Status::Connecting,
@@ -1084,12 +1092,28 @@ impl Client {
             Stage::Connect { cookie, keys } => {
                 if handshake_due {
                     let cipher = Cipher::new(keys, Direction::ClientToServer);
+                    let identity = self.identity.as_ref().and_then(|identity| {
+                        let context = handshake::identity_context(
+                            &self.keys.public,
+                            &cookie.server_public,
+                            &cookie.cookie,
+                        );
+                        Some(handshake::Identity {
+                            public: identity.public,
+                            proof: crate::crypto::identity_proof(
+                                identity,
+                                &cookie.server_public,
+                                &context,
+                            )?,
+                        })
+                    });
                     let datagram = handshake::build_connect(
                         &self.keys.public,
                         cookie.time,
                         &cookie.cookie,
                         &cipher,
                         &self.name,
+                        identity.as_ref(),
                     );
                     self.last_handshake_send = Some(now);
                     self.send(&datagram);

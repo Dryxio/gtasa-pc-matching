@@ -299,6 +299,9 @@ typedef struct MpPlayerEvent {
 // A client for the server at "host:port", or NULL if no socket could be opened. Nothing is sent until the first
 // update.
 MpCoreClient *mp_core_client_new(const char *address, const char *name);
+// As mp_core_client_new, as the player whose identity is kept in that file (32 secret bytes, made there the first
+// time): a server knows the player by it, whatever its name. Null, too, if the file can't be read or written.
+MpCoreClient *mp_core_client_new_as(const char *address, const char *name, const char *identity_file);
 void mp_core_client_free(MpCoreClient *client);
 // Receives what has come and sends what is due: once a frame.
 void mp_core_client_update(MpCoreClient *client);

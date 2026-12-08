@@ -15,7 +15,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use sao_core::conn::{peek_data_header, Connection, OpenError, MAX_UNACKED};
-use sao_core::crypto::{derive_session_keys, Cipher, CookieSecret, Direction, KeyPair};
+use sao_core::crypto::{
+    derive_session_keys, identity_proof, identity_text, same_proof, Cipher, CookieSecret,
+    Direction, KeyPair,
+};
 use sao_core::handshake::{self, Cookie, COOKIE_LIFETIME};
 use sao_core::proto::{
     clean_name, packet, reject, state_flags, vehicle_flags, Message, PlayerState, SnapshotEntry,
@@ -373,6 +376,8 @@ impl Stats {
 struct Player {
     id: u16,
     name: String,
+    /// who it is, from one connection to the next (crypto::identity_text); empty for a client that has none
+    identity: String,
     /// what it looks like: a ped's model
     skin: u16,
     last_skin: Option<Instant>,
@@ -1150,15 +1155,45 @@ impl Server {
             return;
         };
         let cipher = Cipher::new(&keys, Direction::ServerToClient);
-        let Some(name) = connect.open(&cipher) else {
+        let Some((name, claimed)) = connect.open(&cipher) else {
             self.stats.handshakes_ignored += 1;
             return;
+        };
+        // who it says it is, if it is: the proof is the one this server makes for this connection from the
+        // identity's public key. A claim that doesn't hold isn't a player without an identity, it's nobody.
+        let identity = match claimed {
+            None => String::new(),
+            Some(claimed) => {
+                let context = handshake::identity_context(
+                    &connect.client_public,
+                    &self.keys.public,
+                    &connect.cookie,
+                );
+                let holds = identity_proof(&self.keys, &claimed.public, &context)
+                    .is_some_and(|proof| same_proof(&proof, &claimed.proof));
+                if !holds {
+                    self.stats.handshakes_ignored += 1;
+                    return;
+                }
+                identity_text(&claimed.public)
+            }
         };
 
         // the accept was lost and the client asks again: the same answer, no second player
         if let Some(&connection_id) = self.by_key.get(&connect.client_public) {
             self.send(from, &handshake::build_accept(connection_id, &cipher));
             return;
+        }
+        // one identity is one player: the same one coming in again (its game crashed, or it runs on a second
+        // computer) takes the place of the one that was here
+        if !identity.is_empty() {
+            let before = self
+                .players
+                .iter()
+                .find(|(_, player)| player.identity == identity);
+            if let Some(before) = before.map(|(connection, _)| *connection) {
+                self.remove_player(before, "its identity connected again");
+            }
         }
         if self.players.len() >= self.config.max_players {
             self.stats.connections_rejected += 1;
@@ -1216,6 +1251,7 @@ impl Server {
             Player {
                 id,
                 name,
+                identity,
                 skin: 0,
                 last_skin: None,
                 controls_off: 0,
@@ -1276,7 +1312,7 @@ impl Server {
             let Some(player) = self.players.get(&connection_id) else {
                 return;
             };
-            self.gamemode_joined(player.id, &player.name);
+            self.gamemode_joined(player.id, &player.name, &player.identity);
             self.gamemode_spawned(player.id);
         }
         self.stats.connections_accepted += 1;

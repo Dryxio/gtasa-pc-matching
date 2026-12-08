@@ -7,12 +7,13 @@ export interface Events {
     /** the network protocol's version */
     protocol: number;
     /** who is connected */
-    players: { id: number; name: string; skin: number; alive: boolean }[];
+    players: { id: number; name: string; identity: string; skin: number; alive: boolean }[];
   };
-  /** A player connected. */
+  /** A player connected. Its identity is who it is from one connection to the next, whatever name it takes: 32 letters the server has checked its game holds the key of, the same on every server; empty for a client that has none (a bot). */
   playerJoin: {
     player: number;
     name: string;
+    identity: string;
   };
   /** A player is gone: it left, timed out or was kicked. */
   playerLeave: {

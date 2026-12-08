@@ -141,7 +141,9 @@ cargo run --release -p sao-bot -- 127.0.0.1:7777 100 30 300   # 100 bots for 30 
 cargo test --workspace
 ```
 
-The game joins a server with `GTASA_MP_SERVER=host:port` (and `GTASA_MP_NAME`) in its environment.
+The game joins a server with `GTASA_MP_SERVER=host:port` (and `GTASA_MP_NAME`) in its environment. Its identity
+is a key it makes at its first connection, `sao-identity.key` in the game's user folder (or the file
+`$GTASA_MP_IDENTITY` names): whoever has the file is that player, so it is to be kept and never shared.
 
 ## The bench
 
@@ -279,8 +281,9 @@ play it now, and press Play. What runs behind a game, one server or twenty, is t
 Known gaps: **nothing is hosted yet** (no public directory, no public release: a launcher built today looks at
 this machine); the app isn't signed with an Apple developer identity, so a Mac that downloaded it refuses to open
 it until told to (right-click, Open); Mac only (the archives are `ditto`'s). Changing games ends the game and
-starts it again on the other party: the catalogue isn't in the game yet. No accounts: a name is whatever the
-player typed and two players can have the same, so no friends and no "join my friend". The directory believes a
+starts it again on the other party: the catalogue isn't in the game yet. A name is whatever the
+player typed and two players can have the same; a player's identity (protocol 26) isn't known to the directory
+yet, so no friends and no "join my friend". The directory believes a
 party's address and count once its key holds: it doesn't try to reach it, and a launcher shows no ping. An update
 downloads the whole game again, not what changed. A picture is kept as sent, not made smaller for the tiles. A
 maker's keys are in a file of the launcher's folder: lost with it, the game can only be removed by the
@@ -328,8 +331,7 @@ server.command("heal", (player) => { player.setHealth(100); return "healed"; }, 
   the fugitive, 2 s for the chaser), or without its driver; a forfeit and a leave lose at once. The first end is the
   result, shown 15 s. The rules, cars and starts are those of BUST's MTA server (its config.lua). For it a gamemode
   knows each driven vehicle's health, its being upright, its speed and its being in the water (`player.car`), and
-  `player.mount` takes the car's two colours. Known gaps: no rating and no accounts yet (a name's games, wins and
-  losses are kept while the server runs); the queue takes the two who waited longest, whoever they are; the
+  `player.mount` takes the car's two colours. Known gaps: the queue takes the two who waited longest, whoever they are; the
   chaser's car isn't made a little faster as on BUST's server; no camera on the result; the arrest and escape
   gauges were measured in the server's log, not looked at on the screen; a player asked while in a time trial is
   taken out of it by accepting.
@@ -462,6 +464,27 @@ server.command("heal", (player) => { player.setHealth(100); return "healed"; }, 
 
 Phase 2, first step. What works:
 
+- **Who a player is, and BUST's accounts** (protocol 26). Nothing to type, no password, no sign-up: a game has
+  a key of its own (x25519, made at its first connection, a file in its user folder) and proves at each
+  connection that it holds it. The proof rides in the sealed CONNECT: the identity's public key, and a tag
+  derived from the secret shared by that key and the server's (`identity_proof` in mp/core/src/crypto.rs), bound
+  to this connection's keys and cookie, so that one heard on the wire opens nothing anywhere else. The server
+  checks it and gives the gamemode `player.identity`, 32 hex characters that are the same at every visit and on
+  every server; a claim that doesn't hold is nobody (no answer). A bot has none (`""`). **One identity is one
+  player**: the same one coming in again takes the place of the one that was here. A name stays what the player
+  typed, shown and nothing more. What an account *is* belongs to the gamemode: BUST opens one at a player's
+  first visit (`accounts` in mp/gamemodes/bust/storage.ts: a BUST ID, its games, wins, losses and rating), its
+  time trials and ghosts are its identity's whatever name it comes with, and a chase moves both ratings (Elo
+  from 1500, 40 a game at most for a player's first 10 games, 24 after): shown on the result and, once placed, on
+  the card. Run with the bench: two games, a chase forfeited, +20/-20, the same two back in a second run with
+  their accounts (`$SAO_BENCH_IDENTITIES` keeps the bench's identities; without it each run's games are new
+  players); one Rust test (the same identity twice is one player, an identity without its key is nobody).
+  Known gaps: **a new identity costs nothing**, so it is no ban and no guard against a second account (a rating
+  can be fed by one's own second game); the key is one file on one computer: lost, the account is lost, and
+  there is no way yet to carry it to a second computer but copying the file; the server isn't proven to the
+  player yet, so a false server learns a player's public identity (not its key: it can't be that player
+  elsewhere); a run from before the accounts stays under the name it was made with; no ladder shown in game
+  yet, and the queue doesn't look at the rating.
 - **Locked doors, and a passenger pulled out** (protocol 25). Both are the game's own, found in its source and
   let through rather than written again. **A vehicle's doors can be locked**: the lock is the server's
   (`lock_vehicle` in mp/server/src/lib.rs, for everybody or for everybody but one player), which gives nobody
@@ -743,8 +766,7 @@ Known gaps, next:
   places it waits for them at are the server's to watch, each sample). It isn't told of vehicles at all. When it is
   started again, what it had in memory is lost (the players are told to it again; what it kept in a file is still
   there).
-- **Time trials, what's left.** A player is its name: there
-  are no accounts, so anybody with the name has its times. The player can get out of the car (the run then can't
+- **Time trials, what's left.** The player can get out of the car (the run then can't
   go on: a checkpoint counts only from a vehicle). A game that didn't hold its car at the start would be seen where
   it was held until the start, then anywhere the server's speed checks allow, which is further than a car gets
   from a standstill. The server's clock is 32 bits of milliseconds: a server up for 49 days wraps it. The same

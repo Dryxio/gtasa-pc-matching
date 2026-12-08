@@ -100,6 +100,8 @@ const char *MpGameRemoteBody(int slot);
 
 // Whether there is a server: with one, what a bullet does to a player is the server's to decide, and so is where
 // and when the local player comes back from its death.
+// The player's own folder, or NULL.
+const char *MpGameUserFolder(void);
 void MpGameSetOnline(int connected);
 // Whether the game is in a server's world (the pause menu then doesn't pause: Frontend.cpp)
 int MpGameOnline(void);
