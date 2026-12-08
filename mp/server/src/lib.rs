@@ -727,8 +727,6 @@ fn take_seat(
     Ok(thrown_out)
 }
 
-/// Puts the player in the world: whole, with the server's weapons, at the next spawn point, or where it is (`at`)
-/// when the server has none. Its game is told, and its samples count again once it says it's there.
 /// Locks a vehicle's doors for everybody but `keeper` (`Some(0)`: for everybody), or unlocks them (`None`), and
 /// tells the players: nobody it is locked for is given a seat in it (`take_seat`), and their games make it the
 /// game's own lock. What a gamemode calls; a driver's own game only where `Config::driver_locks` is set. False
@@ -795,6 +793,8 @@ fn clear_of_vehicles(vehicles: &HashMap<u32, Vehicle>, position: [f32; 3]) -> [f
     position
 }
 
+/// Puts the player in the world: whole, with the server's weapons, at the next spawn point, or where it is (`at`)
+/// when the server has none. Its game is told, and its samples count again once it says it's there.
 fn spawn(
     config: &Config,
     vehicles: &HashMap<u32, Vehicle>,

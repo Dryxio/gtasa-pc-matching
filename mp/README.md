@@ -469,7 +469,7 @@ Phase 2, first step. What works:
   own lock (`CARLOCK_LOCKED`: the story's parked cars'): its own task finds the door locked and gives up. It
   stays locked when its keeper walks away, and opens when the keeper leaves the server. **No key locks a
   vehicle, and by default nothing does**: who may lock what, and how, isn't every game's rule but a gamemode's
-  (a roleplay's car keys; BUST wants none). `$SAO_DRIVER_LOCKS=1` lets a driver's own game ask, for the bench. **G on a vehicle whose passenger seats
+  (a roleplay's car keys; BUST wants none). The gamemode's call is `server.setVehicleLocked(vehicle, locked, except?)` (MTA's `setVehicleLocked`, with SA-MP's per-player lock as `except`): the vehicle by the server's id, as `player.vehicle`. `$SAO_DRIVER_LOCKS=1` lets a driver's own game ask, for the bench. **G on a vehicle whose passenger seats
   are all taken goes for the seat of the nearest door**: the game's enter task drags out whoever sits in the seat
   it goes for (`CTaskComplexEnterCar`, a passenger as it does a driver), in every game, and the server settles
   the seat as it does the driver's (a second at the door). Run with the bench: `lock-*` (the thief refused at the

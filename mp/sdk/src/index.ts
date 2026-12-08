@@ -493,6 +493,15 @@ class Server {
   setHandling(model: number, handling: Handling | null) {
     return call("setHandling", { model, handling: handling ?? undefined });
   }
+  /**
+   * Locks a vehicle's doors, or unlocks them (`locked: false`): the vehicle by the server's id, as `player.vehicle`.
+   * Locked, nobody gets a seat in it, by the door or by pulling somebody out, but `except`; those in it stay, and
+   * can get out. `server.setVehicleLocked(player.vehicle, true, player)` is a car only its driver gets back into.
+   * Nothing locks a vehicle unless the gamemode does: which key, and whose car, are the gamemode's to say.
+   */
+  setVehicleLocked(vehicle: number, locked = true, except?: Player) {
+    return call("lockVehicle", { vehicle, locked, except: except?.id });
+  }
   /** The world's time of day, for everybody. */
   setClock(hour: number, minute = 0) {
     return call("setClock", { hour, minute });

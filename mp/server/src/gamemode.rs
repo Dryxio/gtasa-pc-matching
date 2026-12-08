@@ -23,10 +23,10 @@ use sao_core::proto::{
     pose_flags, Message, FULL_ARMOUR, FULL_HEALTH, MAX_SCRIPT_PART, MAX_WEATHER, PROTOCOL_VERSION,
 };
 
-use crate::{weapon, Server, EVERYBODY};
+use crate::{lock_vehicle, weapon, Server, EVERYBODY};
 
 /// Every call a gamemode can make, as mp/schema/api.json names them (a test holds the two together).
-pub const CALLS: [&str; 33] = [
+pub const CALLS: [&str; 34] = [
     "hello",
     "message",
     "giveWeapon",
@@ -60,6 +60,7 @@ pub const CALLS: [&str; 33] = [
     "fade",
     "record",
     "ghost",
+    "lockVehicle",
 ];
 
 /// Every event a gamemode is told, as mp/schema/api.json names them.
@@ -875,6 +876,28 @@ impl Server {
                     Some(_) => whole(call, "since", 0, u32::MAX as i64)? as u32,
                 };
                 return Ok(json!(self.record(id, on, since)?));
+            }
+            "lockVehicle" => {
+                let vehicle = whole(call, "vehicle", 1, u32::MAX as i64)? as u32;
+                let locked = call.get("locked").and_then(Value::as_bool).unwrap_or(true);
+                let keeper = match call.get("except") {
+                    None | Some(Value::Null) => 0,
+                    Some(_) => {
+                        let id = whole(call, "except", 1, u16::MAX as i64)? as u16;
+                        if self.player_by_id(id).is_none() {
+                            return Err(format!("no player {id} (it left?)"));
+                        }
+                        id
+                    }
+                };
+                if !lock_vehicle(
+                    &mut self.vehicles,
+                    &mut self.outbox,
+                    vehicle,
+                    locked.then_some(keeper),
+                ) {
+                    return Err(format!("no vehicle {vehicle}"));
+                }
             }
             "ghost" => {
                 let id = player(self)?;

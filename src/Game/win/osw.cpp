@@ -597,6 +597,13 @@ void psMouseSetPos(RwV2d *pos)
     POINT point;
     POINT lastPos;
 
+#if defined(GTA_MP)
+    // mp/client: the pointer of a display script's menu is the player's to move (the game puts it back at the
+    // middle of the window every frame of play, Main.cpp's Idle), and a window that is away has none to move
+    if (MpClientPointing() || (MpServed() && !ForegroundApp))
+        return;
+#endif
+
     point.x = (LONG)pos->x;
     point.y = (LONG)pos->y;
 

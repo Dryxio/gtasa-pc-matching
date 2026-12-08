@@ -204,6 +204,12 @@ export interface Calls {
     on?: boolean;
     since?: number;
   };
+  /** Locks a vehicle's doors (by the server's id for it, as a player's `vehicle`), or unlocks them. Locked, nobody gets a seat in it, by the door or by pulling somebody out, but `except`; those in it stay and can get out. Nothing locks a vehicle unless the gamemode does. */
+  lockVehicle: {
+    vehicle: number;
+    locked?: boolean;
+    except?: number;
+  };
   /** Shows a player, and nobody else, a ghost by a number of the gamemode's (0 to 255): a vehicle of that model that nothing touches, driven as a recording says (the record call's text), the recording's time 0 being startAt on the server's clock (ms). It fades when the player is close. With no recording, the ghost of that number goes. */
   ghost: {
     player: number;
