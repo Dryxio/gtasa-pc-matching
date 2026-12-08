@@ -99,6 +99,12 @@ export interface Calls {
   kill: {
     player: number;
   };
+  /** Puts a player back in the world now, alive and whole, as a respawn does: where it is told, else at the server's next spawn point, else where it was. A dead player doesn't wait for its respawn; a living one starts again. */
+  spawn: {
+    player: number;
+    position?: [number, number, number];
+    heading?: number;
+  };
   /** Puts a living player somewhere, on foot, facing heading (radians, 0 is north, counter-clockwise). */
   place: {
     player: number;

@@ -59,6 +59,9 @@ This folder is not part of the upstream project (Almamu/gtasa-pc-matching). It l
 | `src/Game/Core/Init_overlay.cpp` | `cHandlingDataMgr::LoadHandlingData`, before each line is turned into the game's units | `MpGameHandlingLoaded()`, `MpGameBikeHandlingLoaded()`: the line as handling.cfg has it is kept, to make a vehicle's own handling from |
 | `src/Game/Vehicles/handlingMgr.h` | `cHandlingDataMgr::ConvertDataToGameUnits` | public, for the same |
 | `src/Game/Vehicles/Automobile.cpp` | `ProcessControl`, the car that floats as a boat | `MpGameBoatHandling()`: the boat handling the gamemode gave that vehicle |
+| `src/Game/win/osw.cpp` | the Windows game's window: `WinMain`'s loop, `MainWndProc`'s keys, `WM_CHAR`, mouse and `WM_SETCURSOR`, `DInput8_GetMouseState` | what `port/linux/platform/osw_linux.cpp` and `window_sdl2.cpp` do for the other ports: `MpClientStart()`, `MpClientFrame()`, `MpClientStop()`; the chat's and the display scripts' keys, text and mouse; on a server the game leaves the main menu at once and goes on while its window is away; the mouse isn't the game's while a line is typed or a menu is open |
+| `tools/modernx64.py` | `build_exe` | with `GTASA_MP` in the environment the 64-bit Windows exe has the client module: `GTA_MP` for every unit, the module's files, QuickJS, the bridge, and `mp/core` built by cargo with the static C runtime; into `build/modern-x64-...-mp/` |
+| `src/Game/Control/gamelogic.cpp` | `CGameLogic::Update`, the dead player's wait | `MpGameRespawnPending()`: a place the server has given isn't waited for, whatever the death has played |
 | `src/Game/Weapons/Weapon.cpp` | the top of `CWeapon::GenerateDamageEvent` | `MpGameDamageHook()`: a bullet or a blow on a remote player, or a remote player's, does nothing here; the local player's is told to the server, with the piece of the body it hit; a remote player's gas or spray on the local player is told as its doing |
 | `src/Game/Vehicles/Vehicle.cpp` | the top of `CVehicle::InflictDamage` | `MpGameVehicleDamageHook()`: a vehicle is damaged by the game that simulates it; the local player's bullet on another game's is told to the server, and a remote player's shown bullet does nothing to this game's |
 | `src/Game/Weapons/Weapon.cpp` | `CWeapon::FireInstantHit` and `CWeapon::DoBulletImpact`, where a bullet bursts a tyre | the same hook, with the wheel |
@@ -115,6 +118,20 @@ the core:
 cmake -G Ninja -S port/linux -B build/macos-mp -DCMAKE_BUILD_TYPE=RelWithDebInfo -DGTASA_MP=ON
 cmake --build build/macos-mp
 ```
+
+On Windows, the 64-bit exe (ide/README.md's "x64": Visual Studio 2022 or later, LLVM's installer, Python, `deps\`)
+with Rust from rustup, from the repository's root. It's the game's own Windows window (`src/Game/win/osw.cpp`) with
+Direct3D 9 and OpenGL, run from the game's folder:
+
+```bat
+set GTASA_MP=1
+py -3 tools\modern.py --link --x64 --opt --fixes        & rem build\modern-x64-opt-fixes-mp\gta_sa.exe
+```
+
+`GTASA_MP_LOG=<file>` has the module write what it says there: a Windows game has no console. Tried once (2026-12-08):
+a chase played between a Mac and a Windows laptop on one network, the server on the Mac. Known gaps: no Vulkan there
+without `glslc`; a test script's `shot` is the SDL window's only; the pointer of a display script's menu hasn't been
+tried in full screen; L (the doors' lock) and what the other ports' window does for a pad haven't been tried.
 
 The server, the bots and the tests, from `mp/`:
 
@@ -193,7 +210,7 @@ clock and weather its game has. `say <text>` says a line in the chat, and `hud 0
 starts a server with the freeroam gamemode (`mp/gamemodes/freeroam`; another with `$SAO_GAMEMODE`) and that many games (2) in windows side by side, named
 A, B…, at Grove Street. Each has a folder of its own that stays from one launch to the next
 (`~/Library/Application Support/San Andreas Online/play/<name>`, or `$SAO_PLAY_USERS`), so its settings and key
-bindings are kept; `$SAO_PLAY_WIDTH`, `$SAO_PLAY_HEIGHT` and `$SAO_PLAY_TOP` size the windows. Click a window to play in it; the other goes on. T opens the chat, G gets in as a
+bindings are kept; `$SAO_PLAY_WIDTH`, `$SAO_PLAY_HEIGHT` and `$SAO_PLAY_TOP` size the windows; `$SAO_PLAY_LISTEN` (`0.0.0.0:7777`) opens its server to other machines. Click a window to play in it; the other goes on. T opens the chat, G gets in as a
 passenger, Tab holds the scores. In the chat, a line that starts with a slash is a command:
 
 | Command | What it does | Whose |
@@ -352,7 +369,11 @@ server.command("heal", (player) => { player.setHealth(100); return "healed"; }, 
   game follows its own (`follow`), with `fov` (alone: the game's own camera's angle) and `ms`, the time the move
   from where it looks now takes; `resetCamera`, `shakeCamera(strength)`, `fadeCamera(out, ms, colour)`. BUST's
   chaser has 7% more engine and 4% more top speed than the fugitive in the same car, the screen is dark while a
-  round's world comes, and the one who lost watches the one who won. Known gaps: the server doesn't know the
+  round's world comes, and the one who lost watches the one who won. `player.spawn(position?, heading?)` puts a
+  player back in the world now, alive and whole (MTA's `spawnPlayer`, SA-MP's `SpawnPlayer`): a dead one doesn't wait
+  for its respawn, and its game comes back at the server's word, not after its own death scene. BUST uses it for a
+  driver its wreck killed on the result: the rematch starts, and the way back to the lobby is a living player's.
+  Known gaps: the server doesn't know the
   game's handling numbers (no `getHandling`, and its speed check is one limit for every vehicle, whatever handling
   it was given); the suspension's limits are a model's in the game (its collision lines are shared), so one
   vehicle's change of them shows on the others of its model; a player's own handling is in its own game only (the

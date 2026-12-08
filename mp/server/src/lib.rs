@@ -723,13 +723,24 @@ fn take_seat(
 /// Puts the player in the world: whole, with the server's weapons, at the next spawn point, or where it is (`at`)
 /// when the server has none. Its game is told, and its samples count again once it says it's there.
 fn spawn(config: &Config, player: &mut Player, at: Option<([f32; 3], f32)>, turn: u64) {
-    let (position, heading) = if config.spawn_points.is_empty() {
+    spawn_at(config, player, at, turn, false)
+}
+
+/// As `spawn`; `there` puts the player at `at` whatever the server's spawn points (the gamemode's own place).
+fn spawn_at(
+    config: &Config,
+    player: &mut Player,
+    at: Option<([f32; 3], f32)>,
+    turn: u64,
+    there: bool,
+) {
+    let (position, heading) = if config.spawn_points.is_empty() || (there && at.is_some()) {
         at.unwrap_or(([0.0; 3], 0.0))
     } else {
         config.spawn_points[turn as usize % config.spawn_points.len()]
     };
     // with no place of the server's, a player joining stays where it is: nothing to wait for
-    let placed = !config.spawn_points.is_empty() || player.spawned;
+    let placed = !config.spawn_points.is_empty() || player.spawned || there;
     player.spawned = true;
     player.alive = true;
     player.health = FULL_HEALTH;
@@ -2576,6 +2587,25 @@ impl Server {
             player.far_from = (player.far_from + count) % places.len();
             player.connection.queue_reliable(&Message::Far { players });
         }
+    }
+
+    /// The gamemode's: puts the player back in the world now, alive and whole, at `at` or as a respawn would.
+    pub(crate) fn respawn(&mut self, player_id: u16, at: Option<([f32; 3], f32)>) -> bool {
+        let turn = self.stats.spawns;
+        let Some(player) = self
+            .players
+            .values_mut()
+            .find(|player| player.id == player_id)
+        else {
+            return false;
+        };
+        let place = at.or(player
+            .sample
+            .map(|(state, _, _)| (state.position, state.heading)));
+        spawn_at(&self.config, player, place, turn, at.is_some());
+        self.stats.spawns += 1;
+        self.gamemode_spawned(player_id);
+        true
     }
 
     fn kill(&mut self, player_id: u16, killer: u16, weapon: u8, now: Instant) {

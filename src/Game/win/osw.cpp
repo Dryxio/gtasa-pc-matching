@@ -28,6 +28,13 @@
 #include "../Peds/Ped.h"
 #include "../FrontEnd/Frontend.h"
 #include "../FrontEnd/loadingscreen.h"
+#if defined(GTA_MP)
+#include "mp_client.h"  // mp/client (mp/README.md)
+#include "../Core/Timer.h"
+static bool mpSkipChar;      // the key that opened the chat isn't its first letter
+static bool mpPointerShown;  // a display script's menu has the pointer
+static bool MpServed();
+#endif
 #include "../RwStuff/MemoryMgr.h"
 #include "../RwStuff/setup.h"
 #include "../SaveLoad/pcsave.h"
@@ -2558,6 +2565,27 @@ HRESULT DInput8_GetMouseState(DIMOUSESTATE2 *state)
 
     ZeroMemory(state, MOUSE_STATE_SIZE);
 
+#if defined(GTA_MP)
+    // mp/client: the mouse isn't the game's while a line is typed, a display script's menu is open (the pointer is
+    // then the system's: the device is let go) or the window is away
+    {
+        bool pointer = MpClientPointing() != 0;
+        if (pointer != mpPointerShown) {
+            mpPointerShown = pointer;
+            if (pointer) {
+                PSMOUSE->Unacquire();
+                while (ShowCursor(TRUE) < 0) {
+                }
+            } else {
+                while (ShowCursor(FALSE) >= 0) {
+                }
+            }
+        }
+        if (pointer || MpClientTyping() || !ForegroundApp)
+            return 0;
+    }
+#endif
+
     hr = PSMOUSE->GetDeviceState(MOUSE_STATE_SIZE, state);
 
     if (FAILED(hr))
@@ -3454,6 +3482,100 @@ void SetGamma(float fGamma) // real name unknown: named from what it does (PC on
 // (docs/symptoms/2026-11-14-2316-*), so WM_CLOSE's comes after every other one. The case bodies are laid out grouped by
 // the jump table or compare that reaches them, in source order within each group: with WM_CLOSE last but the focus cases
 // in place, its body went after WM_SETFOCUS's (42 bytes), and the empty case's position doesn't matter.
+#if defined(GTA_MP)
+// mp/client (mp/README.md): the window's keys, text and mouse for the chat and the gamemode's display scripts, as
+// port/linux/platform/window_sdl2.cpp gives them
+// 1 when the game is on a server: it goes on while its window is away
+static bool MpServed()
+{
+    const char *server = getenv("GTASA_MP_SERVER");
+    return server != NULL && server[0] != '\0';
+}
+
+// SDL's name for a key, in small letters
+static void MpKeyName(WPARAM key, char *name, size_t size)
+{
+    name[0] = '\0';
+    if ((key >= 'A' && key <= 'Z') || (key >= '0' && key <= '9'))
+        snprintf(name, size, "%c", tolower((int)key));
+    else if (key >= VK_F1 && key <= VK_F24)
+        snprintf(name, size, "f%d", (int)(key - VK_F1 + 1));
+    else if (key >= VK_NUMPAD0 && key <= VK_NUMPAD9)
+        snprintf(name, size, "keypad %d", (int)(key - VK_NUMPAD0));
+    else {
+        const char *known = key == VK_RETURN    ? "return"
+                            : key == VK_ESCAPE  ? "escape"
+                            : key == VK_BACK    ? "backspace"
+                            : key == VK_TAB     ? "tab"
+                            : key == VK_SPACE   ? "space"
+                            : key == VK_UP      ? "up"
+                            : key == VK_DOWN    ? "down"
+                            : key == VK_LEFT    ? "left"
+                            : key == VK_RIGHT   ? "right"
+                            : key == VK_SHIFT   ? "left shift"
+                            : key == VK_CONTROL ? "left ctrl"
+                            : key == VK_MENU    ? "left alt"
+                            : key == VK_DELETE  ? "delete"
+                            : key == VK_INSERT  ? "insert"
+                            : key == VK_HOME    ? "home"
+                            : key == VK_END     ? "end"
+                            : key == VK_PRIOR   ? "pageup"
+                            : key == VK_NEXT    ? "pagedown"
+                                                : "";
+        snprintf(name, size, "%s", known);
+    }
+}
+
+// Text of the system's code page, as UTF-8, to the module
+static void MpTypedAnsi(const char *text, int length)
+{
+    WCHAR wide[512];
+    char utf8[1536];
+    int count = MultiByteToWideChar(CP_ACP, 0, text, length, wide, 511);
+    if (count <= 0)
+        return;
+    int bytes = WideCharToMultiByte(CP_UTF8, 0, wide, count, utf8, sizeof(utf8) - 1, NULL, NULL);
+    if (bytes <= 0)
+        return;
+    utf8[bytes] = '\0';
+    MpClientTyped(utf8);
+}
+
+// A key went down: 1 when the module took it
+static bool MpKeyDown(WPARAM key, LPARAM lParam)
+{
+    char name[32];
+    bool repeat = (lParam & (1 << 30)) != 0;
+    bool command = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    MpKeyName(key, name, sizeof(name));
+    if (name[0] != '\0' && MpClientKey(name, 1, repeat))
+        return true;
+    bool typing = MpClientTyping() != 0;
+    int code = key == 'T' && !repeat && !command ? MP_KEY_OPEN
+               : key == VK_RETURN ? MP_KEY_ENTER
+               : key == VK_ESCAPE ? MP_KEY_ESCAPE
+               : key == VK_BACK ? MP_KEY_BACKSPACE
+               : key == VK_TAB ? MP_KEY_SCORES
+               : key == 'G' && !repeat && !command ? MP_KEY_PASSENGER
+               : MP_KEY_OTHER;
+    bool taken = MpClientKeyDown(code) != 0;
+    if (taken && code == MP_KEY_OPEN && !typing)
+        mpSkipChar = true;
+    if (taken && key == 'V' && command && OpenClipboard(NULL)) {
+        HANDLE data = GetClipboardData(CF_TEXT);
+        if (data != NULL) {
+            const char *pasted = (const char *)GlobalLock(data);
+            if (pasted != NULL) {
+                MpTypedAnsi(pasted, (int)strlen(pasted));
+                GlobalUnlock(data);
+            }
+        }
+        CloseClipboard();
+    }
+    return taken;
+}
+#endif
+
 LRESULT CALLBACK MainWndProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
 {
     // a static of the function's, as the original has it after the file's .bss (c9246c)
@@ -3596,14 +3718,39 @@ LRESULT CALLBACK MainWndProc(HWND window, UINT message, WPARAM wParam, LPARAM lP
         return 0;
 
     case WM_SETCURSOR:
+#if defined(GTA_MP)
+        // mp/client: the pointer is shown while a display script's menu is open
+        if (MpClientPointing()) {
+            SetCursor(LoadCursorA(NULL, (LPCSTR)IDC_ARROW));
+            return TRUE;
+        }
+#endif
         ShowCursor(FALSE);
         SetCursor(NULL);
         break;
+
+#if defined(GTA_MP)
+    case WM_CHAR:
+        if (mpSkipChar) {
+            mpSkipChar = false;
+        } else if (wParam >= 32 && wParam != 127) {
+            char typed = (char)wParam;
+            MpTypedAnsi(&typed, 1);
+        }
+        return 0;
+#endif
 
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN:
     {
         RsKeyCodes ck;
+
+#if defined(GTA_MP)
+        // mp/client: the chat and the display scripts' menus take their keys from the game
+        if (MpKeyDown(wParam, lParam))
+            return 0;
+        mpSkipChar = false;
+#endif
 
         if (gtaTranslateKey(&ck, lParam, (UINT)wParam))
         {
@@ -3628,6 +3775,17 @@ LRESULT CALLBACK MainWndProc(HWND window, UINT message, WPARAM wParam, LPARAM lP
     case WM_SYSKEYUP:
     {
         RsKeyCodes ck;
+
+#if defined(GTA_MP)
+        {
+            char name[32];
+            MpKeyName(wParam, name, sizeof(name));
+            if (name[0] != '\0')
+                MpClientKey(name, 0, 0);
+            if (wParam == VK_TAB)
+                MpClientKeyUp(MP_KEY_SCORES);
+        }
+#endif
 
         if (gtaTranslateKey(&ck, lParam, (UINT)wParam))
         {
@@ -3667,22 +3825,38 @@ LRESULT CALLBACK MainWndProc(HWND window, UINT message, WPARAM wParam, LPARAM lP
     case WM_LBUTTONDOWN:
     case WM_RBUTTONDOWN:
     case WM_MBUTTONDOWN:
+#if defined(GTA_MP)
+        MpClientMouse((short)LOWORD(lParam), (short)HIWORD(lParam));
+        MpClientMouseButton(message == WM_RBUTTONDOWN ? 1 : message == WM_MBUTTONDOWN ? 2 : 0, 1);
+#endif
         SetCapture(window);
         return 0;
 
     case WM_MOUSEMOVE:
         FrontEndMenuManager.WinMousePosX = (short)LOWORD(lParam);
         FrontEndMenuManager.WinMousePosY = (short)HIWORD(lParam);
+#if defined(GTA_MP)
+        MpClientMouse((short)LOWORD(lParam), (short)HIWORD(lParam));
+#endif
         return 0;
 
     case WM_LBUTTONUP:
     case WM_RBUTTONUP:
     case WM_MBUTTONUP:
+#if defined(GTA_MP)
+        MpClientMouse((short)LOWORD(lParam), (short)HIWORD(lParam));
+        MpClientMouseButton(message == WM_RBUTTONUP ? 1 : message == WM_MBUTTONUP ? 2 : 0, 0);
+#endif
         ReleaseCapture();
         return 0;
 
     case WM_TIMER:
+        return 0;
+
     case 0x20a:  // WM_MOUSEWHEEL, which WinUser.h defines only for a later Windows than this file builds for
+#if defined(GTA_MP)
+        MpClientWheel((short)HIWORD(wParam) / 120);
+#endif
         return 0;
 
     case WM_DEVICECHANGE:
@@ -3942,6 +4116,10 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE prevInstance, LPSTR cmdLine, in
                      SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
     }
 
+#if defined(GTA_MP)
+    MpClientStart();
+#endif
+
     for (i = 1; i < argc; i++)
     {
         RsEventHandler(rsCOMMANDLINE, argv[i]);
@@ -4017,7 +4195,11 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE prevInstance, LPSTR cmdLine, in
                 TranslateMessage(&message);
                 DispatchMessageA(&message);
             }
+#if defined(GTA_MP)
+            else if (ForegroundApp || MpServed())  // on a server the game goes on while its window is away
+#else
             else if (ForegroundApp)
+#endif
             {
                 switch (gGameState)
                 {
@@ -4143,6 +4325,15 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE prevInstance, LPSTR cmdLine, in
                         RsEventHandler(rsFRONTENDIDLE, NULL);
                     }
 
+#if defined(GTA_MP)
+                    // on a server the game leaves the menu at once, as "start game" does (the Linux port's
+                    // $GTASA_PORT_PLAY): the menu's exit also ends the user pause its opening started
+                    if (MpServed() && FrontEndMenuManager.m_field5c)
+                    {
+                        FrontEndMenuManager.m_field5c = false;
+                        CTimer::EndUserPause();
+                    }
+#endif
                     if (FrontEndMenuManager.m_field5c && !FrontEndMenuManager.WantsToLoad)
                     {
                         break;
@@ -4165,6 +4356,9 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE prevInstance, LPSTR cmdLine, in
 
                 case GS_PLAYING_GAME:
                 {
+#if defined(GTA_MP)
+                    MpClientFrame();
+#endif
 #if defined(GTA_FIXES)
                     if (bRWInitialised)  // the frame limit (#4932)
                     {
@@ -4243,6 +4437,10 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE prevInstance, LPSTR cmdLine, in
         FrontEndMenuManager.m_WantsToRestartGame = false;
     }
 
+#if defined(GTA_MP)
+    // before the game shuts down: the module takes its remote players out of the game while it's still whole
+    MpClientStop();
+#endif
     if (gGameState == GS_PLAYING_GAME)
     {
         CGame::Shutdown();

@@ -171,6 +171,8 @@ async function start(first: Player, second: Player, before?: Duel) {
     await player.fadeCamera(true, 0);
     await player.resetCamera();
     await player.setWorld(2000 + duel.id);
+    // a wreck that went off on the result killed its driver: it doesn't wait for its respawn
+    if (!player.alive) await player.spawn(mine.position, mine.heading);
     await player.mount(car.model, mine.position, mine.heading, player === fugitive ? FUGITIVE_COLOURS : CHASER_COLOURS);
     await player.setHandling(player === chaser ? { scale: rules.chaserHandling } : null);
     await player.hold();
@@ -249,7 +251,7 @@ async function back(duel: Duel) {
     await player.dismount();
     await player.setWorld(0);
     const from = duel.from.get(player.id);
-    if (from && player.alive) await player.place(from);
+    if (from) await (player.alive ? player.place(from) : player.spawn(from));
     await enterLobby(player);
   }
 }
@@ -270,7 +272,11 @@ server.onSignal("chase:rematch", (player) => {
   duel.timers.push(setTimeout(() => {
     if (duels.get(player.id) !== duel || !player.connected || !against.connected) return back(duel);
     for (const one of [player, against]) one.tell("chase:off");
-    start(duel.fugitive, duel.chaser, duel);
+    start(duel.fugitive, duel.chaser, duel).catch((error) => {
+      // a round that can't start doesn't keep the two: they go back
+      server.log(`chase ${duel.id}: the rematch didn't start: ${error}`);
+      back(duel);
+    });
   }, 1500));
 });
 
@@ -428,6 +434,9 @@ server.command("decline", (player) => {
   from.message(`${player.name} declined.`);
   return "Declined.";
 }, "declines a chase");
+
+// For the bench ($BUST_DEV): a death at any moment, as a wreck going off on the result gives.
+if (process.env.BUST_DEV) server.command("die", (player) => { player.kill(); });
 
 server.command(["forfeit", "ff"], (player) => {
   const duel = duelOf(player);

@@ -167,6 +167,7 @@ void CGameLogic::ResetStuffUponResurrection()
 
 #if defined(GTA_MP)
 int MpGameRespawnHook(CVector *pPlace, float *pHeading);
+int MpGameRespawnPending();
 #endif
 
 void CGameLogic::Update()
@@ -290,9 +291,11 @@ void CGameLogic::Update()
         CVector MpPlace;
         float MpHeading = 0.0f;
         int nMpRespawn = -1;
-        if (TimeSinceEvent > RESTART_WAIT_BEFORE_FADE && !TheCamera.m_bFading)
+        // (the server's word is the moment too: a place it has given isn't waited for, whatever the death has played)
+        bool bMpDue = (TimeSinceEvent > RESTART_WAIT_BEFORE_FADE && !TheCamera.m_bFading) || MpGameRespawnPending();
+        if (bMpDue)
             nMpRespawn = MpGameRespawnHook(&MpPlace, &MpHeading);
-        if (TimeSinceEvent > RESTART_WAIT_BEFORE_FADE && !TheCamera.m_bFading && nMpRespawn != 0)
+        if (bMpDue && nMpRespawn != 0)
 #else
         if (TimeSinceEvent > RESTART_WAIT_BEFORE_FADE && !TheCamera.m_bFading)
 #endif

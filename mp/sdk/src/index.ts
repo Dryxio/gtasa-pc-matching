@@ -104,6 +104,10 @@ export class Player {
   kill() {
     return call("kill", { player: this.id });
   }
+  /** Back in the world now, alive and whole: at `position`, else as a respawn would. A dead player doesn't wait. */
+  spawn(position?: Vec3, heading?: number) {
+    return call("spawn", { player: this.id, position, heading });
+  }
   /** Puts it somewhere, on foot. */
   place(position: Vec3, heading?: number) {
     return call("place", { player: this.id, position, heading });
