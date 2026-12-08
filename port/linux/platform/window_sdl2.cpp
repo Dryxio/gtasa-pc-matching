@@ -1037,6 +1037,7 @@ bool PortWindowPollEvent(PortEvent *event)
                           : sym == SDLK_BACKSPACE ? MP_KEY_BACKSPACE
                           : sym == SDLK_TAB ? MP_KEY_SCORES
                           : sym == SDLK_g && !sdl.key.repeat && !command ? MP_KEY_PASSENGER
+                          : sym == SDLK_l && !sdl.key.repeat && !command ? MP_KEY_LOCK
                           : MP_KEY_OTHER;
                 bool taken = MpClientKeyDown(key) != 0;
                 if (taken && sym == SDLK_v && command) {

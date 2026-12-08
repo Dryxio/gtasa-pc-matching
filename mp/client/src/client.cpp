@@ -115,6 +115,7 @@ const float kMaxCrashLeft = 5.0f;
 const float kMaxCrashShift = 2.0f;
 // the vehicle the local player is in, as the game names it, or -1
 int ownVehicleHandle = -1;
+bool ownDriving = false;  // the local player is at its wheel
 const float kPi = 3.14159265f;
 
 struct Sample {
@@ -153,6 +154,8 @@ struct VehicleView {
     std::deque<VehicleSample> samples;  // another game's, oldest first
     float gap = -1.0f;   // as RemoteView's
     bool driven = false; // a remote player is at its wheel
+    bool locked = false;      // its doors are locked for this player (the server's word)
+    bool lockedHere = false;  // this player locked it
     MpVehicleState said = {};  // its health and parts as last said to stderr
     bool saidAny = false;
     // A crash seen here (kImpactSpeed): until its own game's samples are of after it, it's this game's physics
@@ -852,6 +855,13 @@ void TakeVehicleEvents()
             fprintf(stderr, "mp: vehicle %u is gone\n", event.vehicle_id);
             break;
         }
+        case MP_VEHICLE_LOCKED:
+        case MP_VEHICLE_UNLOCKED: {
+            VehicleView &view = vehicles[event.vehicle_id];
+            view.locked = event.kind == MP_VEHICLE_LOCKED;
+            fprintf(stderr, "mp: vehicle %u is %s\n", event.vehicle_id, view.locked ? "locked" : "not locked");
+            break;
+        }
         case MP_SEAT_REFUSED:
             fprintf(stderr, "mp: the seat in vehicle %u isn't ours\n", event.vehicle_id);
             MpGameLocalLeaveVehicle();
@@ -1469,6 +1479,8 @@ void RunScript()
         const std::string &command = script[scriptNext++].command;
         if (command == "report")
             reportNow = true;
+        else if (command == "lock")  // the driver's key for its doors
+            MpClientKeyDown(MP_KEY_LOCK);
         else if (command.compare(0, 5, "mark ") == 0)
             fprintf(stderr, "mp: mark %s\n", command.c_str() + 5);
         else if (command.compare(0, 5, "film ") == 0)
@@ -1533,10 +1545,35 @@ void MpClientStart(void)
         fprintf(stderr, "mp: no fonts in %s: no chat on the screen\n", assets != nullptr ? assets : MP_ASSETS_DIR);
 }
 
+// The driver's key for its doors: locks the vehicle it drives for everybody else, or unlocks it.
+static void ToggleLock()
+{
+    if (!ownDriving)
+        return;
+    for (auto &entry : vehicles) {
+        VehicleView &view = entry.second;
+        if (view.handle != ownVehicleHandle || view.handle < 0)
+            continue;
+        view.lockedHere = !view.lockedHere;
+        mp_core_client_lock_vehicle(client, entry.first, view.lockedHere ? 1 : 0);
+        bool french = MpUiFrench() != 0;
+        MpUiSystemLine(view.lockedHere ? (french ? "Portes verrouillées" : "Doors locked")
+                                       : (french ? "Portes déverrouillées" : "Doors unlocked"));
+        fprintf(stderr, "mp: asks for vehicle %u to be %s\n", (unsigned)entry.first,
+                view.lockedHere ? "locked" : "unlocked");
+    }
+}
+
 int MpClientKeyDown(int key)
 {
     if (client == nullptr)
         return 0;
+    if (key == MP_KEY_LOCK) {
+        if (MpUiTyping())
+            return MpUiKeyDown(MP_KEY_OTHER);
+        ToggleLock();
+        return 0;
+    }
     if (key == MP_KEY_PASSENGER) {
         // a letter like the others while a line is typed; otherwise the game keeps the key too
         if (MpUiTyping())
@@ -1675,6 +1712,12 @@ void MpClientFrame(void)
     int ownVehicle = -1;
     bool haveOwn = joined && MpGameLocalPlayer(&own, &ownVehicle) != 0;
     ownVehicleHandle = haveOwn ? ownVehicle : -1;
+    ownDriving = haveOwn && (own.flags & MP_STATE_VEHICLE) && own.seat == 0;
+    // the doors of the vehicles this game has, as the server has them for this player
+    for (auto &entry : vehicles) {
+        if (entry.second.handle >= 0)
+            MpGameVehicleLock(entry.second.handle, entry.second.locked);
+    }
     if (haveOwn) {
         NameOwnVehicle(own, ownVehicle);
         // stood on a vehicle of the world: which, and where on it

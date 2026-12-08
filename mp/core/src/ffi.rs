@@ -268,6 +268,8 @@ const EVENT_OWNED: i32 = 2;
 const EVENT_NOT_OWNED: i32 = 3;
 const EVENT_GONE: i32 = 4;
 const EVENT_SEAT_REFUSED: i32 = 5;
+const EVENT_LOCKED: i32 = 6;
+const EVENT_UNLOCKED: i32 = 7;
 
 /// `MpVehicleEvent` in mp_core.h
 #[repr(C)]
@@ -314,6 +316,17 @@ pub unsafe extern "C" fn mp_core_client_drop_vehicle(client: *mut Client, vehicl
     }
 }
 
+/// The driver asks for its vehicle's doors to be locked (`locked` not 0), or not.
+///
+/// # Safety
+/// As `mp_core_client_free`.
+#[no_mangle]
+pub unsafe extern "C" fn mp_core_client_lock_vehicle(client: *mut Client, vehicle_id: u32, locked: i32) {
+    if let Some(client) = client.as_mut() {
+        client.lock_vehicle(vehicle_id, locked != 0);
+    }
+}
+
 /// Writes the next thing the server decided about vehicles to `out` and returns 1, or returns 0 when there is
 /// none.
 ///
@@ -342,6 +355,11 @@ pub unsafe extern "C" fn mp_core_client_poll_event(
         } => (EVENT_NOT_OWNED, vehicle_id, 0),
         VehicleEvent::Gone { vehicle_id } => (EVENT_GONE, vehicle_id, 0),
         VehicleEvent::SeatRefused { vehicle_id } => (EVENT_SEAT_REFUSED, vehicle_id, 0),
+        VehicleEvent::Locked { vehicle_id, locked } => (
+            if locked { EVENT_LOCKED } else { EVENT_UNLOCKED },
+            vehicle_id,
+            0,
+        ),
     };
     out.write(MpVehicleEvent {
         kind,

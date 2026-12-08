@@ -1,0 +1,6 @@
+# Run it with pull-rider.txt, pull-puller.txt and
+#   --spawn "1600,-2494,13.6,4.71;1603,-2490,13.6,3.14;1604,-2498.5,13.6,0"
+# the driver: makes a car with two seats and stays at its wheel
+2.0  car 411
+2.5  warp 1603 -2494 13.6 4.71
+30.0 quit

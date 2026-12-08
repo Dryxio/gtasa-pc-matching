@@ -441,6 +441,17 @@ server.command("heal", (player) => { player.setHealth(100); return "healed"; }, 
 
 Phase 2, first step. What works:
 
+- **Locked doors, and a passenger pulled out** (protocol 25). Both are the game's own, found in its source and
+  let through rather than written again. **L locks the doors of the vehicle a player drives**, and unlocks them:
+  the lock is the server's (`VehicleLock`), which gives nobody else a seat in it, at a door or by force, and
+  tells every other game, where it is the game's own lock (`CARLOCK_LOCKED`: the story's parked cars'): its own
+  task finds the door locked and gives up. The player that locked it still gets in, and it stays locked when it
+  walks away; it opens when that player unlocks it or leaves the server. **G on a vehicle whose passenger seats
+  are all taken goes for the seat of the nearest door**: the game's enter task drags out whoever sits in the seat
+  it goes for (`CTaskComplexEnterCar`, a passenger as it does a driver), in every game, and the server settles
+  the seat as it does the driver's (a second at the door). Run with the bench: `lock-*` (the thief refused at the
+  locked door, then at the wheel once it is unlocked) and `pull-*`, three games and a fourth watching (the
+  passenger down within 0.3 s in all four, the puller sat in its seat a second later); two Rust tests.
 - **What two players notice first, put right** (no protocol change, 24). The pause menu doesn't pause a game on
   a server; a driver is shown as far as its car (270 m, was 170); a player put back in the world isn't put
   into a vehicle that is on the place (the car it blew up in killed it a second time: `carshot-*` now counts one
@@ -740,9 +751,10 @@ Known gaps, next:
   deleted by its game, and so from the world. Hooking a trailer by backing up to it is the game's own and wasn't
   run (the bench hooks it by a command). The bike's wheelie in the bench ends on its back: a held lean flips a
   PCJ, which may be the script's doing.
-- **Seats, what's left.** A passenger can't be pulled out, only a driver; a vehicle's doors can't be locked by
-  its driver or by the server yet (they were locked for every other player before the seat could be taken by
-  force); the second it takes is one number for every vehicle, a bike included. The passenger's key isn't in a
+- **Seats, what's left.** A gamemode can't lock a vehicle yet (only its driver, with L), and the driver can't
+  lock it from outside. Pulling somebody out takes 6 to 12 s from the key to the seat in the bench (the walk
+  round the car, the game's task starting twice), the same for a driver: not looked into. A bus's passengers
+  and a bike's weren't run. The second it takes is one number for every vehicle, a bike included. The passenger's key isn't in a
   settings screen.
 - **The game's own traffic and parked cars are each game's own** until a player gets into one: two players don't
   see the same cars around them. That is the NPCs' step.

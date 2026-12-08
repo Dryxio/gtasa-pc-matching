@@ -50,6 +50,8 @@ void MpGameVehicleParts(int vehicle, float *parts);
 void MpGameVehiclePass(int vehicle, int through);
 // Whether this game simulates it (1) or another does (0): nothing here damages another game's vehicle.
 void MpGameVehicleSetOwned(int vehicle, int owned);
+// Its doors as the server has them for this player: locked, nobody gets in (the game's own lock)
+void MpGameVehicleLock(int vehicle, int locked);
 // The order the game steps the world's vehicles in: as given, which is by the server's ids in every game, so that
 // two that crash are stepped in the same order everywhere.
 void MpGameVehicleOrder(const int *vehicles, int count);

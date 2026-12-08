@@ -506,6 +506,8 @@ struct Vehicle {
     peak: (f32, Instant),
     /// the player in each seat, 0 for none
     seats: [u16; MAX_SEATS as usize],
+    /// the player that locked its doors, 0 while they aren't: nobody else is given a seat in it
+    locked_by: u16,
     /// the world it is in
     world: u32,
     /// the player the server gave it to (worlds.rs's `mount`), 0 for none: it goes when that player is given
@@ -664,11 +666,12 @@ fn take_seat(
             if distance(&from, &vehicle.state.position) > config.seat_distance {
                 return Err(());
             }
+            // locked: nobody gets in, by a door or by force, but the player that locked it
+            if vehicle.locked_by != 0 && vehicle.locked_by != player.id {
+                return Err(());
+            }
             let holder = vehicle.seats[seat as usize];
             if holder != 0 {
-                if seat != 0 {
-                    return Err(());
-                }
                 let entering = state.flags & state_flags::ENTERING != 0;
                 match player.jacking {
                     Some(_) if entering => at_the_door = true,
@@ -1333,6 +1336,13 @@ impl Server {
                                 self.stats.spawns,
                             );
                             self.stats.spawns += 1;
+                            // the vehicles that were locked before it came
+                            for vehicle in self.vehicles.values().filter(|vehicle| vehicle.locked_by != 0) {
+                                player.connection.queue_reliable(&Message::VehicleLock {
+                                    vehicle_id: vehicle.id,
+                                    locked: true,
+                                });
+                            }
                             continue;
                         }
                         if let Some(place) = player.awaiting {
@@ -1556,6 +1566,7 @@ impl Server {
                                     last_hit: None,
                                     peak: (0.0, now),
                                     seats: [0; MAX_SEATS as usize],
+                                    locked_by: 0,
                                     world: player.world,
                                     given: if std::mem::take(&mut player.mounting) {
                                         player.id
@@ -1571,6 +1582,32 @@ impl Server {
                         }
                         None
                     }
+                }
+                Message::VehicleLock { vehicle_id, locked } => {
+                    // the driver's to ask, and to undo wherever it is; everybody else is told it is locked,
+                    // which is what their own games then make of its doors
+                    if let Some(vehicle) = self.vehicles.get_mut(&vehicle_id) {
+                        let may = if locked {
+                            vehicle.seats[0] == player.id && vehicle.locked_by == 0
+                        } else {
+                            vehicle.locked_by == player.id
+                        };
+                        if may {
+                            vehicle.locked_by = if locked { player.id } else { 0 };
+                            self.outbox
+                                .push((EVERYBODY, Message::VehicleLock { vehicle_id, locked }));
+                            if locked {
+                                self.outbox.push((
+                                    player.id,
+                                    Message::VehicleLock {
+                                        vehicle_id,
+                                        locked: false,
+                                    },
+                                ));
+                            }
+                        }
+                    }
+                    None
                 }
                 Message::VehicleGone { vehicle_id } => {
                     // its game no longer has it: believed from its owner, and only of a vehicle nobody is in
@@ -2738,6 +2775,17 @@ impl Server {
             }
             if vehicle.registered_by == player.id {
                 vehicle.registered_by = 0;
+            }
+            // what it locked is open again: nobody is left to unlock it
+            if vehicle.locked_by == player.id {
+                vehicle.locked_by = 0;
+                self.outbox.push((
+                    EVERYBODY,
+                    Message::VehicleLock {
+                        vehicle_id: vehicle.id,
+                        locked: false,
+                    },
+                ));
             }
         }
         self.by_key.remove(&player.public_key);

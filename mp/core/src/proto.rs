@@ -4,7 +4,7 @@
 use crate::wire::{Reader, WireError, WireResult, Writer};
 
 /// Checked in the handshake: a client built from another version of this file is refused.
-pub const PROTOCOL_VERSION: u32 = 24;
+pub const PROTOCOL_VERSION: u32 = 25;
 /// The largest datagram either side sends, which fits any path's MTU.
 pub const MAX_DATAGRAM: usize = 1200;
 /// Server ticks, and the most a client sends its own state, a second.
@@ -771,6 +771,10 @@ pub enum Message {
         push: [f32; 3],
         spin: [f32; 3],
     },
+    /// A vehicle's doors. Client to server: the driver asks for its vehicle to be locked, or not. Server to
+    /// client: the vehicle is locked for this player (nobody gets into it, by a door or by force, but the player
+    /// that locked it), or no longer.
+    VehicleLock { vehicle_id: u32, locked: bool },
     /// client to server: what is hurting the client's player in its own game (fire, gas) is `by`'s, with that
     /// weapon. If it dies of it, the server says who killed it.
     Hurt { by: u16, weapon: u8 },
@@ -978,7 +982,8 @@ const TYPE_TELL: u8 = 45;
 const TYPE_POPULATION: u8 = 46;
 const TYPE_SIGNAL: u8 = 47;
 const TYPE_VEHICLE_CRASH: u8 = 48;
-// 49 to 59 are the vehicles' branch's to take
+const TYPE_VEHICLE_LOCK: u8 = 49;
+// 50 to 59 are the vehicles' branch's to take
 const TYPE_CONTROLS: u8 = 60;
 const TYPE_GHOST: u8 = 61;
 const TYPE_COLLISIONS: u8 = 62;
@@ -1235,6 +1240,7 @@ impl Message {
             Message::Blast { .. } => TYPE_BLAST,
             Message::VehicleHit { .. } => TYPE_VEHICLE_HIT,
             Message::VehicleCrash { .. } => TYPE_VEHICLE_CRASH,
+            Message::VehicleLock { .. } => TYPE_VEHICLE_LOCK,
             Message::Hurt { .. } => TYPE_HURT,
             Message::Chat { .. } => TYPE_CHAT,
             Message::Skin { .. } => TYPE_SKIN,
@@ -1335,6 +1341,10 @@ impl Message {
             }
             Message::VehicleGone { vehicle_id } | Message::SeatRefused { vehicle_id } => {
                 writer.u32(*vehicle_id)
+            }
+            Message::VehicleLock { vehicle_id, locked } => {
+                writer.u32(*vehicle_id);
+                writer.u8(*locked as u8);
             }
             Message::Hit {
                 target,
@@ -1707,6 +1717,10 @@ impl Message {
             },
             TYPE_SEAT_REFUSED => Message::SeatRefused {
                 vehicle_id: reader.u32()?,
+            },
+            TYPE_VEHICLE_LOCK => Message::VehicleLock {
+                vehicle_id: reader.u32()?,
+                locked: reader.u8()? != 0,
             },
             TYPE_HIT => Message::Hit {
                 target: reader.u16()?,
@@ -2278,6 +2292,10 @@ mod tests {
             spin: [0.1, 0.2, -0.3],
         });
         round_trip(Message::Hurt { by: 3, weapon: 37 });
+        round_trip(Message::VehicleLock {
+            vehicle_id: 7,
+            locked: true,
+        });
         round_trip(Message::Skin {
             player_id: 3,
             skin: 105,
