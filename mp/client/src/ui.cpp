@@ -366,8 +366,15 @@ void DrawScores(float s, float screenWidth, float screenHeight)
     Plain(left + pad, top + head - roundf(6.0f * s), left + width - pad, top + head - roundf(6.0f * s) + 1.0f, kWhite, 0.14f);
 
     float y = top + head, dot = roundf(4.0f * s), text = (rowHeight - MpTextLineHeight(pixels)) * 0.5f;
+    // the player's own line is always on the board: when it is further down than the board is long (the server
+    // sends it after the first players), it takes the last row
+    size_t ownRow = scores.size();
+    for (size_t i = shown; i < scores.size(); i++) {
+        if (scores[i].id == scoresOwn)
+            ownRow = i;
+    }
     for (size_t i = 0; i < shown; i++, y += rowHeight) {
-        const Score &score = scores[i];
+        const Score &score = scores[i + 1 == shown && ownRow < scores.size() ? ownRow : i];
         if (score.id == scoresOwn)
             Rounded(left + pad * 0.5f, y, left + width - pad * 0.5f, y + rowHeight, (int)roundf(8.0f * s), kWhite, 0.08f);
         float middle = y + rowHeight * 0.5f;

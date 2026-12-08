@@ -441,6 +441,11 @@ server.command("heal", (player) => { player.setHealth(100); return "healed"; }, 
 
 Phase 2, first step. What works:
 
+- **What two players notice first, put right** (no protocol change, 24). The pause menu doesn't pause a game on
+  a server; a driver is shown as far as its car (270 m, was 170); a player put back in the world isn't put
+  into a vehicle that is on the place (the car it blew up in killed it a second time: `carshot-*` now counts one
+  death, and `a_player_is_put_back_beside_a_vehicle_that_is_on_the_place`); a player moved by the server keeps
+  the weapon it held in its hand (`tp-player`); the scores' board always has the player's own line.
 - **The launcher and the directory** (mp/directory, mp/launcher, mp/server/src/announce.rs): a Mac app lists the
   games of a directory with their pictures and players, installs the game from a signed release, keeps it and
   itself up to date, and Play starts the real game in the fullest party. Run whole by `mp/bench/launcher.py test`:
@@ -730,8 +735,8 @@ Known gaps, next:
   vehicle's weapons do isn't sent: a Rhino's cannon, a Hunter's or a Hydra's rockets and guns, a fire engine's
   water are fired in their own game only. A jet's nozzles, a tipper's bed and a forklift's forks go by the same
   path as the tow truck's arm and weren't run; nor were a bicycle, a quad, a monster truck, a seaplane on
-  water, a helicopter's winch or magnet. A player is shown up to 150 m and its vehicle up to 250 m: between
-  the two the vehicle has no commands and trails 3 m at 150 km/h. A trailer let go and left 80 m behind is
+  water, a helicopter's winch or magnet. A player on foot is shown up to 150 m; in a vehicle, as far as the vehicle is (250 m: run by
+  `far-*`, the car and its driver shown to 270 m, 2 cm from where they were). A trailer let go and left 80 m behind is
   deleted by its game, and so from the world. Hooking a trailer by backing up to it is the game's own and wasn't
   run (the bench hooks it by a command). The bike's wheelie in the bench ends on its back: a held lean flips a
   PCJ, which may be the script's doing.
@@ -796,9 +801,12 @@ Known gaps, next:
   show a canopy from the opening on, not the pack's own animation before, and only within the 150 units a
   player is shown at: further, it is a mark on the radar. A kill by stealth is checked for the knife and the
   reach, not for being behind the victim. The far players' marks are all white, with no name on the map.
-- **The game's pause menu** still stops the game it is opened in (Escape): the others see that player stand
-  still. It will go: a game with a server never pauses, and the settings get a menu of ours that leaves the world
-  running. A game goes on when its window loses the focus, but not when it's minimised.
+- **The game's pause menu** no longer pauses a game that is on a server (Escape): the menu is drawn in place of
+  the world, the player's controls are off, and its game goes on under it. Run by `menu-*`: the game's clock ran
+  through the six seconds of menu, and the player was shot twice and died in it. Left: it is still the story's
+  menu (its map, its saves, its "new game"), to be replaced by a menu of ours with the settings only; a player
+  that died in it is put back in the world when it closes it; the game's sounds play under it. A game goes on
+  when its window loses the focus, but not when it's minimised.
 - **The bots** walk a circle at one height, through walls and slopes: fine for load, not for judging movement.
 - The client is only updated while a game is being played, so a long load would time it out; a new game or a
   loaded save while connected isn't handled; no grid yet (the server looks at every pair of players each tick);

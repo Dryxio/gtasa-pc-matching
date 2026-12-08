@@ -1,0 +1,7 @@
+# Run it alone with
+#   SAO_COMMANDS=1 ... --spawn "1600,-2494,13.6,4.71" --loadout "25:50,24:100"
+# takes the pistol in hand, has the server move it (/tp), and still has the pistol in hand after
+0.5  warp 1600 -2494 13.6 4.71
+3.0  weapon 24
+5.0  say /tp 1650 -2494 13.6
+9.0  quit

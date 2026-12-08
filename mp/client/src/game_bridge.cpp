@@ -828,7 +828,13 @@ void MpGameLocalSpawn(int placed, const float *position, float heading, uint8_t 
         ped->SetMoveSpeed(0.0f, 0.0f, 0.0f);
         TheCamera.SetCameraDirectlyBehindForFollowPed_CamOnAString();
     }
+    // alive and moved, not born again: the weapon it held is still in its hand, if it still has it
+    int held = ped->GetWeapon()->GetWeaponType();
     GiveLoadout(ped);
+    for (int i = 0; i < loadoutCount; i++) {
+        if (held != WEAPONTYPE_UNARMED && loadoutWeapons[i] == held && LoadWeapon(held))
+            ped->SetCurrentWeapon((eWeaponType)held);
+    }
 }
 
 static CPlayerPed *RemotePed(int slot);
@@ -4344,6 +4350,11 @@ void MpGamePadHook(CControllerState *state)
         OwnParachute(FindPlayerPed());
 }
 
+int MpGameOnline(void)
+{
+    return online ? 1 : 0;
+}
+
 int MpGameInPlay(void)
 {
     return FindPlayerPed() != NULL && !CCutsceneMgr::IsCutsceneRunning() &&
@@ -4493,6 +4504,19 @@ int MpGameTestCommand(const char *line)
                     (int)vehicle->pHandling->Transmission.m_nNumberOfGears);
         fprintf(stderr, "mp: test camera: at (%.1f, %.1f, %.1f), mode %d, fov %.1f, fading %d\n", cam.Source.x,
                 cam.Source.y, cam.Source.z, (int)cam.Mode, cam.FOV, (int)TheCamera.GetFading());
+        return 1;
+    }
+    if (strncmp(line, "menu on", 7) == 0) {  // the game's menu, as Escape opens it (and as a lost focus does)
+        FrontEndMenuManager.m_field33 = true;
+        return 1;
+    }
+    if (strncmp(line, "menu off", 8) == 0) {  // and its "resume"
+        FrontEndMenuManager.m_field32 = true;
+        return 1;
+    }
+    if (strncmp(line, "clock", 5) == 0) {  // whether the game's time runs
+        fprintf(stderr, "mp: test clock: %u ms, menu %d, paused %d\n", CTimer::m_snTimeInMilliseconds,
+                (int)FrontEndMenuManager.m_field5c, (int)CTimer::m_UserPause);
         return 1;
     }
     if (strncmp(line, "quit", 4) == 0) {

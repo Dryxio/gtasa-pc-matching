@@ -70,6 +70,10 @@ void EmptyFrontendFunction2() // real name unknown: an empty function nothing ca
 
 #include "../Audio/AEUserRadioTrackManager.h"
 
+#if defined(GTA_MP)
+extern "C" int MpGameOnline(void);  // mp/client/src/game_bridge.cpp
+#endif
+
 // The numbers left bare in this file (#4452) are the menus' layout: places and sizes on the DEFAULT_HUD_WIDTH x
 // DEFAULT_HUD_HEIGHT screen that StretchX/StretchY scale, font scales, CRGBA components and full alpha, and fade steps,
 // each used once or twice; Android's Frontend.cpp writes them as literals too, so no name is known for them.
@@ -209,6 +213,13 @@ void CMenuManager::Initialise()
     m_field30 = MENU_NONE;
     CFileMgr::SetDir("");
     PcSaveHelper.PopulateSlotInfo();
+#if defined(GTA_MP)
+    // mp/client: a world shared with other players is never paused. The menu is drawn in place of the world, the
+    // player's controls are off (SwitchMenuOnAndOff), and the game goes on under it: the others still see the
+    // player, standing there, and can still hit it.
+    if (MpGameOnline())
+        return;
+#endif
     CTimer::StartUserPause();
 }
 

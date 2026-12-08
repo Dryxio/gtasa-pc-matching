@@ -722,11 +722,49 @@ fn take_seat(
 
 /// Puts the player in the world: whole, with the server's weapons, at the next spawn point, or where it is (`at`)
 /// when the server has none. Its game is told, and its samples count again once it says it's there.
-fn spawn(config: &Config, player: &mut Player, at: Option<([f32; 3], f32)>, turn: u64) {
+/// A place near `position` with no vehicle on it: a player put into a car, or a wreck that burns, is crushed or
+/// burnt by its own game at once (the car a player died in is where it comes back, with one spawn point). The
+/// place itself when it is free, or when nothing near is.
+fn clear_of_vehicles(vehicles: &HashMap<u32, Vehicle>, position: [f32; 3]) -> [f32; 3] {
+    const TOO_NEAR: f32 = 4.5;
+    let free = |at: [f32; 3]| {
+        vehicles.values().all(|vehicle| {
+            let [x, y, z] = vehicle.state.position;
+            (z - at[2]).abs() > 4.0 || (x - at[0]).hypot(y - at[1]) > TOO_NEAR
+        })
+    };
+    if free(position) {
+        return position;
+    }
+    for ring in 1..=3 {
+        for step in 0..8 {
+            let angle = step as f32 * std::f32::consts::FRAC_PI_4;
+            let away = TOO_NEAR + 1.5 * ring as f32;
+            let at = [
+                position[0] + away * angle.cos(),
+                position[1] + away * angle.sin(),
+                position[2],
+            ];
+            if free(at) {
+                return at;
+            }
+        }
+    }
+    position
+}
+
+fn spawn(
+    config: &Config,
+    vehicles: &HashMap<u32, Vehicle>,
+    player: &mut Player,
+    at: Option<([f32; 3], f32)>,
+    turn: u64,
+) {
     let (position, heading) = if config.spawn_points.is_empty() {
         at.unwrap_or(([0.0; 3], 0.0))
     } else {
-        config.spawn_points[turn as usize % config.spawn_points.len()]
+        let (position, heading) = config.spawn_points[turn as usize % config.spawn_points.len()];
+        (clear_of_vehicles(vehicles, position), heading)
     };
     // with no place of the server's, a player joining stays where it is: nothing to wait for
     let placed = !config.spawn_points.is_empty() || player.spawned;
@@ -1289,6 +1327,7 @@ impl Server {
                         if !player.spawned {
                             spawn(
                                 &self.config,
+                                &self.vehicles,
                                 player,
                                 Some((state.position, state.heading)),
                                 self.stats.spawns,
@@ -2745,7 +2784,7 @@ impl Server {
                 let at = player
                     .sample
                     .map(|(state, _, _)| (state.position, state.heading));
-                spawn(&self.config, player, at, self.stats.spawns);
+                spawn(&self.config, &self.vehicles, player, at, self.stats.spawns);
                 self.stats.spawns += 1;
                 back.push(player.id);
             }

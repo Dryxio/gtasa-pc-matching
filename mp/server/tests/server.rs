@@ -1365,6 +1365,33 @@ fn a_vehicle_is_hit_through_its_owner_and_a_death_in_it_is_credited() {
     assert_eq!(stats.violations(), 0);
 }
 
+/// A player isn't put back in the world into a vehicle: with one on the place, it is put beside.
+#[test]
+fn a_player_is_put_back_beside_a_vehicle_that_is_on_the_place() {
+    let (server, mut a, mut b) = with_two_armed(Config::default());
+    // a car on the first place, which is where the next player is put
+    a.register_vehicle(5, 411, vehicle_at(0.5, 0.0));
+    loop {
+        if let VehicleEvent::Registered { token: 5, .. } = next_event(&mut [&mut a, &mut b], 0) {
+            break;
+        }
+    }
+    pump(&mut [&mut a, &mut b], Duration::from_millis(300), |_| false);
+    b.set_state(PlayerState {
+        health: 0,
+        ..at(10.0, 0.0)
+    });
+    let back = loop {
+        if let PlayerEvent::Spawn { position, .. } = next_player_event(&mut [&mut a, &mut b], 1) {
+            break position;
+        }
+    };
+    let away = (back[0] - 0.5).hypot(back[1]);
+    assert!(away > 4.5 && away < 12.0, "put {away} m from the car: {back:?}");
+    assert_eq!(back[2], 13.0);
+    server.stop();
+}
+
 /// A player that says another's fire is burning it, and dies of it, was killed by that player.
 #[test]
 fn a_death_by_fire_is_the_doing_of_whoever_lit_it() {

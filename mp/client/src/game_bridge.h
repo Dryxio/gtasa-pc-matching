@@ -99,6 +99,8 @@ const char *MpGameRemoteBody(int slot);
 // Whether there is a server: with one, what a bullet does to a player is the server's to decide, and so is where
 // and when the local player comes back from its death.
 void MpGameSetOnline(int connected);
+// Whether the game is in a server's world (the pause menu then doesn't pause: Frontend.cpp)
+int MpGameOnline(void);
 // The next hit of the local player's on a remote player in this game (a bullet, a blow, a blast): its handle and
 // the weapon, and 1; or 0 when there is none left.
 // and the piece of it the game says was hit (9 is the head).

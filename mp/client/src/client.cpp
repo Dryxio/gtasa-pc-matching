@@ -1373,8 +1373,13 @@ void UpdateRemotes(size_t count, bool haveOwn, const MpPlayerState &own)
                     found->second.driven = true;
             }
         }
+        // a player in a vehicle this game shows is shown as far as the vehicle is: a car seen driving with nobody
+        // at its wheel has no commands either, and trails its real place
+        bool seated = (state.flags & MP_STATE_VEHICLE) && vehicle >= 0;
+        float streamIn = seated ? kVehicleInDistance : kStreamInDistance;
+        float streamOut = seated ? kVehicleOutDistance : kStreamOutDistance;
         if (view.shown >= 0) {
-            if (distance > kStreamOutDistance) {
+            if (distance > streamOut) {
                 HideRemote(view);
                 shown--;
             } else {
@@ -1394,7 +1399,7 @@ void UpdateRemotes(size_t count, bool haveOwn, const MpPlayerState &own)
                     shown--;
                 }
             }
-        } else if (distance < kStreamInDistance && shown < kMaxShown) {
+        } else if (distance < streamIn && shown < kMaxShown) {
             view.shown = MpGameRemoteCreate(&state);
             shown += view.shown >= 0;
             if (view.shown >= 0)
