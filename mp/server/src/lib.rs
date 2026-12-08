@@ -506,6 +506,8 @@ struct Vehicle {
     peak: (f32, Instant),
     /// the player in each seat, 0 for none
     seats: [u16; MAX_SEATS as usize],
+    /// the player that locked its doors, 0 while they aren't: nobody else is given a seat in it
+    locked_by: u16,
     /// the world it is in
     world: u32,
     /// the player the server gave it to (worlds.rs's `mount`), 0 for none: it goes when that player is given
@@ -664,11 +666,12 @@ fn take_seat(
             if distance(&from, &vehicle.state.position) > config.seat_distance {
                 return Err(());
             }
+            // locked: nobody gets in, by a door or by force, but the player that locked it
+            if vehicle.locked_by != 0 && vehicle.locked_by != player.id {
+                return Err(());
+            }
             let holder = vehicle.seats[seat as usize];
             if holder != 0 {
-                if seat != 0 {
-                    return Err(());
-                }
                 let entering = state.flags & state_flags::ENTERING != 0;
                 match player.jacking {
                     Some(_) if entering => at_the_door = true,
@@ -722,13 +725,51 @@ fn take_seat(
 
 /// Puts the player in the world: whole, with the server's weapons, at the next spawn point, or where it is (`at`)
 /// when the server has none. Its game is told, and its samples count again once it says it's there.
-fn spawn(config: &Config, player: &mut Player, at: Option<([f32; 3], f32)>, turn: u64) {
-    spawn_at(config, player, at, turn, false)
+/// A place near `position` with no vehicle on it: a player put into a car, or a wreck that burns, is crushed or
+/// burnt by its own game at once (the car a player died in is where it comes back, with one spawn point). The
+/// place itself when it is free, or when nothing near is.
+fn clear_of_vehicles(vehicles: &HashMap<u32, Vehicle>, position: [f32; 3]) -> [f32; 3] {
+    const TOO_NEAR: f32 = 4.5;
+    let free = |at: [f32; 3]| {
+        vehicles.values().all(|vehicle| {
+            let [x, y, z] = vehicle.state.position;
+            (z - at[2]).abs() > 4.0 || (x - at[0]).hypot(y - at[1]) > TOO_NEAR
+        })
+    };
+    if free(position) {
+        return position;
+    }
+    for ring in 1..=3 {
+        for step in 0..8 {
+            let angle = step as f32 * std::f32::consts::FRAC_PI_4;
+            let away = TOO_NEAR + 1.5 * ring as f32;
+            let at = [
+                position[0] + away * angle.cos(),
+                position[1] + away * angle.sin(),
+                position[2],
+            ];
+            if free(at) {
+                return at;
+            }
+        }
+    }
+    position
+}
+
+fn spawn(
+    config: &Config,
+    vehicles: &HashMap<u32, Vehicle>,
+    player: &mut Player,
+    at: Option<([f32; 3], f32)>,
+    turn: u64,
+) {
+    spawn_at(config, vehicles, player, at, turn, false)
 }
 
 /// As `spawn`; `there` puts the player at `at` whatever the server's spawn points (the gamemode's own place).
 fn spawn_at(
     config: &Config,
+    vehicles: &HashMap<u32, Vehicle>,
     player: &mut Player,
     at: Option<([f32; 3], f32)>,
     turn: u64,
@@ -737,7 +778,8 @@ fn spawn_at(
     let (position, heading) = if config.spawn_points.is_empty() || (there && at.is_some()) {
         at.unwrap_or(([0.0; 3], 0.0))
     } else {
-        config.spawn_points[turn as usize % config.spawn_points.len()]
+        let (position, heading) = config.spawn_points[turn as usize % config.spawn_points.len()];
+        (clear_of_vehicles(vehicles, position), heading)
     };
     // with no place of the server's, a player joining stays where it is: nothing to wait for
     let placed = !config.spawn_points.is_empty() || player.spawned || there;
@@ -1300,11 +1342,23 @@ impl Server {
                         if !player.spawned {
                             spawn(
                                 &self.config,
+                                &self.vehicles,
                                 player,
                                 Some((state.position, state.heading)),
                                 self.stats.spawns,
                             );
                             self.stats.spawns += 1;
+                            // the vehicles that were locked before it came
+                            for vehicle in self
+                                .vehicles
+                                .values()
+                                .filter(|vehicle| vehicle.locked_by != 0)
+                            {
+                                player.connection.queue_reliable(&Message::VehicleLock {
+                                    vehicle_id: vehicle.id,
+                                    locked: true,
+                                });
+                            }
                             continue;
                         }
                         if let Some(place) = player.awaiting {
@@ -1528,6 +1582,7 @@ impl Server {
                                     last_hit: None,
                                     peak: (0.0, now),
                                     seats: [0; MAX_SEATS as usize],
+                                    locked_by: 0,
                                     world: player.world,
                                     given: if std::mem::take(&mut player.mounting) {
                                         player.id
@@ -1543,6 +1598,32 @@ impl Server {
                         }
                         None
                     }
+                }
+                Message::VehicleLock { vehicle_id, locked } => {
+                    // the driver's to ask, and to undo wherever it is; everybody else is told it is locked,
+                    // which is what their own games then make of its doors
+                    if let Some(vehicle) = self.vehicles.get_mut(&vehicle_id) {
+                        let may = if locked {
+                            vehicle.seats[0] == player.id && vehicle.locked_by == 0
+                        } else {
+                            vehicle.locked_by == player.id
+                        };
+                        if may {
+                            vehicle.locked_by = if locked { player.id } else { 0 };
+                            self.outbox
+                                .push((EVERYBODY, Message::VehicleLock { vehicle_id, locked }));
+                            if locked {
+                                self.outbox.push((
+                                    player.id,
+                                    Message::VehicleLock {
+                                        vehicle_id,
+                                        locked: false,
+                                    },
+                                ));
+                            }
+                        }
+                    }
+                    None
                 }
                 Message::VehicleGone { vehicle_id } => {
                     // its game no longer has it: believed from its owner, and only of a vehicle nobody is in
@@ -2602,7 +2683,14 @@ impl Server {
         let place = at.or(player
             .sample
             .map(|(state, _, _)| (state.position, state.heading)));
-        spawn_at(&self.config, player, place, turn, at.is_some());
+        spawn_at(
+            &self.config,
+            &self.vehicles,
+            player,
+            place,
+            turn,
+            at.is_some(),
+        );
         self.stats.spawns += 1;
         self.gamemode_spawned(player_id);
         true
@@ -2730,6 +2818,17 @@ impl Server {
             if vehicle.registered_by == player.id {
                 vehicle.registered_by = 0;
             }
+            // what it locked is open again: nobody is left to unlock it
+            if vehicle.locked_by == player.id {
+                vehicle.locked_by = 0;
+                self.outbox.push((
+                    EVERYBODY,
+                    Message::VehicleLock {
+                        vehicle_id: vehicle.id,
+                        locked: false,
+                    },
+                ));
+            }
         }
         self.by_key.remove(&player.public_key);
         if self.verbose {
@@ -2775,7 +2874,7 @@ impl Server {
                 let at = player
                     .sample
                     .map(|(state, _, _)| (state.position, state.heading));
-                spawn(&self.config, player, at, self.stats.spawns);
+                spawn(&self.config, &self.vehicles, player, at, self.stats.spawns);
                 self.stats.spawns += 1;
                 back.push(player.id);
             }

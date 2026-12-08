@@ -79,6 +79,8 @@ pub enum VehicleEvent {
     Gone { vehicle_id: u32 },
     /// the seat the player took or asked for isn't its
     SeatRefused { vehicle_id: u32 },
+    /// the vehicle's doors are locked for this player, or no longer
+    Locked { vehicle_id: u32, locked: bool },
 }
 
 /// What the server decided about players' lives, for the game to act on: read with `Client::poll_player_event`.
@@ -581,6 +583,12 @@ impl Client {
         }
     }
 
+    /// The driver asks for its vehicle's doors to be locked, or not: `VehicleEvent::Locked` is the answer, for
+    /// the players it is locked for.
+    pub fn lock_vehicle(&mut self, vehicle_id: u32, locked: bool) {
+        self.send_reliable(Message::VehicleLock { vehicle_id, locked });
+    }
+
     fn clock_ms(&self) -> u32 {
         (self.epoch.elapsed().as_millis() as u32).wrapping_add(1)
     }
@@ -775,6 +783,10 @@ impl Client {
             Message::SeatRefused { vehicle_id } => {
                 self.events
                     .push_back(VehicleEvent::SeatRefused { vehicle_id });
+            }
+            Message::VehicleLock { vehicle_id, locked } => {
+                self.events
+                    .push_back(VehicleEvent::Locked { vehicle_id, locked });
             }
             Message::Spawn {
                 placed,

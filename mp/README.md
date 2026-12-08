@@ -462,6 +462,22 @@ server.command("heal", (player) => { player.setHealth(100); return "healed"; }, 
 
 Phase 2, first step. What works:
 
+- **Locked doors, and a passenger pulled out** (protocol 25). Both are the game's own, found in its source and
+  let through rather than written again. **L locks the doors of the vehicle a player drives**, and unlocks them:
+  the lock is the server's (`VehicleLock`), which gives nobody else a seat in it, at a door or by force, and
+  tells every other game, where it is the game's own lock (`CARLOCK_LOCKED`: the story's parked cars'): its own
+  task finds the door locked and gives up. The player that locked it still gets in, and it stays locked when it
+  walks away; it opens when that player unlocks it or leaves the server. **G on a vehicle whose passenger seats
+  are all taken goes for the seat of the nearest door**: the game's enter task drags out whoever sits in the seat
+  it goes for (`CTaskComplexEnterCar`, a passenger as it does a driver), in every game, and the server settles
+  the seat as it does the driver's (a second at the door). Run with the bench: `lock-*` (the thief refused at the
+  locked door, then at the wheel once it is unlocked) and `pull-*`, three games and a fourth watching (the
+  passenger down within 0.3 s in all four, the puller sat in its seat a second later); two Rust tests.
+- **What two players notice first, put right** (no protocol change, 24). The pause menu doesn't pause a game on
+  a server; a driver is shown as far as its car (270 m, was 170); a player put back in the world isn't put
+  into a vehicle that is on the place (the car it blew up in killed it a second time: `carshot-*` now counts one
+  death, and `a_player_is_put_back_beside_a_vehicle_that_is_on_the_place`); a player moved by the server keeps
+  the weapon it held in its hand (`tp-player`); the scores' board always has the player's own line.
 - **The launcher and the directory** (mp/directory, mp/launcher, mp/server/src/announce.rs): a Mac app lists the
   games of a directory with their pictures and players, installs the game from a signed release, keeps it and
   itself up to date, and Play starts the real game in the fullest party. Run whole by `mp/bench/launcher.py test`:
@@ -751,14 +767,15 @@ Known gaps, next:
   vehicle's weapons do isn't sent: a Rhino's cannon, a Hunter's or a Hydra's rockets and guns, a fire engine's
   water are fired in their own game only. A jet's nozzles, a tipper's bed and a forklift's forks go by the same
   path as the tow truck's arm and weren't run; nor were a bicycle, a quad, a monster truck, a seaplane on
-  water, a helicopter's winch or magnet. A player is shown up to 150 m and its vehicle up to 250 m: between
-  the two the vehicle has no commands and trails 3 m at 150 km/h. A trailer let go and left 80 m behind is
+  water, a helicopter's winch or magnet. A player on foot is shown up to 150 m; in a vehicle, as far as the vehicle is (250 m: run by
+  `far-*`, the car and its driver shown to 270 m, 2 cm from where they were). A trailer let go and left 80 m behind is
   deleted by its game, and so from the world. Hooking a trailer by backing up to it is the game's own and wasn't
   run (the bench hooks it by a command). The bike's wheelie in the bench ends on its back: a held lean flips a
   PCJ, which may be the script's doing.
-- **Seats, what's left.** A passenger can't be pulled out, only a driver; a vehicle's doors can't be locked by
-  its driver or by the server yet (they were locked for every other player before the seat could be taken by
-  force); the second it takes is one number for every vehicle, a bike included. The passenger's key isn't in a
+- **Seats, what's left.** A gamemode can't lock a vehicle yet (only its driver, with L), and the driver can't
+  lock it from outside. Pulling somebody out takes 6 to 12 s from the key to the seat in the bench (the walk
+  round the car, the game's task starting twice), the same for a driver: not looked into. A bus's passengers
+  and a bike's weren't run. The second it takes is one number for every vehicle, a bike included. The passenger's key isn't in a
   settings screen.
 - **The game's own traffic and parked cars are each game's own** until a player gets into one: two players don't
   see the same cars around them. That is the NPCs' step.
@@ -817,9 +834,12 @@ Known gaps, next:
   show a canopy from the opening on, not the pack's own animation before, and only within the 150 units a
   player is shown at: further, it is a mark on the radar. A kill by stealth is checked for the knife and the
   reach, not for being behind the victim. The far players' marks are all white, with no name on the map.
-- **The game's pause menu** still stops the game it is opened in (Escape): the others see that player stand
-  still. It will go: a game with a server never pauses, and the settings get a menu of ours that leaves the world
-  running. A game goes on when its window loses the focus, but not when it's minimised.
+- **The game's pause menu** no longer pauses a game that is on a server (Escape): the menu is drawn in place of
+  the world, the player's controls are off, and its game goes on under it. Run by `menu-*`: the game's clock ran
+  through the six seconds of menu, and the player was shot twice and died in it. Left: it is still the story's
+  menu (its map, its saves, its "new game"), to be replaced by a menu of ours with the settings only; a player
+  that died in it is put back in the world when it closes it; the game's sounds play under it. A game goes on
+  when its window loses the focus, but not when it's minimised.
 - **The bots** walk a circle at one height, through walls and slopes: fine for load, not for judging movement.
 - The client is only updated while a game is being played, so a long load would time it out; a new game or a
   loaded save while connected isn't handled; no grid yet (the server looks at every pair of players each tick);

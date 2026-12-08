@@ -835,7 +835,13 @@ void MpGameLocalSpawn(int placed, const float *position, float heading, uint8_t 
         ped->SetMoveSpeed(0.0f, 0.0f, 0.0f);
         TheCamera.SetCameraDirectlyBehindForFollowPed_CamOnAString();
     }
+    // alive and moved, not born again: the weapon it held is still in its hand, if it still has it
+    int held = ped->GetWeapon()->GetWeaponType();
     GiveLoadout(ped);
+    for (int i = 0; i < loadoutCount; i++) {
+        if (held != WEAPONTYPE_UNARMED && loadoutWeapons[i] == held && LoadWeapon(held))
+            ped->SetCurrentWeapon((eWeaponType)held);
+    }
 }
 
 static CPlayerPed *RemotePed(int slot);
@@ -1444,18 +1450,26 @@ int MpGameEnterAsPassenger(void)
         return 0;
     CVehicle *nearest = NULL;
     int seat = -1;
-    float nearestDistance = kPassengerReach;
+    float nearestDistance = kPassengerReach * 2.0f;
     for (int i = 0; i < CPools::GetVehiclePool().GetSize(); i++) {
         CVehicle *vehicle = CPools::GetVehiclePool().GetSlot(i);
         if (vehicle == NULL || !IsDrivableClass(vehicle->GetVehicleType()) || vehicle->GetStatus() == STATUS_WRECKED)
             continue;
         if ((vehicle->GetPosition() - ped->GetPosition()).Magnitude() > kPassengerReach + 5.0f)
             continue;
+        if (vehicle->m_eDoorLockState == CARLOCK_LOCKED)
+            continue;
         for (int passenger = 0; passenger < vehicle->m_nMaxPassengers; passenger++) {
-            if (vehicle->pPassengers[passenger] != NULL)
+            // A free seat first. With none, the seat of the nearest door though a player is in it: the game's
+            // own task then pulls that player out before it sits (CTaskComplexEnterCar drags out whoever is in
+            // the seat it goes for, a passenger as it does a driver), and the server settles whose the seat is.
+            CPed *holder = vehicle->pPassengers[passenger];
+            if (holder != NULL && !holder->IsPlayer())
                 continue;
             int door = CCarEnterExit::ComputeTargetDoorToEnterAsPassenger(*vehicle, passenger);
             float distance = (CCarEnterExit::GetPositionToOpenCarDoor(*vehicle, door) - ped->GetPosition()).Magnitude();
+            if (holder != NULL)
+                distance += kPassengerReach;  // any free seat in reach comes before a taken one
             if (distance < nearestDistance) {
                 nearestDistance = distance;
                 nearest = vehicle;
@@ -1466,7 +1480,9 @@ int MpGameEnterAsPassenger(void)
     if (nearest == NULL)
         return 0;
     passengerSeat = seat + 1;
-    CTask *task = new CTaskComplexEnterCarAsPassenger(nearest, seat, false);
+    // (the task's "seat" is a door: 0 is "the nearest free one", which a taken seat isn't)
+    CTask *task = new CTaskComplexEnterCarAsPassenger(
+        nearest, CCarEnterExit::ComputeTargetDoorToEnterAsPassenger(*nearest, seat), false);
     CEventScriptCommand event(TASK_PRIORITY_PRIMARY, task, false);
     ped->GetPedIntelligence()->AddEvent(event, false);
     return 1;
@@ -2125,6 +2141,18 @@ void MpGameVehicleHit(int handle, int shooter, uint8_t weapon, uint8_t part, uin
     applyingVehicleHit = false;
 }
 
+// The vehicle's doors as the server has them for this player: locked, the game itself lets nobody in (its own
+// lock, as a parked car's in the story), and a player inside still gets out.
+void MpGameVehicleLock(int handle, int locked)
+{
+    CVehicle *vehicle = VehicleAt(handle);
+    if (vehicle == NULL)
+        return;
+    eCarLockState lock = locked ? CARLOCK_LOCKED : CARLOCK_UNLOCKED;
+    if (vehicle->m_eDoorLockState != lock)
+        vehicle->SetCarDoorLocks(lock);
+}
+
 void MpGameVehicleSetOwned(int handle, int owned)
 {
     CVehicle *vehicle = VehicleAt(handle);
@@ -2551,7 +2579,9 @@ static bool UpdateSeat(int slot, CPlayerPed *ped, const MpPlayerState *state, in
             ped->GetPedIntelligence()->AddTaskDefault(new CTaskSimplePlayerOnFoot(), false);
             CTask *task = state->seat == 0
                               ? (CTask *)new CTaskComplexEnterCarAsDriver(vehicle)
-                              : (CTask *)new CTaskComplexEnterCarAsPassenger(vehicle, state->seat - 1, false);
+                              : (CTask *)new CTaskComplexEnterCarAsPassenger(
+                                    vehicle, CCarEnterExit::ComputeTargetDoorToEnterAsPassenger(*vehicle, state->seat - 1),
+                                    false);
             ped->GetPedIntelligence()->AddTaskPrimaryMaybeInGroup(task, false);
             SetStage(slot, STAGE_ENTERING, vehicleHandle, state->seat);
         }
@@ -4351,6 +4381,11 @@ void MpGamePadHook(CControllerState *state)
         OwnParachute(FindPlayerPed());
 }
 
+int MpGameOnline(void)
+{
+    return online ? 1 : 0;
+}
+
 int MpGameInPlay(void)
 {
     return FindPlayerPed() != NULL && !CCutsceneMgr::IsCutsceneRunning() &&
@@ -4500,6 +4535,19 @@ int MpGameTestCommand(const char *line)
                     (int)vehicle->pHandling->Transmission.m_nNumberOfGears);
         fprintf(stderr, "mp: test camera: at (%.1f, %.1f, %.1f), mode %d, fov %.1f, fading %d\n", cam.Source.x,
                 cam.Source.y, cam.Source.z, (int)cam.Mode, cam.FOV, (int)TheCamera.GetFading());
+        return 1;
+    }
+    if (strncmp(line, "menu on", 7) == 0) {  // the game's menu, as Escape opens it (and as a lost focus does)
+        FrontEndMenuManager.m_field33 = true;
+        return 1;
+    }
+    if (strncmp(line, "menu off", 8) == 0) {  // and its "resume"
+        FrontEndMenuManager.m_field32 = true;
+        return 1;
+    }
+    if (strncmp(line, "clock", 5) == 0) {  // whether the game's time runs
+        fprintf(stderr, "mp: test clock: %u ms, menu %d, paused %d\n", CTimer::m_snTimeInMilliseconds,
+                (int)FrontEndMenuManager.m_field5c, (int)CTimer::m_UserPause);
         return 1;
     }
     if (strncmp(line, "quit", 4) == 0) {

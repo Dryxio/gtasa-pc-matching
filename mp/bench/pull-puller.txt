@@ -1,0 +1,9 @@
+# By the passenger's door of pull-driver.txt's car, whose only passenger seat is taken: the passenger's key (G)
+# goes for that seat, pulls the player in it out (the game's own task) and sits there.
+9.0  ride
+10.5 shot pull-1
+11.5 shot pull-2
+12.5 shot pull-3
+13.5 shot pull-4
+16.0 shot sat
+30.0 quit

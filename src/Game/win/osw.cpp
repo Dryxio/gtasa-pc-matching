@@ -3557,6 +3557,7 @@ static bool MpKeyDown(WPARAM key, LPARAM lParam)
                : key == VK_BACK ? MP_KEY_BACKSPACE
                : key == VK_TAB ? MP_KEY_SCORES
                : key == 'G' && !repeat && !command ? MP_KEY_PASSENGER
+               : key == 'L' && !repeat && !command ? MP_KEY_LOCK
                : MP_KEY_OTHER;
     bool taken = MpClientKeyDown(code) != 0;
     if (taken && code == MP_KEY_OPEN && !typing)

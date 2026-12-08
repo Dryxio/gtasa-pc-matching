@@ -1,0 +1,11 @@
+# Run it with menu-shooter.txt and
+#   --spawn "1600,-2494,13.6,4.71;1606,-2494,13.6,1.57" --loadout "25:50,24:100"
+# opens the game's menu (as Escape does), is shot in it, and resumes: its game's time ran all along
+0.5  warp 1606 -2494 13.6 1.57
+3.0  clock
+4.0  menu on
+5.0  clock
+9.0  clock
+10.0 menu off
+12.0 clock
+14.0 quit

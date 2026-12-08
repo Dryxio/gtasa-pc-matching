@@ -187,6 +187,8 @@ enum {
     MP_VEHICLE_NOT_OWNED = 3,   // this game no longer simulates it
     MP_VEHICLE_GONE = 4,        // it's no longer one of the world's
     MP_SEAT_REFUSED = 5,        // the seat the player took or asked for isn't its: it gets out
+    MP_VEHICLE_LOCKED = 6,      // its doors are locked for this player
+    MP_VEHICLE_UNLOCKED = 7,    // and no longer
 };
 
 typedef struct MpVehicleEvent {
@@ -321,6 +323,9 @@ void mp_core_client_register_vehicle(MpCoreClient *client, uint32_t token, uint1
 void mp_core_client_set_vehicle(MpCoreClient *client, uint32_t vehicle_id, const MpVehicleState *state);
 // The game no longer has a vehicle it simulated.
 void mp_core_client_drop_vehicle(MpCoreClient *client, uint32_t vehicle_id);
+// The driver asks for its vehicle's doors to be locked, or not: MP_VEHICLE_LOCKED and MP_VEHICLE_UNLOCKED come to
+// the players it is locked for (everybody but the player that locked it).
+void mp_core_client_lock_vehicle(MpCoreClient *client, uint32_t vehicle_id, int32_t locked);
 // Writes the next thing the server decided about vehicles to out and returns 1, or returns 0 when there is none.
 int32_t mp_core_client_poll_event(MpCoreClient *client, MpVehicleEvent *out);
 // Copies up to capacity of the vehicles other games simulate into out and returns how many there are in all.

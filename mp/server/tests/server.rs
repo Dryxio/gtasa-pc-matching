@@ -1365,6 +1365,36 @@ fn a_vehicle_is_hit_through_its_owner_and_a_death_in_it_is_credited() {
     assert_eq!(stats.violations(), 0);
 }
 
+/// A player isn't put back in the world into a vehicle: with one on the place, it is put beside.
+#[test]
+fn a_player_is_put_back_beside_a_vehicle_that_is_on_the_place() {
+    let (server, mut a, mut b) = with_two_armed(Config::default());
+    // a car on the first place, which is where the next player is put
+    a.register_vehicle(5, 411, vehicle_at(0.5, 0.0));
+    loop {
+        if let VehicleEvent::Registered { token: 5, .. } = next_event(&mut [&mut a, &mut b], 0) {
+            break;
+        }
+    }
+    pump(&mut [&mut a, &mut b], Duration::from_millis(300), |_| false);
+    b.set_state(PlayerState {
+        health: 0,
+        ..at(10.0, 0.0)
+    });
+    let back = loop {
+        if let PlayerEvent::Spawn { position, .. } = next_player_event(&mut [&mut a, &mut b], 1) {
+            break position;
+        }
+    };
+    let away = (back[0] - 0.5).hypot(back[1]);
+    assert!(
+        away > 4.5 && away < 12.0,
+        "put {away} m from the car: {back:?}"
+    );
+    assert_eq!(back[2], 13.0);
+    server.stop();
+}
+
 /// A player that says another's fire is burning it, and dies of it, was killed by that player.
 #[test]
 fn a_death_by_fire_is_the_doing_of_whoever_lit_it() {
@@ -1618,6 +1648,140 @@ fn a_client_is_told_the_worlds_clock_and_weather() {
     assert_eq!(a.take_world(), None);
     assert_eq!(b.take_world(), Some((22, 30, 8)));
     server.stop();
+}
+
+/// The event the client is told next that is one of the kinds wanted.
+fn next_event_where(
+    clients: &mut [&mut Client],
+    of: usize,
+    wanted: impl Fn(&VehicleEvent) -> bool,
+) -> VehicleEvent {
+    let started = Instant::now();
+    loop {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the event comes"
+        );
+        let event = next_event(clients, of);
+        if wanted(&event) {
+            return event;
+        }
+    }
+}
+
+/// A driver locks its vehicle: nobody else is given a seat in it, at a door or by force, until it unlocks it; and
+/// only the driver's word counts.
+#[test]
+fn a_locked_vehicle_gives_no_seat_but_to_who_locked_it() {
+    let config = Config {
+        jack_time: Duration::from_millis(300),
+        ..Config::default()
+    };
+    let (server, mut driver, mut thief, vehicle_id) = with_a_vehicle(config);
+    driver.set_state(sat_in(vehicle_id, 0, 11.0, 10.0));
+    pump(
+        &mut [&mut driver, &mut thief],
+        Duration::from_millis(300),
+        |_| false,
+    );
+    // (somebody that isn't at its wheel can't lock it)
+    thief.lock_vehicle(vehicle_id, true);
+    pump(
+        &mut [&mut driver, &mut thief],
+        Duration::from_millis(300),
+        |_| false,
+    );
+    driver.lock_vehicle(vehicle_id, true);
+    let locked = |event: &VehicleEvent| matches!(event, VehicleEvent::Locked { .. });
+    assert_eq!(
+        next_event_where(&mut [&mut driver, &mut thief], 1, locked),
+        VehicleEvent::Locked {
+            vehicle_id,
+            locked: true
+        }
+    );
+    // for the player that locked it, it isn't: told so last
+    let mut own = next_event_where(&mut [&mut driver, &mut thief], 0, locked);
+    if own
+        == (VehicleEvent::Locked {
+            vehicle_id,
+            locked: true,
+        })
+    {
+        own = next_event_where(&mut [&mut driver, &mut thief], 0, locked);
+    }
+    assert_eq!(
+        own,
+        VehicleEvent::Locked {
+            vehicle_id,
+            locked: false
+        }
+    );
+    // a free seat is refused, and so is the door of the driver's
+    thief.set_state(sat_in(vehicle_id, 1, 11.0, 10.0));
+    assert_eq!(
+        next_event_where(&mut [&mut driver, &mut thief], 1, |event| !locked(event)),
+        VehicleEvent::SeatRefused { vehicle_id }
+    );
+    // (somebody else can't unlock it)
+    thief.lock_vehicle(vehicle_id, false);
+    pump(
+        &mut [&mut driver, &mut thief],
+        Duration::from_millis(300),
+        |_| false,
+    );
+    driver.lock_vehicle(vehicle_id, false);
+    assert_eq!(
+        next_event_where(&mut [&mut driver, &mut thief], 1, locked),
+        VehicleEvent::Locked {
+            vehicle_id,
+            locked: false
+        }
+    );
+    assert!(driver.owns_vehicle(vehicle_id));
+    server.stop();
+}
+
+/// A passenger's seat is taken as the driver's is: by a player that was at its door.
+#[test]
+fn a_passenger_is_pulled_out_by_a_player_that_was_at_its_door() {
+    let config = Config {
+        jack_time: Duration::from_millis(300),
+        ..Config::default()
+    };
+    let (server, mut rider, mut puller, vehicle_id) = with_a_vehicle(config);
+    rider.set_state(sat_in(vehicle_id, 1, 11.0, 10.0));
+    pump(
+        &mut [&mut rider, &mut puller],
+        Duration::from_millis(300),
+        |_| false,
+    );
+    // sat there without having been at its door: the seat stays the passenger's
+    puller.set_state(sat_in(vehicle_id, 1, 11.0, 10.0));
+    assert_eq!(
+        next_event(&mut [&mut rider, &mut puller], 1),
+        VehicleEvent::SeatRefused { vehicle_id }
+    );
+    puller.set_state(PlayerState {
+        flags: state_flags::ENTERING,
+        vehicle_id,
+        seat: 1,
+        ..at(12.0, 10.0)
+    });
+    pump(
+        &mut [&mut rider, &mut puller],
+        Duration::from_millis(500),
+        |_| false,
+    );
+    puller.set_state(sat_in(vehicle_id, 1, 11.0, 10.0));
+    assert_eq!(
+        next_event_where(&mut [&mut rider, &mut puller], 0, |event| {
+            matches!(event, VehicleEvent::SeatRefused { .. })
+        }),
+        VehicleEvent::SeatRefused { vehicle_id }
+    );
+    let stats = server.stop();
+    assert_eq!(stats.seats_taken, 1);
 }
 
 #[test]

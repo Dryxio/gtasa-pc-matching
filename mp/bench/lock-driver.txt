@@ -1,0 +1,8 @@
+# Run it with lock-thief.txt and
+#   --spawn "1600,-2494,13.6,4.71;1603,-2490,13.6,3.14"
+# the driver: makes a car, sits in it and locks its doors (the driver's key, L); unlocks them later
+2.0  car 411
+2.5  warp 1603 -2494 13.6 4.71
+4.0  lock
+14.0 lock
+30.0 quit

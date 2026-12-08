@@ -1,0 +1,12 @@
+# A car driven away from a player that stays where it set off (run it with far-watcher.txt and
+#   --spawn "1500,-2494,13.6,4.71;1500,-2484,13.6,3.14"):
+# down the Los Santos airport's runway, 300 m and more. The watcher shows the car to 270 m, and its driver with it.
+0.2  warp 1500 -2494 14.0 4.71
+14.0 car 411
+15.0 warp 1500 -2494 14.0 4.71
+19.0 mark accelerate
+19.0 pad ButtonCross 255
+27.0 pad ButtonCross 0
+27.0 pad ButtonSquare 255
+30.0 pad ButtonSquare 0
+31.0 quit

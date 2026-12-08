@@ -1,0 +1,13 @@
+# Run it with lock-driver.txt and
+#   --spawn "1600,-2494,13.6,4.71;1603,-2490,13.6,3.14"
+# the thief: by the driver's door, presses the key that gets into a car while the doors are locked (it stays out),
+# then the passenger's key (nothing), then the first again once they aren't (it takes the wheel)
+6.0  pad ButtonTriangle 255
+6.2  pad ButtonTriangle 0
+8.0  shot locked
+10.0 ride
+17.0 pad ButtonTriangle 255
+17.2 pad ButtonTriangle 0
+19.5 shot taking
+24.0 shot taken
+30.0 quit

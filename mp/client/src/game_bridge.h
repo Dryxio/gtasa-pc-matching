@@ -50,6 +50,8 @@ void MpGameVehicleParts(int vehicle, float *parts);
 void MpGameVehiclePass(int vehicle, int through);
 // Whether this game simulates it (1) or another does (0): nothing here damages another game's vehicle.
 void MpGameVehicleSetOwned(int vehicle, int owned);
+// Its doors as the server has them for this player: locked, nobody gets in (the game's own lock)
+void MpGameVehicleLock(int vehicle, int locked);
 // The order the game steps the world's vehicles in: as given, which is by the server's ids in every game, so that
 // two that crash are stepped in the same order everywhere.
 void MpGameVehicleOrder(const int *vehicles, int count);
@@ -99,6 +101,8 @@ const char *MpGameRemoteBody(int slot);
 // Whether there is a server: with one, what a bullet does to a player is the server's to decide, and so is where
 // and when the local player comes back from its death.
 void MpGameSetOnline(int connected);
+// Whether the game is in a server's world (the pause menu then doesn't pause: Frontend.cpp)
+int MpGameOnline(void);
 // The next hit of the local player's on a remote player in this game (a bullet, a blow, a blast): its handle and
 // the weapon, and 1; or 0 when there is none left.
 // and the piece of it the game says was hit (9 is the head).
