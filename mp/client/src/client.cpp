@@ -22,6 +22,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <algorithm>
 #include <deque>
 #include <fstream>
 #include <map>
@@ -1527,6 +1528,11 @@ void MpClientStart(void)
     trace = getenv("GTASA_MP_TRACE") != nullptr;
     if (const char *delay = getenv("GTASA_MP_VEHICLE_DELAY_MS"))
         vehicleDelayMs = (uint32_t)atoi(delay);
+    // $GTASA_MP_LOG: a file for what the module says (a Windows game has no console to say it in)
+    if (const char *log = getenv("GTASA_MP_LOG")) {
+        if (freopen(log, "w", stderr) != nullptr)
+            setvbuf(stderr, nullptr, _IONBF, 0);
+    }
     const char *server = getenv("GTASA_MP_SERVER");
     if (server == nullptr || server[0] == '\0') {
         fprintf(stderr, "mp: no server ($GTASA_MP_SERVER): single player\n");
@@ -1695,6 +1701,11 @@ void Trace(int playerId, const MpPlayerState &own)
 
 void MpClientFrame(void)
 {
+    static bool saidFirst = false;
+    if (!saidFirst) {
+        saidFirst = true;
+        fprintf(stderr, "mp: the game's first frame\n");
+    }
     RunScript();
     if (client == nullptr)
         return;

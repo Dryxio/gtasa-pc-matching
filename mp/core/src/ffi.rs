@@ -321,7 +321,11 @@ pub unsafe extern "C" fn mp_core_client_drop_vehicle(client: *mut Client, vehicl
 /// # Safety
 /// As `mp_core_client_free`.
 #[no_mangle]
-pub unsafe extern "C" fn mp_core_client_lock_vehicle(client: *mut Client, vehicle_id: u32, locked: i32) {
+pub unsafe extern "C" fn mp_core_client_lock_vehicle(
+    client: *mut Client,
+    vehicle_id: u32,
+    locked: i32,
+) {
     if let Some(client) = client.as_mut() {
         client.lock_vehicle(vehicle_id, locked != 0);
     }

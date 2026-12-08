@@ -280,11 +280,53 @@ def lower_case_libraries(toolset, extra, output):
     return [links]
 
 
+# The multiplayer client module (mp/README.md), built into the exe when GTASA_MP is set, as port/linux's GTASA_MP
+# option does (mp/client/client.cmake): GTA_MP for the game's units, the module's own files as plain C++17, QuickJS,
+# the bridge as a game unit, and the network core (mp/core, Rust) as a static library with the static C runtime.
+MP = bool(os.environ.get("GTASA_MP"))
+MP_LIBRARIES = ["ws2_32.lib", "userenv.lib", "ntdll.lib", "bcrypt.lib", "synchronization.lib"]
+
+
+def mp_units(units, base, system_flags, obj, fixes, commands):
+    """Adds the module's units to the commands; their objects."""
+    client = os.path.join(ROOT, "mp", "client")
+    includes = ["-I" + os.path.join(client, "include"), "-I" + os.path.join(ROOT, "mp", "core", "include")]
+    assets = os.path.join(client, "assets").replace("\\", "/")
+    plain = base + ["-xc++", "-std=c++17", "-fexceptions", "-fcxx-exceptions", "-D_CRT_SECURE_NO_WARNINGS",
+                    f'-DMP_ASSETS_DIR="{assets}"'] + includes + system_flags
+    game = next(unit for unit in units if unit.path.endswith("Core/Main.cpp"))
+    bridge = base + CPP_FLAGS + settings_flags(game.settings, fixes) + includes + [
+        "-I" + os.path.join(ROOT, "src", "Game"), "-I" + os.path.join(ROOT, "src", "RenderWare")] + system_flags
+    sources = [(os.path.join(client, "src", name), plain) for name in ("client.cpp", "ui.cpp", "text.cpp",
+                                                                        "script.cpp")]
+    sources.append((os.path.join(client, "thirdparty", "quickjs", "quickjs-amalgam.c"),
+                    base + C_FLAGS + ["-w", "-D_CRT_SECURE_NO_WARNINGS"] + system_flags))
+    sources.append((os.path.join(client, "src", "game_bridge.cpp"), bridge))
+    objects = []
+    for source, flags in sources:
+        target = os.path.join(obj, stem(source) + ".obj")
+        commands.append((source, flags + ["-c", "-o", target, source]))
+        objects.append(target)
+    return objects
+
+
+def mp_core():
+    """Builds mp/core with cargo; its static library."""
+    cargo = shutil.which("cargo") or os.path.join(os.path.expanduser("~"), ".cargo", "bin", "cargo.exe")
+    target = "x86_64-pc-windows-msvc"
+    environment = dict(os.environ, RUSTFLAGS="-C target-feature=+crt-static")
+    result = subprocess.run([cargo, "build", "--release", "--package", "sao-core", "--target", target,
+                             "--manifest-path", os.path.join(ROOT, "mp", "Cargo.toml")], env=environment)
+    if result.returncode:
+        sys.exit("cargo failed (mp/core)")
+    return os.path.join(ROOT, "mp", "target", target, "release", "sao_core.lib")
+
+
 def build_exe(clang, linker, args, opt_flags):
     """Compiles the Normal|x64 units and links them, with the renderers, into the output folder's gta_sa.exe."""
     toolset = Toolset(find_msvc(args.msvc), *find_winsdk(args.winsdk, args.winsdk_version))
     output = os.path.join(ROOT, "build", "modern-x64-" + ("opt" if args.opt else "link") +
-                          ("-fixes" if args.fixes else ""))
+                          ("-fixes" if args.fixes else "") + ("-mp" if MP else ""))
     obj = os.path.join(output, "obj")
     os.makedirs(obj, exist_ok=True)
     print(f"x64 C runtime and SDK: {toolset.describe()}")
@@ -300,6 +342,8 @@ def build_exe(clang, linker, args, opt_flags):
     if overlay:
         base += ["-ivfsoverlay", overlay]
     system_flags = [flag for folder in systems for flag in ("-isystem", folder)]
+    if MP:
+        base += ["-DGTA_MP", "-I" + os.path.join(ROOT, "mp", "client", "include")]
 
     commands, objects = [], []
     for unit in units:
@@ -309,6 +353,7 @@ def build_exe(clang, linker, args, opt_flags):
         commands.append((source, base + (CPP_FLAGS if cpp else C_FLAGS) + settings_flags(unit.settings, args.fixes) +
                          system_flags + ["-c", "-o", target, source]))
         objects.append(target)
+    mp_objects = mp_units(units, base, system_flags, obj, args.fixes, commands) if MP else []
     results = compile_all(commands, args.jobs)
     counts = collections.Counter()
     with open(os.path.join(output, "report.tsv"), "w", newline="") as f:
@@ -341,11 +386,15 @@ def build_exe(clang, linker, args, opt_flags):
 
     # the resources: the 32-bit clang exe's .res (no machine in it)
     objects.append(build.compile_resources(nonmatching=True))
+    objects += mp_objects
 
     link_definitions = project.projects(*CONFIGURATION)["gtasa"].definitions.get("Link", {})
     extra = [path_of(folder) for folder in project.split_list(link_definitions.get("AdditionalLibraryDirectories",
                                                                                      ""))]
     libraries = project.split_list(link_definitions.get("AdditionalDependencies", "")) + DEFAULT_LIBRARIES
+    if MP:
+        objects.append(mp_core())
+        libraries += MP_LIBRARIES
     delayed = project.split_list(link_definitions.get("DelayLoadDLLs", ""))
     exe = os.path.join(output, "gta_sa.exe")
     flags = (LINK_FLAGS + [f"/LIBPATH:{folder}" for folder in lower_case_libraries(toolset, extra, output)] +

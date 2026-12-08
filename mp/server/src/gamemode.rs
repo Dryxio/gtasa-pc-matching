@@ -26,7 +26,7 @@ use sao_core::proto::{
 use crate::{weapon, Server, EVERYBODY};
 
 /// Every call a gamemode can make, as mp/schema/api.json names them (a test holds the two together).
-pub const CALLS: [&str; 32] = [
+pub const CALLS: [&str; 33] = [
     "hello",
     "message",
     "giveWeapon",
@@ -34,6 +34,7 @@ pub const CALLS: [&str; 32] = [
     "setHealth",
     "setArmour",
     "kill",
+    "spawn",
     "place",
     "setPose",
     "setSkin",
@@ -672,6 +673,20 @@ impl Server {
             "kill" => {
                 let id = player(self)?;
                 self.kill(id, 0, 0, now);
+            }
+            "spawn" => {
+                let id = player(self)?;
+                let at = match call.get("position") {
+                    None | Some(Value::Null) => None,
+                    Some(position) => Some((
+                        place_of(Some(position), "position")?,
+                        match call.get("heading") {
+                            None | Some(Value::Null) => 0.0,
+                            Some(_) => number(call, "heading")? as f32,
+                        },
+                    )),
+                };
+                self.respawn(id, at);
             }
             "place" => {
                 let id = player(self)?;

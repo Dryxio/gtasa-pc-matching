@@ -17,12 +17,17 @@ def main():
     count = int(arguments[1]) if len(arguments) > 1 and arguments[1].isdigit() else 2
     spawn = arguments[arguments.index("--spawn") + 1] if "--spawn" in arguments else \
         "2495,-1668,13.4,0;2491,-1668,13.4,0;2487,-1668,13.4,0;2483,-1668,13.4,0"
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
-        probe.bind(("127.0.0.1", 0))
-        address = "127.0.0.1:%d" % probe.getsockname()[1]
+    # $SAO_PLAY_LISTEN ("0.0.0.0:7777") opens the server to other machines: the games here still join it on this one
+    listen = os.environ.get("SAO_PLAY_LISTEN")
+    if listen:
+        address = "127.0.0.1:" + listen.rsplit(":", 1)[1]
+    else:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.bind(("127.0.0.1", 0))
+            address = "127.0.0.1:%d" % probe.getsockname()[1]
     run = tempfile.mkdtemp(prefix="sao-play-")
     server = subprocess.Popen(
-        [os.path.join(root, "mp", "target", "release", "sao-server"), address],
+        [os.path.join(root, "mp", "target", "release", "sao-server"), listen or address],
         # a gamemode of one's own says where its players come in, unless --spawn does
         env=dict(os.environ, **({} if "SAO_GAMEMODE" in os.environ and "--spawn" not in arguments else {"SAO_SPAWN": spawn}),
                  SAO_GAMEMODE=os.environ.get("SAO_GAMEMODE", os.path.join(root, "mp", "gamemodes", "freeroam", "main.ts"))),

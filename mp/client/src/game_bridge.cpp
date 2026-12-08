@@ -717,6 +717,13 @@ int MpGameRespawnHook(CVector *place, float *heading)
     return 1;
 }
 
+// Called by CGameLogic::Update for the dead local player: 1 when the server has said where it comes back, which is
+// then now (the server keeps the time a death takes, and a gamemode's spawn doesn't wait).
+int MpGameRespawnPending()
+{
+    return online && spawnPending;
+}
+
 static void GiveLoadout(CPlayerPed *ped)
 {
     ped->ClearWeapons();
